@@ -487,14 +487,21 @@
 				shotOrd++;
 			}
 		}
+		// Durable scratch edits: apply onto the PLAIN seed list BEFORE
+		// publishing it to $state. Mutating localExtract after assignment
+		// from inside this effect re-triggered the effect itself (the apply
+		// loop reads localExtract = tracked dep): seed rebuild → prompts
+		// reset to source → re-apply → mutate → … infinite effect loop on
+		// any session with stored unapplied edits (Session 8 freeze).
+		applyScratchEdits(sessionId, out);
 		localExtract = out;
-		// Durable scratch: load the session's on-disk G0 entry + unapplied
-		// extract edits once (cache short-circuits re-runs), then re-apply
-		// the stored edits onto this fresh seed. Idempotent — setting a prompt
-		// to its stored value is a no-op, and the persist effect below folds
-		// it back to disk without a change.
-		void hydrateScratch(sessionId);
-		applyScratchEdits(sessionId);
+		// Hydration is untracked: its sync prefix reads/writes entry +
+		// scratchSettledFor, which must not become deps of this effect
+		// (deps stay engine + sessionId only). Async completion applies
+		// edits post-await (outside any tracking) as before.
+		untrack(() => {
+			void hydrateScratch(sessionId);
+		});
 	});
 
 	const isEdited = (s: LocalSection) => s.prompt.trim() !== s.source.trim();
@@ -530,12 +537,17 @@
 	// Re-apply a session's stored unapplied extract edits onto the just-seeded
 	// localExtract (matched by pipeIndex+tag+occurrence). Safe: writes only the
 	// prompts, which the persist effect will fold back to disk idempotently.
-	function applyScratchEdits(sessionId: string) {
+	function applyScratchEdits(sessionId: string, target: LocalSection[] = localExtract) {
 		const c = scratchCache.get(sessionId);
 		if (!c || !c.edits.length) return;
 		for (const e of c.edits) {
-			for (const s of localExtract) {
-				if (s.pipeIndex === e.pipeIndex && s.tag === e.tag && s.occurrence === e.occurrence) {
+			for (const s of target) {
+				if (
+					s.pipeIndex === e.pipeIndex &&
+					s.tag === e.tag &&
+					s.occurrence === e.occurrence &&
+					s.prompt !== e.prompt
+				) {
 					s.prompt = e.prompt;
 				}
 			}

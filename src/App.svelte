@@ -266,7 +266,10 @@
 					void invoke('js_error_log', { message: `${kind}: ${msg}`.slice(0, 4000) }).catch(() => {});
 				};
 				window.addEventListener('error', (e) =>
-					reportJsError('window error', `${e.message} @ ${e.filename ?? '?'}:${e.lineno ?? 0}:${e.colno ?? 0}`));
+					reportJsError(
+						'window error',
+						e.error ?? `${e.message} @ ${e.filename ?? '?'}:${e.lineno ?? 0}:${e.colno ?? 0}`,
+					));
 				window.addEventListener('unhandledrejection', (e) => reportJsError('unhandled rejection', e.reason));
 			}
 		} catch (e) {
