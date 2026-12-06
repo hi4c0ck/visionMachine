@@ -1,0 +1,238 @@
+# VisionMachine — Product Quality Guide & Steps Backlog
+
+> **How to use this file:** this is the standing backlog. When no task is on
+> the table and the owner asks "what's next?", the answer is the first
+> unchecked step below (P0 first). Check steps off as they ship and note the
+> commit/date. Audit performed 2026-12-05 against branch
+> `fix/upload-media-mode` @ `8ca46e3` + dirty `provider.rs`, version 0.7.11.
+
+## Inventory at audit time
+
+- 572 tracked files: `src` 154, `src-tauri` 165, `tests` 77, `harness` 38, `docs` 33.
+- Frontend: 58 Svelte files / 30,297 LOC · 74 TS files / 14,730 LOC.
+- Backend: 85 Rust files / 48,784 LOC · 78 Tauri commands · SQLite migrations 0001–0012.
+- Tests: 60 files / 807 tests. svelte-check: 0 errors, 79 warnings (28 files).
+- Bundle: single chunk, JS ~598 KB / gzip ~176 KB, CSS ~240 KB.
+- Working tree on disk: **14 GB** (see §5 — source is ~1 GB of it).
+
+## What's already excellent — do not regress
+
+- Generation resilience: 10 s poll floor, 429 retry at fixed 30 s, 503 backoff
+  ladder + saturation warning (~6 min) + Reset replaying exact params/seed,
+  transport-error retry, video-download retry.
+- Reproducibility: seeds first-class, per-zone model/seed, frame ruler traces
+  every frame to its prompt/settings.
+- Safety plumbing: prechecks + live-verify gate, pre-run cost pill, redacted
+  request logs (tests prove keys never emitted), task-scoped media dirs.
+- Director takes never overwrite; re-run-from-step; restart-proof persistence.
+- Progress UX: pinned "now" strip, minimized pill with live status, close
+  guard that cancels then quits cleanly.
+- Background/idle GPU gate (animations + display videos pause when unfocused).
+
+## P0 — trust destroyers
+
+1. **Destructive delete is instant and silent.** Project/session trash buttons
+   cascade-delete via backend with no confirm, no undo, no trash
+   (`ProjectsPanel.svelte` → `Workspace.svelte` `handleDeleteProject/Session`).
+   Fix: confirm modal naming item + contents; soft-delete + undo toast for
+   sessions/pipes/tags; audit every delete handler (pipe/segment/tag/keyframe).
+2. **No undo/redo anywhere** (grep: zero). Timeline editing without history.
+   Fix: command/snapshot history in `composerStore`, Ctrl+Z / Ctrl+Shift+Z,
+   toolbar buttons.
+3. **Settings discard trap.** Esc / overlay click / Cancel throws away dirty
+   edits including a fresh API key, no guard (`SettingsModal.svelte`).
+   Fix: dirty-close confirm; overlays/Esc never silently discard.
+4. **First run is a dead end.** Welcome = name only; empty state is text with
+   no CTA (`SessionView.svelte`); provider setup buried in Settings; no
+   in-app help/manual link anywhere in UI; no drag-and-drop anywhere.
+   Fix: onboarding checklist (name → test provider → create session → first
+   keyframe → generate) with deep links, plus a "Try a sample" Director run —
+   the deterministic template fallback works with no provider key, so a cold
+   user sees pipes in ~30 s. CTA buttons inside empty states.
+5. **No backup/export/migration.** Only Director seed-card + copy-extract.
+   No project export/import, no data-folder/storage view (roadmap "folder
+   structure masterpiece" still open). Fix: project zip export/import,
+   backup-before-migration, storage usage + prune UI.
+6. **Install/update trust.** Unsigned MSI (SmartScreen), no updater, tag
+   builds double-build installers. Fix: code-sign, `tauri-plugin-updater`,
+   single installer build per tag, finish asset renaming.
+
+## P1 — user flow & experience
+
+7. **Two mental models compete** (manual composer: Project→Session→Pipe→
+   Segment→Tag→Zone… vs Director idea→pipes). Make Director/templates the
+   primary path, composer the detail editor; surface word "Shot", not "Pipe".
+8. **Inspector scope ambiguity** (roadmap: ToolsPanel session-vs-pipe writes
+   silent, no divergence flag). Fix: "Editing:" header chip, explicit
+   apply-to-pipe/session, amber dot on diverged values.
+9. **Silent media-mode coercion + no text mode** (`validators.ts` coerces
+   unsupported mode to keyframes silently). Fix: toast/badge on coercion;
+   ship `text` mode with dynamic row visibility.
+10. **Modal-heavy editing; progress modal unclosable by design.** Fix: inline
+    prompt popovers anchored to timeline; X = close-to-pill ("run continues").
+11. **Generation comprehension.** Fix: honest ETA/queue wording, plain-language
+    errors (cause → next action → copy-diagnostics bundle, redacted), stage
+    names in user words over engine jargon. Today: generic ErrorModal + dev log.
+12. **Library navigation doesn't scale.** ProjectsPanel has no
+    search/filter/sort/recent/pin. Fix: search, Recent, pin/favorite, collapse.
+13. **Keyboard layer is 3 shortcuts** (←/→ ±8 frames, Space, Esc). Fix: ±1
+    frame step, JKL shuttle, Home/End, Ctrl+Z/S/N/D, Delete, Ctrl+Enter —
+    and list them all in the kb popover.
+14. **Save state invisible.** Debounced autosave; `unsynced` badge buried in
+    ToolsPanel; close guard covers generation, not unsynced edits. Fix:
+    topbar save-state chip; flush on close/blur.
+15. **Layout rigidity.** Fixed 240 px left column; ToolsPanel mounts only in
+    `landscape` layout (verify Generate/Compose reachable in single mode);
+    no panel/preview resize handles; no `minWidth/minHeight` on the window.
+    Fix: min window ~1100×700, collapsible/resizable panels persisted per
+    session, inspector actions available in single layout.
+
+## P2 — polish
+
+- A11y: burn 79 svelte warnings to 0; 202 `title=` tooltips are not labels;
+  10–11 px muted meta text likely fails contrast; `prefers-reduced-motion`
+  only in Director components — make it global; focus-visible audit.
+- Director learnability: preset idea gallery, stub lamps in plain words
+  ("skipped — no model"), first-run glossary per block.
+- Provider setup: guided card (preset → key → Test → done) + topbar
+  chip reads "Ready / Needs setup".
+- Surface generation history per pipe (`list_piece_history` exists in
+  backend): history strip, revert, A/B compare.
+- Keep zero telemetry; state privacy in About/README.
+
+## P3 — engineering quality
+
+- Monoliths: `Workspace.svelte` 3,764 · `provider.rs` 6,616 ·
+  `video_flow/engine/seed.rs` 4,385 · `commands/generation.rs` 3,648 LOC.
+  Split on next touch by concern (roadmap module-debt item).
+- Code-split Director/Settings chunks behind tabs (single 598 KB chunk today).
+- Security: `csp: null` + `withGlobalTauri: true` in `tauri.conf.json`;
+  no OS-keychain usage found for API keys — move keys to DPAPI/keychain,
+  set a real CSP. Log redaction is already exemplary; extend to storage.
+- Release hygiene: land Wan2GP branch to `develop`, bump 0.8.0, prune stale
+  branches, protect `develop`, commit the dirty `provider.rs` poll-tolerance
+  fix. Migrations: 0002 vs 0004 duplicate composer schema + `project_files`
+  created in code (`db.rs`) — make migrations the single path.
+- CI: Playwright E2E is not a gate (15 specs exist); shard + nightly/smoke.
+
+## 5. Disk & cleanup (14 GB working tree)
+
+Measured 2026-12-05 (D: 79% used, 108 GB free — housekeeping, not urgent):
+
+| Path | Size | Verdict |
+|---|---|---|
+| `src-tauri/target/debug/deps` | 4.4 GB | Compiled crates — expensive to rebuild (local `cargo test` timed out >260 s cold). Keep. |
+| `src-tauri/target/debug/incremental` | 3.3 GB | 5 parallel `vision_machine` unit caches (185 MB–922 MB each). Incremental compilation is what makes debug/test rebuilds hot — sweep orphaned units only (see D2); blanket delete costs a full main-crate recompile, though `deps/` survives. |
+| `src-tauri/target/debug/build` | 254 MB | Build-script outputs. Keep with deps. |
+| `src-tauri/target/release` | 1.7 GB | Keep if shipping soon; otherwise regenerable. |
+| `.agnes/` scratch | 1.9 GB | Mostly ffmpeg platform archives (below). |
+| `src-tauri/binaries/` ffmpeg ×4 | 659 MB | Keep host pair `pc-windows-msvc` (~330 MB). Linux pair re-staged by `scripts/build/fetch-ffmpeg.mjs`. |
+| `build-state/` | 415 MB | ffmpeg cache + logs, re-downloads. Regenerable. |
+| `node_modules` / `.git` / source+assets | 235 MB / 123 MB / ~1 GB | Keep. |
+
+### D1. Non-host / duplicate ffmpeg cleanup — done 2026-12-05 (~2.1 GB reclaimed, verified)
+
+All paths below are gitignored agent/build scratch; canonical copies stay in
+`src-tauri/binaries/*pc-windows-msvc*` + pinned source in `NOTICE.txt`.
+Reclaim ≈ 1.9 GB:
+
+- `src-tauri/binaries/ffmpeg-x86_64-unknown-linux-gnu` (165 MB)
+- `src-tauri/binaries/ffprobe-x86_64-unknown-linux-gnu` (165 MB)
+- `.agnes/work/ffmpeg-x1/` (linux64 extracted, ~351 MB)
+- `.agnes/work/ffmpeg-x2/` (linuxarm64 extracted, ~266 MB)
+- `.agnes/work/ffmpeg-assets/*linux64-gpl.tar.xz`, `*linuxarm64-gpl.tar.xz`,
+  `*winarm64-gpl.zip` (~420 MB)
+- `.agnes/work/ffmpeg.zip` (57 MB)
+- `.agnes/work/ffmpeg-test/` (duplicate win copies, ~337 MB)
+- `.agnes/work/ffmpeg-assets/*win64-gpl.zip` (200 MB archive; re-downloadable
+  pinned BtbN asset — confirm before including)
+- `build-state/ffmpeg-cache/` (verify contents first; ~415 MB incl. logs)
+
+### D2. Target hygiene
+
+- [x] **Sweep done 2026-12-05 — don't blanket-prune `target/debug/incremental`:** it held 5
+      parallel `vision_machine` unit caches (185 MB–922 MB each, Nov 22–25).
+      Incremental compilation (dev profile, `Cargo.toml`) is what makes
+      debug/test rebuilds hot — deleting the active unit's cache costs a full
+      main-crate recompile. Orphaned units from feature/profile churn are the
+      reclaimable part (the Nov 22 pair alone is ~1.5 GB): use `cargo-sweep`
+      (keeps artifacts matching current fingerprints/toolchain) or delete only
+      dirs whose mtime does not advance after a fresh build+test touch.
+      Never full `cargo clean` unless something is actually broken — the
+      `deps/` (4.4 GB) rebuild is the cold path.
+      Result 2026-12-05: build+test touch identified 3 active dirs; 6 orphan
+      dirs deleted, 3.38 GB → 934 MB (~2.45 GB reclaimed), verify build fresh
+      in 0.94 s, active 933 MB cache kept.
+- [ ] Add a cleanup script (`scripts/clean.ps1` with `-KeepRelease`) so this
+      is one command, and run it on a cadence (e.g. monthly / pre-release).
+
+## 6. Test speed & strength (T-steps)
+
+Measured 2026-12-05, all runs 60 files / 807 tests:
+
+| Config | Duration |
+|---|---|
+| Before: forks pool, jsdom for every file | 139.11 s |
+| `--pool=vmThreads`, jsdom everywhere | 51.02 s |
+| Node-env tier alone (52 pure files, 740 tests; 4 files/15 tests fail on window/localStorage) | 15.24 s |
+| **Implemented: two Vitest projects (`logic` node / `dom` jsdom, both vmThreads)** | **8.35 s** |
+
+- [x] **T1+T2 done** (`vitest.config.ts`, uncommitted at audit write time):
+      vmThreads pool + two-tier projects + Testing Library setup only in the
+      `dom` project + `__dirname` → `import.meta.dirname` (kills the Vite
+      native-config-loader warning). Verified: 807/807 pass, svelte-check
+      0 errors, `npm run build` ✓.
+- [ ] **T3** Move `src/lib` browser globals to `globalThis`
+      (`refCheck.ts` `window.setTimeout`, `settings/store.ts` window timers;
+      `localStorage` stays jsdom-tier or gets a storage adapter) so
+      `refCheck` / `freeFormSpec` / `wan2gpMcp` / `frameGeometry` can move to
+      the node tier. `frameGeometry.test.ts` uses `DOMRect` directly — either
+      keep in dom tier or pass plain rect objects.
+- [ ] **T4** Weak-test audit: 21/60 files don't statically import the unit
+      under test. Some are legitimate meta/source-text tests (label them).
+      Spot-checked tautologies — `Workspace.test.ts`, `ComposerPanel.test.ts`,
+      `ProjectsPanel.test.ts`, `App.test.ts` re-implement logic inline and
+      assert against themselves. For each: convert to real-import or
+      real-render test, keep as labelled architecture test, or delete.
+      Goal: every remaining test touches production code.
+- [ ] **T5** CI: shard the dom tier, add Playwright as PR-smoke/nightly gate,
+      budget svelte-check warnings 79 → 0.
+
+## Steps backlog (the queue — first unchecked = "what's next")
+
+### Phase 0 — trust
+- [x] S1. Confirm + soft-delete + undo toast for project/session; audit all deletes (§P0.1) — **done 2026-12-05** (uncommitted; gates: cargo 504✓, vitest 817✓, svelte-check 0 err, build✓, Playwright 75/75✓ after TimelineSection stale-lane fix, see T5)
+  - **2026-12-06 follow-ups:** (a) Session-8 `effect_update_depth_exceeded` root-caused + fixed in `DirectorPanel.svelte` seed effect — `applyScratchEdits` read+mutated `localExtract` inside the effect that writes it (infinite rebuild loop on sessions with stored scratch edits; heap +380MB/switch). Fix: apply edits to the plain seed list before `$state` publish + equality guard + untracked hydration. Verified live in tauri-dev (2× Session-8 restore, 0 errors). (b) Provider preset switch no longer erases the API key: per-preset key/URL memory (`apiKeysByPreset`/`baseUrlsByPreset` on the slot, preserved by settings guards; synthesizes from legacy stored values).
+- [ ] S2. Undo/redo history in composerStore + Ctrl+Z/Y (§P0.2)
+- [ ] S3. Settings dirty-close guard (§P0.3)
+- [ ] S4. Topbar save-state chip + flush-on-close (§P1.14)
+- [ ] S5. Project export/import + backup-before-migration (§P0.5)
+- [x] D1. Non-host/duplicate ffmpeg cleanup per exact list in §5 — **done 2026-12-05**, ~2.1 GB reclaimed, host pair verified intact
+- [x] D2. Selective incremental sweep (keep active units, §5) — **done 2026-12-05** (~2.45 GB reclaimed); cleanup script still pending in §5
+
+### Phase 1 — first five minutes
+- [ ] S6. Onboarding checklist + "Try a sample" Director run + empty-state CTAs (§P0.4)
+- [ ] S7. In-app help/manual links; provider readiness in topbar chip (§P0.4, §P2)
+
+### Phase 2 — daily editing
+- [ ] S8. Full keyboard map + popover (§P1.13)
+- [ ] S9. Text media mode + coercion toast (§P1.9)
+- [ ] S10. Inspector divergence flags + explicit apply scope (§P1.8)
+- [ ] S11. ProjectsPanel search/recent/pin (§P1.12)
+- [ ] S12. Drag-and-drop import (keyframe/subject/timeline) (§P0.4)
+- [ ] S13. Layout: min window size, collapsible/resizable panels, single-mode actions (§P1.15)
+
+### Phase 3 — generation clarity
+- [ ] S14. Plain-language errors + diagnostics bundle + ETA wording (§P1.11)
+- [ ] S15. Inline prompt editing; progress X = close-to-pill (§P1.10)
+- [ ] S16. Per-pipe generation history + revert/A-B (§P2)
+
+### Phase 4 — ship quality
+- [ ] S17. Code-signing + updater + single tag build (§P0.6)
+- [ ] S18. CSP + OS-keychain key storage (§P3)
+- [ ] S19. Global reduced-motion + contrast/a11y pass, warnings → 0 (§P2, §P3)
+- [ ] S20. Monolith splits + code-splitting (§P3)
+- [ ] S21. Branch/release hygiene: land Wan2GP, 0.8.0, prune branches (§P3)
+- [ ] T3. `globalThis` for lib timers/storage adapter; move 4 suites to node tier (§6)
+- [ ] T4. Weak-test audit (§6)
+- [ ] T5. CI sharding + Playwright gate (§6) — suite repaired 2026-12-05 (**75/75 green** after TimelineSection stale-lane + ErrorHandler RO-loop fixes); remaining: shard dom tier, wire Playwright + warnings budget into CI
