@@ -15,7 +15,8 @@ import { type DirectorTab } from '$lib/directorStore';
 	import CompactPipesProgress from './ComposerModals/CompactPipesProgress.svelte';
 	import ComposeSelectModal from './ComposerModals/ComposeSelectModal.svelte';
 	import SettingsModal from './Settings/SettingsModal.svelte';
-	import type { ProjectData, SessionData, PipeRow, ComposerFocus, ProjectFile, GenerationTaskView, Settings, GenerationLogEntry, GenerationLogPiece, ResolutionPreset, Orientation, MediaMode } from '$types';
+	import ConfirmDeleteModal from './ConfirmDeleteModal.svelte';
+	import type { ProjectData, SessionData, PipeRow, ComposerFocus, ProjectFile, GenerationTaskView, Settings, GenerationLogEntry, GenerationLogPiece, ResolutionPreset, Orientation, MediaMode, TrashItem } from '$types';
 	import { getMaxFramesForResolution, RESOLUTION_DIMS } from '$types';
 	import { APP_CONSTANTS } from '$constants';
 	import { flashToast } from '$lib/flashToast';
@@ -77,6 +78,24 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	let projects = $state<ProjectData[]>([]);
 	let selectedProjectId = $state<string | null>(null);
 	let selectedSessionId = $state<string | null>(null);
+	// S1 Trash (soft-delete): tombstoned items + the pending confirm request
+	// (mode trash = move to Trash, mode purge = permanent delete from Trash).
+	let trashedItems = $state<TrashItem[]>([]);
+	let pendingConfirm = $state<{
+		mode: 'trash' | 'purge';
+		kind: 'project' | 'session';
+		id: string;
+		projectId?: string;
+		name: string;
+		sessionCount?: number;
+	} | null>(null);
+	let confirmBusy = $state(false);
+	// Stable item identity for ConfirmDeleteModal: an inline object literal
+	// in the template would mint a new prop object on every Workspace
+	// render, re-firing the modal's focus/reset effect constantly.
+	const pendingConfirmItem = $derived(
+		pendingConfirm ? { kind: pendingConfirm.kind, name: pendingConfirm.name } : null,
+	);
 	let activeTool = $state<string | null>(null);
 	// Director's-harness tabs (design doc §1): one $state owns both the
 	// right-aligned tab group in .preview-meta and the composer body slot.
@@ -1137,6 +1156,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 			// Check if we're in Tauri environment
 			if (!isTauri()) {
 				console.warn('[Workspace] Not running in Tauri, skipping backend load');
+				await loadFromLocalStorage();
 				return;
 			}
 
@@ -1199,6 +1219,8 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 			}
 
 			projects = backendProjects;
+			// S1: refresh Trash contents alongside the live tree.
+			void loadTrash();
 
 			// Fetch files for each project
 			for (const proj of projects) {
@@ -1326,7 +1348,21 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		saveTimers.set(sessionId, window.setTimeout(() => {
 			saveTimers.delete(sessionId);
 			if (!isTauri()) {
-				// Browser dev mode: no backend - keep the legacy local path
+				// Browser dev mode: no backend - keep the legacy local path.
+				// The store Map session is a different object from the
+				// projects-tree session (load-fallback hydration), so mirror
+				// the Map copy into the tree slot before serializing —
+				// otherwise composer edits (zones/tags/prompts) never reach
+				// localStorage and a reload silently loses them. Same-ref
+				// assignment only; no clone (Tauri path below is untouched).
+				const mapSession = sessions.get(sessionId);
+				if (mapSession) {
+					projects = projects.map((p) =>
+						p.sessions.some((s) => s.id === sessionId)
+							? { ...p, sessions: p.sessions.map((s) => (s.id === sessionId ? mapSession : s)) }
+							: p,
+					);
+				}
 				saveProjects();
 				return;
 			}
@@ -1861,21 +1897,113 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		saveProjects();
 	}
 
-	async function handleDeleteProject(projectId: string) {
-		// Delete via backend cascade (sessions, composers, generated_frames, files)
-		if (isTauri()) {
-			try {
-				await invoke('delete_project', {
-					input: { project_id: projectId }
-				});
-			} catch (e) {
-				console.error('[Workspace] Failed to delete project in backend:', e);
-				return;
-			}
+	// ── S1 Trash (soft-delete) ──────────────────────────────────────────────
+	// Panel delete buttons are *requests*: they open ConfirmDeleteModal and
+	// never delete directly. Soft-delete tombstones the row (restorable);
+	// the hard cascade (`delete_project`/`delete_session`) is reachable
+	// only as Trash purge behind the same modal.
+
+	async function loadTrash() {
+		if (!isTauri() || !userProfileId) {
+			trashedItems = [];
+			return;
 		}
-		// Capture the project's session ids BEFORE filtering so we can
-		// cancel their pending saves and evict them from the store Map.
-		const removedProject = projects.find(p => p.id === projectId);
+		try {
+			const result = await invoke('list_trash', {
+				input: { profile_id: userProfileId },
+			});
+			trashedItems = ((result as any[]) ?? []).map((t: any) => ({
+				kind: t.kind,
+				id: t.id,
+				name: t.name,
+				deletedAt: t.deleted_at ?? '',
+				projectId: t.project_id ?? t.id,
+				projectName: t.project_name,
+				sessionCount: t.session_count ?? 0,
+			}));
+		} catch (e) {
+			console.error('[Workspace] Failed to load trash:', e);
+		}
+	}
+
+	function handleDeleteProject(projectId: string) {
+		const project = projects.find(p => p.id === projectId);
+		if (!project) return;
+		pendingConfirm = {
+			mode: 'trash',
+			kind: 'project',
+			id: projectId,
+			name: project.name,
+			sessionCount: project.sessions?.length ?? 0,
+		};
+	}
+
+	function handleDeleteSession(projectId: string, sessionId: string) {
+		const project = projects.find(p => p.id === projectId);
+		const session = project?.sessions.find(s => s.id === sessionId);
+		if (!session) return;
+		pendingConfirm = {
+			mode: 'trash',
+			kind: 'session',
+			id: sessionId,
+			projectId,
+			name: session.name,
+		};
+	}
+
+	function handlePurgeProject(projectId: string) {
+		const item = trashedItems.find(t => t.kind === 'project' && t.id === projectId);
+		pendingConfirm = {
+			mode: 'purge',
+			kind: 'project',
+			id: projectId,
+			name: item?.name ?? 'Project',
+			sessionCount: item?.sessionCount ?? 0,
+		};
+	}
+
+	function handlePurgeSession(sessionId: string) {
+		const item = trashedItems.find(t => t.kind === 'session' && t.id === sessionId);
+		pendingConfirm = {
+			mode: 'purge',
+			kind: 'session',
+			id: sessionId,
+			projectId: item?.projectId,
+			name: item?.name ?? 'Session',
+		};
+	}
+
+	async function restoreTrashProject(projectId: string) {
+		if (!isTauri()) return;
+		const item = trashedItems.find(t => t.kind === 'project' && t.id === projectId);
+		try {
+			await invoke('restore_project', { input: { project_id: projectId } });
+			await loadProjects();
+			await loadTrash();
+			flashToast(`Restored “${item?.name ?? 'Project'}”`, 'info');
+		} catch (e) {
+			console.error('[Workspace] Failed to restore project:', e);
+			flashToast(e instanceof Error ? e.message : String(e));
+		}
+	}
+
+	async function restoreTrashSession(sessionId: string) {
+		if (!isTauri()) return;
+		const item = trashedItems.find(t => t.kind === 'session' && t.id === sessionId);
+		try {
+			await invoke('restore_session', { input: { session_id: sessionId } });
+			await loadProjects();
+			await loadTrash();
+			flashToast(`Restored “${item?.name ?? 'Session'}”`, 'info');
+		} catch (e) {
+			console.error('[Workspace] Failed to restore session:', e);
+			flashToast(e instanceof Error ? e.message : String(e));
+		}
+	}
+
+	function applyProjectRemovedLocally(projectId: string): { removed: ProjectData | null; index: number } {
+		const index = projects.findIndex(p => p.id === projectId);
+		const removedProject = index >= 0 ? projects[index] : null;
 		const removedSessionIds = (removedProject?.sessions ?? []).map((s: any) => s.id);
 		for (const sid of removedSessionIds) {
 			const pending = saveTimers.get(sid);
@@ -1892,6 +2020,146 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		}
 		hydrateSessions((projects || []).flatMap((p: any) => p.sessions || []));
 		saveProjects();
+		return { removed: removedProject, index };
+	}
+
+	function applySessionRemovedLocally(projectId: string, sessionId: string): { removed: SessionData | null; index: number } {
+		const project = projects.find(p => p.id === projectId);
+		if (!project) return { removed: null, index: -1 };
+		const index = project.sessions.findIndex(s => s.id === sessionId);
+		const removed = index >= 0 ? project.sessions[index] : null;
+		const pending = saveTimers.get(sessionId);
+		if (pending !== undefined) {
+			window.clearTimeout(pending);
+			saveTimers.delete(sessionId);
+		}
+		sessions.delete(sessionId);
+		const updatedSessions = project.sessions.filter(s => s.id !== sessionId);
+		const updatedProject: ProjectData = {
+			...project,
+			sessions: updatedSessions,
+			updatedAt: Date.now(),
+		};
+		projects = (projects || []).map((p: any) =>
+			p.id === projectId ? updatedProject : p
+		);
+		if (selectedSessionId === sessionId) {
+			selectedSessionId = null;
+		}
+		clearSessionLoaded(sessionId);
+		hydrateSessions(updatedSessions);
+		saveProjects();
+		return { removed, index };
+	}
+
+	async function confirmPendingDelete() {
+		const pending = pendingConfirm;
+		if (!pending || confirmBusy) return;
+		if (pending.kind === 'session' && !pending.projectId && pending.mode === 'trash') return;
+		confirmBusy = true;
+		try {
+			if (pending.mode === 'purge') {
+				if (isTauri()) {
+					try {
+						await invoke(
+							pending.kind === 'project' ? 'delete_project' : 'delete_session',
+							{
+								input:
+									pending.kind === 'project'
+										? { project_id: pending.id }
+										: { session_id: pending.id },
+							},
+						);
+					} catch (e) {
+						console.error('[Workspace] Failed to purge from trash:', e);
+						flashToast(e instanceof Error ? e.message : String(e));
+						return;
+					}
+				}
+				pendingConfirm = null;
+				await loadTrash();
+				flashToast(`Deleted permanently: “${pending.name}”`, 'info');
+				return;
+			}
+
+			// mode: 'trash' — soft-delete only, nothing hard-deleted here.
+			const label = pending.kind === 'project' ? 'Project' : 'Session';
+			if (isTauri()) {
+				try {
+					await invoke(
+						pending.kind === 'project' ? 'soft_delete_project' : 'soft_delete_session',
+						{
+							input:
+								pending.kind === 'project'
+									? { project_id: pending.id }
+									: { session_id: pending.id },
+						},
+					);
+				} catch (e) {
+					console.error('[Workspace] Failed to move to trash:', e);
+					flashToast(e instanceof Error ? e.message : String(e));
+					return;
+				}
+				if (pending.kind === 'project') applyProjectRemovedLocally(pending.id);
+				else applySessionRemovedLocally(pending.projectId!, pending.id);
+				pendingConfirm = null;
+				await loadTrash();
+				flashToast(`${label} “${pending.name}” moved to trash`, 'info', {
+					actionLabel: 'Undo',
+					durationMs: 15000,
+					onAction: async () => {
+						if (pending.kind === 'project') await restoreTrashProject(pending.id);
+						else await restoreTrashSession(pending.id);
+					},
+				});
+			} else {
+				// Browser dev/E2E fallback: no backend tombstones — keep a local
+				// snapshot so the Undo toast can reinsert the removed entry.
+				let restoreLocally: (() => void) | null = null;
+				if (pending.kind === 'project') {
+					const r = applyProjectRemovedLocally(pending.id);
+					const snapshot = r.removed ? JSON.parse(JSON.stringify(r.removed)) : null;
+					const index = r.index;
+					if (snapshot) {
+						restoreLocally = () => {
+							const next = [...projects];
+							next.splice(Math.min(Math.max(index, 0), next.length), 0, snapshot);
+							projects = next;
+							hydrateSessions(snapshot.sessions ?? []);
+							saveProjects();
+						};
+					}
+				} else {
+					const r = applySessionRemovedLocally(pending.projectId!, pending.id);
+					const snapshot = r.removed ? JSON.parse(JSON.stringify(r.removed)) : null;
+					const index = r.index;
+					const ownerId = pending.projectId!;
+					if (snapshot) {
+						restoreLocally = () => {
+							const owner = projects.find(p => p.id === ownerId);
+							if (!owner) return;
+							const sessionsList = [...owner.sessions];
+							sessionsList.splice(Math.min(Math.max(index, 0), sessionsList.length), 0, snapshot);
+							projects = projects.map(p =>
+								p.id === ownerId ? { ...p, sessions: sessionsList } : p,
+							);
+							hydrateSessions([snapshot]);
+							saveProjects();
+						};
+					}
+				}
+				pendingConfirm = null;
+				flashToast(`${label} “${pending.name}” moved to trash`, 'info', {
+					actionLabel: 'Undo',
+					durationMs: 15000,
+					onAction: () => {
+						restoreLocally?.();
+					},
+				});
+			}
+		} finally {
+			confirmBusy = false;
+		}
 	}
 
 	async function handleCreateSession(projectId: string) {
@@ -2080,51 +2348,8 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		saveProjects();
 	}
 
-	async function handleDeleteSession(projectId: string, sessionId: string) {
-		// Delete via backend cascade (composers, session_settings, generated_frames)
-		if (isTauri()) {
-			try {
-				await invoke('delete_session', {
-					input: { session_id: sessionId }
-				});
-			} catch (e) {
-				console.error('[Workspace] Failed to delete session:', e);
-				return;
-			}
-		}
-
-		// Cancel any pending debounced save for this session - it no longer exists
-		const pending = saveTimers.get(sessionId);
-		if (pending !== undefined) {
-			window.clearTimeout(pending);
-			saveTimers.delete(sessionId);
-		}
-		// Remove from the store's in-memory Map (hydrateSessions only adds)
-		sessions.delete(sessionId);
-
-		const project = projects.find(p => p.id === projectId);
-		if (!project) return;
-
-		const updatedSessions = project.sessions.filter(s => s.id !== sessionId);
-		const updatedProject: ProjectData = {
-			...project,
-			sessions: updatedSessions,
-			updatedAt: Date.now(),
-		};
-
-		projects = (projects || []).map((p: any) =>
-			p.id === projectId ? updatedProject : p
-		);
-
-		if (selectedSessionId === sessionId) {
-			selectedSessionId = null;
-		}
-		// Clear the loaded-flip so the preview-restore effect re-fires if
-		// this session is ever re-selected (e.g. after a copy/recreate).
-		clearSessionLoaded(sessionId);
-		hydrateSessions(updatedSessions);
-		saveProjects();
-	}
+	// handleDeleteSession: the S1 request handler lives with the other
+	// Trash handlers above; confirmPendingDelete owns the destructive step.
 
 	// ── Open folder (project / session media dir, 0009) ───────────────────────
 
@@ -3223,6 +3448,11 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 					onopenprojectfolder={handleOpenProjectFolder}
 					onopensessionfolder={handleOpenSessionFolder}
 					oncopysession={handleCopySession}
+					{trashedItems}
+					onrestoreproject={restoreTrashProject}
+					onrestoresession={restoreTrashSession}
+					onpurgeproject={handlePurgeProject}
+					onpurgesession={handlePurgeSession}
 				/>
 			{/if}
 
@@ -3462,6 +3692,18 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 			{/if}
 
 			<SettingsModal bind:open={showSettings} initialTab={settingsTab} />
+
+		<ConfirmDeleteModal
+			item={pendingConfirmItem}
+			sessionCount={pendingConfirm?.sessionCount ?? null}
+			permanent={pendingConfirm?.mode === 'purge'}
+			requireTypedName={pendingConfirm?.kind === 'project'}
+			busy={confirmBusy}
+			onConfirm={() => void confirmPendingDelete()}
+			onCancel={() => {
+				if (!confirmBusy) pendingConfirm = null;
+			}}
+		/>
 
 		<ErrorModal
 			open={showErrorModal}

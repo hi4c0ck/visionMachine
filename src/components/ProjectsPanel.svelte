@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ProjectData, SessionData } from '$types';
+  import type { ProjectData, SessionData, TrashItem } from '$types';
   import { APP_CONSTANTS } from '$constants';
   import ChromeIcon from './ChromeIcon.svelte';
 
@@ -17,6 +17,11 @@
     onopenprojectfolder,
     onopensessionfolder,
     oncopysession,
+    trashedItems = [],
+    onrestoreproject,
+    onrestoresession,
+    onpurgeproject,
+    onpurgesession,
   } = $props<{
     projects: ProjectData[];
     selectedProjectId: string | null;
@@ -34,6 +39,12 @@
     onopensessionfolder?: (sessionId: string) => void;
     /** Duplicate the session (full copy, new name + id). */
     oncopysession?: (sessionId: string) => void;
+    /** S1: Trash (soft-deleted) entries; the Trash section hides when empty. */
+    trashedItems?: TrashItem[];
+    onrestoreproject?: (projectId: string) => void;
+    onrestoresession?: (sessionId: string) => void;
+    onpurgeproject?: (projectId: string) => void;
+    onpurgesession?: (sessionId: string) => void;
   }>();
 
   // Modal state
@@ -104,6 +115,24 @@
   function handleDeleteSession(projectId: string, sessionId: string) {
     ondeletesession(projectId, sessionId);
   }
+
+  // S1 Trash section state + dispatchers (Workspace owns confirm/restore/
+  // purge; the panel only renders rows and emits intent).
+  let trashOpen = $state(false);
+
+  function handleRestoreTrashItem(item: TrashItem) {
+    if (item.kind === 'project') onrestoreproject?.(item.id);
+    else onrestoresession?.(item.id);
+  }
+
+  function handlePurgeTrashItem(item: TrashItem) {
+    if (item.kind === 'project') onpurgeproject?.(item.id);
+    else onpurgesession?.(item.id);
+  }
+
+  function trashDate(iso: string): string {
+    return iso?.slice(0, 10) ?? '';
+  }
 </script>
 
 <div class="projects-panel">
@@ -141,7 +170,7 @@
           <button 
             class="delete-project-btn"
             onclick={(e) => { e.stopPropagation(); handleDeleteProject(project.id); }}
-            title="Delete Project"><ChromeIcon id="trash" size={14} /></button>
+            title="Move to Trash"><ChromeIcon id="trash" size={14} /></button>
         </div>
         
         <!-- Sessions for this project -->
@@ -194,7 +223,7 @@
                   <button 
                     class="delete-session-btn"
                     onclick={(e) => { e.stopPropagation(); handleDeleteSession(project.id, session.id); }}
-                    title="Delete Session"><ChromeIcon id="trash" size={14} /></button>
+                    title="Move to Trash"><ChromeIcon id="trash" size={14} /></button>
                 </span>
               </div>
             {/each}
@@ -205,6 +234,44 @@
           </div>
         {/if}
       {/each}
+    </div>
+  {/if}
+
+  <!-- S1 Trash: soft-deleted projects/sessions (restore or purge). -->
+  {#if trashedItems.length > 0}
+    <div class="trash-section">
+      <button
+        type="button"
+        class="trash-header"
+        onclick={() => (trashOpen = !trashOpen)}
+        aria-expanded={trashOpen}
+      >
+        <span>Trash ({trashedItems.length})</span>
+        <span class="trash-chevron" aria-hidden="true">{trashOpen ? '▾' : '▸'}</span>
+      </button>
+      {#if trashOpen}
+        <div class="trash-list">
+          {#each trashedItems as item (item.kind + ':' + item.id)}
+            <div class="trash-item">
+              <span class="trash-icon"><ChromeIcon id={item.kind === 'project' ? 'proj-folder' : 'proj-reel'} size={16} /></span>
+              <span class="trash-meta">
+                <span class="trash-name" title={item.name}>{item.name}</span>
+                <span class="trash-sub">{item.kind === 'project' ? `${item.sessionCount ?? 0} session${item.sessionCount === 1 ? '' : 's'}` : `in ${item.projectName ?? ''}`} · {trashDate(item.deletedAt)}</span>
+              </span>
+              <button
+                type="button"
+                class="trash-restore-btn"
+                onclick={(e) => { e.stopPropagation(); handleRestoreTrashItem(item); }}
+                title="Restore">Restore</button>
+              <button
+                type="button"
+                class="delete-project-btn"
+                onclick={(e) => { e.stopPropagation(); handlePurgeTrashItem(item); }}
+                title="Delete permanently"><ChromeIcon id="trash" size={14} /></button>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -746,5 +813,99 @@
     cursor: not-allowed;
     transform: none;
     box-shadow: none;
+  }
+
+  /* S1 Trash section */
+  .trash-section {
+    border-top: 1px solid var(--panel-left-border);
+    flex-shrink: 0;
+  }
+
+  .trash-header {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 12px;
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }
+
+  .trash-header:hover {
+    color: var(--text-primary);
+  }
+
+  .trash-chevron {
+    font-size: 10px;
+  }
+
+  .trash-list {
+    padding: 0 6px 8px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+
+  .trash-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+  }
+
+  .trash-item:hover {
+    background: var(--bg-hover);
+  }
+
+  .trash-icon {
+    color: var(--text-muted);
+    display: flex;
+    flex-shrink: 0;
+  }
+
+  .trash-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .trash-name {
+    font-size: 13px;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .trash-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .trash-restore-btn {
+    padding: 3px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    flex-shrink: 0;
+  }
+
+  .trash-restore-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--accent);
   }
 </style>

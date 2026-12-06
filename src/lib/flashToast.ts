@@ -17,15 +17,45 @@ const KIND_STYLE: Record<ToastKind, string> = {
   success: 'background:#166534; border:1px solid #22c55e;',
 };
 
-export function flashToast(message: string, kind: ToastKind = 'error'): void {
+export interface FlashToastOptions {
+  actionLabel?: string;
+  onAction?: () => void | Promise<void>;
+  durationMs?: number;
+}
+
+export function flashToast(message: string, kind: ToastKind = 'error', opts?: FlashToastOptions): void {
   if (typeof document === 'undefined') return;
   const el = document.createElement('div');
+  el.className = 'vm-toast';
   el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
   el.style.cssText = `${TOAST_STYLE} ${KIND_STYLE[kind]}`;
-  el.textContent = message;
-  document.body.appendChild(el);
-  window.setTimeout(() => {
+  // Stack above any visible toasts instead of covering them (an Undo
+  // toast must stay clickable after a preceding error/info toast).
+  const stacked = document.querySelectorAll('.vm-toast').length;
+  if (stacked > 0) el.style.bottom = `${16 + stacked * 58}px`;
+  const text = document.createElement('span');
+  text.textContent = message;
+  el.appendChild(text);
+  let dismissed = false;
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
     el.style.opacity = '0';
     window.setTimeout(() => el.remove(), 350);
-  }, 3500);
+  };
+  if (opts?.actionLabel && opts.onAction) {
+    const onAction = opts.onAction;
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.textContent = opts.actionLabel;
+    action.style.cssText =
+      'margin-left:12px; padding:2px 10px; border:1px solid rgba(255,255,255,.55); border-radius:999px; background:transparent; color:#fff; font:inherit; font-weight:700; cursor:pointer;';
+    action.addEventListener('click', () => {
+      dismiss();
+      void onAction();
+    });
+    el.appendChild(action);
+  }
+  document.body.appendChild(el);
+  window.setTimeout(dismiss, opts?.durationMs ?? 3500);
 }

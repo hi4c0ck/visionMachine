@@ -482,6 +482,20 @@ export type ComposerFocus =
   | { level: 'tag'; pipeId: string; segmentId: string; tagId: string };
 
 /**
+ * S1: one row of Trash (soft-deleted project/session tombstone).
+ * `deleted_at` is the SQLite `datetime('now')` string (UTC, "YYYY-MM-DD HH:MM:SS").
+ */
+export interface TrashItem {
+  kind: 'project' | 'session';
+  id: string;
+  name: string;
+  deletedAt: string;
+  projectId: string;
+  projectName?: string;
+  sessionCount?: number;
+}
+
+/**
  * Session data
  */
 export interface SessionData {

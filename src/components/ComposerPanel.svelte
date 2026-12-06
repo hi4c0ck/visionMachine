@@ -14,6 +14,7 @@
 	import KeyframesRow from './ComposerRows/KeyframesRow.svelte';
 	import SubjectRefsRow from './ComposerRows/SubjectRefsRow.svelte';
 	import TimelineSection from './ComposerTimeline/TimelineSection.svelte';
+	import ConfirmDeleteModal from './ConfirmDeleteModal.svelte';
 	import { getFreeGaps, getMaxFrames, minZoneSpan, type FreeGap, placeTagInZone, evenSplitZone } from '$lib/frameMath';
 	import { getVisibleKeyframeSlots } from '$lib/keyframeSlots';
 	import {
@@ -286,6 +287,17 @@ import { flashToast } from '$lib/flashToast';
 	// `pendingPipeLength` (recomputed as the user types in the modal).
 	let pendingPipeLength = $state(0);
 	let pendingPipeIdx = $state(0);
+	// S1: pipe-remove confirm — idx into `pipes` awaiting confirmation.
+	let pendingRemovePipeIdx = $state<number | null>(null);
+	let pendingRemovePipe = $derived(
+		pendingRemovePipeIdx != null ? (pipes[pendingRemovePipeIdx] ?? null) : null,
+	);
+	// Stable item identity for ConfirmDeleteModal (see Workspace).
+	const pendingRemovePipeItem = $derived(
+		pendingRemovePipe
+			? { kind: 'pipe', name: pendingRemovePipe.name || `Pipe ${pendingRemovePipeIdx! + 1}` }
+			: null,
+	);
 
 	// Derived: zones/tags that would be trimmed (fully or partially
 	// clipped) when committing the pending length. Empty when growing.
@@ -468,6 +480,14 @@ import { flashToast } from '$lib/flashToast';
 
 	async function handleRemovePipe(idx: number) {
 		const pipe = pipes[idx];
+		if (!pipe || !session?.id) return;
+		closeMenus();
+		pendingRemovePipeIdx = idx;
+	}
+
+	async function confirmRemovePipe() {
+		const pipe = pendingRemovePipe;
+		pendingRemovePipeIdx = null;
 		if (!pipe || !session?.id) return;
 		const result = await removePipeAction(session.id, pipe.id);
 		if (result.errors.length > 0) {
@@ -1103,6 +1123,16 @@ import { flashToast } from '$lib/flashToast';
 			onConfirm={(p) => confirmGlobalPrompt(p)}
 		/>
 	{/if}
+
+	<!-- ═══ S1 REMOVE-PIPE CONFIRM ═══ -->
+	<ConfirmDeleteModal
+		item={pendingRemovePipeItem}
+		detail="This removes the pipe from this session with its keyframes, zones, tags and prompts. Duplicate the pipe first if you might want it back."
+		permanent={true}
+		confirmLabel="Remove pipe"
+		onConfirm={() => void confirmRemovePipe()}
+		onCancel={() => (pendingRemovePipeIdx = null)}
+	/>
 
 <style>
 
