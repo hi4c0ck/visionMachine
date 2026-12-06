@@ -156,6 +156,9 @@ pub async fn update_session(
         .map_err(|e| e.to_string())
 }
 
+/// Permanently delete a session (S1: Trash purge entry point — the UI
+/// only reaches it from Trash behind a confirm; moving to Trash is
+/// `soft_delete_session`).
 #[tauri::command]
 pub async fn delete_session(
     input: DeleteSessionInput,
@@ -163,6 +166,32 @@ pub async fn delete_session(
 ) -> Result<(), String> {
     let db = state.db.lock().await;
     db.delete_session(&input.session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// S1: move a session to Trash (tombstone). Restorable via
+/// `restore_session`; nothing is hard-deleted.
+#[tauri::command]
+pub async fn soft_delete_session(
+    input: DeleteSessionInput,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let db = state.db.lock().await;
+    db.soft_delete_session(&input.session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// S1: restore a trashed session (clear tombstone). Refused while its
+/// project is in Trash — restore the project first.
+#[tauri::command]
+pub async fn restore_session(
+    input: DeleteSessionInput,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let db = state.db.lock().await;
+    db.restore_session(&input.session_id)
         .await
         .map_err(|e| e.to_string())
 }

@@ -79,6 +79,10 @@ impl Database {
         // 0012: session target size + crop normalization columns (additive,
         // tolerant, applied only once per install).
         self.run_additive_session_size_columns().await?;
+        // 0013 (S1): soft-delete tombstones on projects/sessions. Additive
+        // and tolerant like 0011/0012 — duplicate-column errors on
+        // already-migrated DBs are ignored.
+        self.run_additive_soft_delete_columns().await?;
 
         log::info!("[DB] All migrations completed");
         Ok(())
@@ -99,6 +103,21 @@ impl Database {
 
     async fn run_additive_session_columns(&self) -> Result<(), String> {
         let _ = sqlx::query("ALTER TABLE sessions ADD COLUMN directory_path TEXT")
+            .execute(&self.pool)
+            .await;
+        Ok(())
+    }
+
+    /// 0013 (S1): `deleted_at` tombstones on projects + sessions. A row with
+    /// a non-NULL `deleted_at` is in Trash: invisible to list queries,
+    /// restorable, and only hard-deleted by the existing cascade deletes
+    /// when the user purges from Trash. Tolerant: duplicate-column errors
+    /// on already-migrated DBs are ignored.
+    async fn run_additive_soft_delete_columns(&self) -> Result<(), String> {
+        let _ = sqlx::query("ALTER TABLE projects ADD COLUMN deleted_at TEXT")
+            .execute(&self.pool)
+            .await;
+        let _ = sqlx::query("ALTER TABLE sessions ADD COLUMN deleted_at TEXT")
             .execute(&self.pool)
             .await;
         Ok(())
@@ -480,7 +499,7 @@ impl Database {
     }
 
     pub async fn list_projects(&self, profile_id: &str) -> Result<Vec<serde_json::Value>, String> {
-        let rows = sqlx::query("SELECT id, profile_id, name, directory_path, created_at FROM projects WHERE profile_id = ? ORDER BY created_at DESC")
+        let rows = sqlx::query("SELECT id, profile_id, name, directory_path, created_at FROM projects WHERE profile_id = ? AND deleted_at IS NULL ORDER BY created_at DESC")
             .bind(profile_id)
             .fetch_all(&self.pool)
             .await
@@ -579,6 +598,91 @@ impl Database {
         Ok(())
     }
 
+    /// S1: move a project to Trash (tombstone only — sessions, composers and
+    /// media files stay intact for restore; permanent removal is the
+    /// existing `delete_project` cascade, reachable only from Trash).
+    pub async fn soft_delete_project(&self, project_id: &str) -> Result<(), String> {
+        let result = sqlx::query(
+            "UPDATE projects SET deleted_at = datetime('now') WHERE id = ? AND deleted_at IS NULL",
+        )
+        .bind(project_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        if result.rows_affected() == 0 {
+            return Err(format!(
+                "Project not found or already in trash: {project_id}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// S1: restore a trashed project (clear tombstone). Its sessions ride
+    /// along — they were never individually tombstoned.
+    pub async fn restore_project(&self, project_id: &str) -> Result<(), String> {
+        let result = sqlx::query(
+            "UPDATE projects SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL",
+        )
+        .bind(project_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        if result.rows_affected() == 0 {
+            return Err(format!("Project not found in trash: {project_id}"));
+        }
+        Ok(())
+    }
+
+    /// S1: trash contents for one profile: tombstoned projects (with live
+    /// session counts) plus tombstoned sessions whose project is still
+    /// active. Sessions under a trashed project are not listed — they are
+    /// restored together with the project entry.
+    pub async fn list_trash(&self, profile_id: &str) -> Result<Vec<serde_json::Value>, String> {
+        let project_rows = sqlx::query(
+            "SELECT id, name, deleted_at, (SELECT COUNT(*) FROM sessions WHERE project_id = projects.id AND deleted_at IS NULL) FROM projects WHERE profile_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC",
+        )
+        .bind(profile_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let mut items: Vec<serde_json::Value> = project_rows
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "kind": "project",
+                    "id": row.get::<String, usize>(0),
+                    "name": row.get::<String, usize>(1),
+                    "deleted_at": row.get::<String, usize>(2),
+                    "session_count": row.get::<i64, usize>(3),
+                    "project_id": row.get::<String, usize>(0),
+                })
+            })
+            .collect();
+
+        let session_rows = sqlx::query(
+            "SELECT s.id, s.name, s.project_id, p.name, s.deleted_at FROM sessions s JOIN projects p ON p.id = s.project_id WHERE p.profile_id = ? AND s.deleted_at IS NOT NULL AND p.deleted_at IS NULL ORDER BY s.deleted_at DESC",
+        )
+        .bind(profile_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        items.extend(session_rows.iter().map(|row| {
+            serde_json::json!({
+                "kind": "session",
+                "id": row.get::<String, usize>(0),
+                "name": row.get::<String, usize>(1),
+                "project_id": row.get::<String, usize>(2),
+                "project_name": row.get::<String, usize>(3),
+                "deleted_at": row.get::<String, usize>(4),
+                "session_count": 0,
+            })
+        }));
+
+        Ok(items)
+    }
+
     // Session operations
     pub async fn create_session(
         &self,
@@ -611,7 +715,7 @@ impl Database {
     ) -> Result<String, String> {
         let src = sqlx::query(
             "SELECT project_id, name, fps, resolution, orientation, files_metadata \
-             FROM sessions WHERE id = ?",
+             FROM sessions WHERE id = ? AND deleted_at IS NULL",
         )
         .bind(source_session_id)
         .fetch_optional(&self.pool)
@@ -684,7 +788,7 @@ impl Database {
         let rows = sqlx::query(
             "SELECT s.id, s.project_id, s.name, s.fps, s.resolution, s.orientation, s.pipes_json, s.total_generated_frames, s.created_at, s.directory_path, p.directory_path \
              FROM sessions s LEFT JOIN projects p ON p.id = s.project_id \
-             WHERE s.project_id = ? ORDER BY s.created_at DESC",
+             WHERE s.project_id = ? AND s.deleted_at IS NULL AND p.deleted_at IS NULL ORDER BY s.created_at DESC",
         )
         .bind(project_id)
         .fetch_all(&self.pool)
@@ -845,6 +949,59 @@ impl Database {
             .await
             .map_err(|e| e.to_string())?;
         tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// S1: move a session to Trash (tombstone only; permanent removal is
+    /// the existing `delete_session` cascade, reachable only from Trash).
+    pub async fn soft_delete_session(&self, session_id: &str) -> Result<(), String> {
+        let result = sqlx::query(
+            "UPDATE sessions SET deleted_at = datetime('now') WHERE id = ? AND deleted_at IS NULL",
+        )
+        .bind(session_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        if result.rows_affected() == 0 {
+            return Err(format!(
+                "Session not found or already in trash: {session_id}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// S1: restore a trashed session (clear tombstone). Refused while the
+    /// parent project is itself in Trash — restore the project first (its
+    /// sessions were never individually tombstoned in that case, and a
+    /// directly-trashed session under a trashed project must not resurface
+    /// inside an invisible project).
+    pub async fn restore_session(&self, session_id: &str) -> Result<(), String> {
+        let parent = sqlx::query(
+            "SELECT p.deleted_at FROM sessions s JOIN projects p ON p.id = s.project_id WHERE s.id = ?",
+        )
+        .bind(session_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        let Some(parent) = parent else {
+            return Err(format!("Session not found: {session_id}"));
+        };
+        let parent_deleted: Option<String> = parent.try_get(0).ok().flatten();
+        if parent_deleted.is_some() {
+            return Err(
+                "Session's project is in trash — restore the project first".to_string(),
+            );
+        }
+        let result = sqlx::query(
+            "UPDATE sessions SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL",
+        )
+        .bind(session_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        if result.rows_affected() == 0 {
+            return Err(format!("Session not found in trash: {session_id}"));
+        }
         Ok(())
     }
 
@@ -1245,5 +1402,131 @@ mod settings_logs_tests {
             .is_err());
         // Unknown task reads back as None
         assert_eq!(db.get_generation_log("nope").await.unwrap(), None);
+    }
+}
+
+/// S1 soft-delete (Trash tombstones): visibility, trash listing, restore
+/// round-trips, purge, and the error edges. Temp-file DB per test, same
+/// pattern as `update_session_tests` (parallel-safe).
+#[cfg(test)]
+mod soft_delete_tests {
+    use super::Database;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SETUP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    async fn setup() -> (Database, String, String) {
+        let n = SETUP_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("vm_softdel_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir
+            .join(format!("soft_delete_test_{}.db", n))
+            .to_string_lossy()
+            .to_string();
+        let _ = std::fs::remove_file(&path);
+        let db = Database::new(&path).await.unwrap();
+        db.migrate().await.unwrap();
+        db.seed_default_profile().await.unwrap();
+        let project_id = db.create_project("default", "Proj", None).await.unwrap();
+        let session_id = db
+            .create_session(&project_id, "Sess", None, None)
+            .await
+            .unwrap();
+        (db, project_id, session_id)
+    }
+
+    #[tokio::test]
+    async fn soft_deleted_project_hidden_listed_in_trash_and_restored() {
+        let (db, project_id, session_id) = setup().await;
+        db.soft_delete_project(&project_id).await.unwrap();
+
+        assert!(db.list_projects("default").await.unwrap().is_empty());
+        assert!(db.list_sessions(&project_id).await.unwrap().is_empty());
+
+        let trash = db.list_trash("default").await.unwrap();
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0]["kind"], "project");
+        assert_eq!(trash[0]["id"], project_id);
+        assert_eq!(trash[0]["session_count"], 1);
+        assert!(trash[0]["deleted_at"].as_str().unwrap().len() >= 10);
+
+        db.restore_project(&project_id).await.unwrap();
+        assert_eq!(db.list_projects("default").await.unwrap().len(), 1);
+        let sessions = db.list_sessions(&project_id).await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["id"], session_id);
+        assert!(db.list_trash("default").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn soft_deleted_session_hidden_and_restored() {
+        let (db, project_id, session_id) = setup().await;
+        db.soft_delete_session(&session_id).await.unwrap();
+
+        assert_eq!(db.list_projects("default").await.unwrap().len(), 1);
+        assert!(db.list_sessions(&project_id).await.unwrap().is_empty());
+
+        let trash = db.list_trash("default").await.unwrap();
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0]["kind"], "session");
+        assert_eq!(trash[0]["id"], session_id);
+        assert_eq!(trash[0]["project_name"], "Proj");
+        assert_eq!(trash[0]["session_count"], 0);
+
+        db.restore_session(&session_id).await.unwrap();
+        assert_eq!(db.list_sessions(&project_id).await.unwrap().len(), 1);
+        assert!(db.list_trash("default").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn restore_session_under_trashed_project_errors() {
+        let (db, project_id, session_id) = setup().await;
+        db.soft_delete_session(&session_id).await.unwrap();
+        db.soft_delete_project(&project_id).await.unwrap();
+
+        let err = db.restore_session(&session_id).await.unwrap_err();
+        assert!(err.contains("restore the project first"), "unexpected: {err}");
+
+        // Under a trashed project the session is not listed separately;
+        // the project entry's live-session count excludes it.
+        let trash = db.list_trash("default").await.unwrap();
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0]["kind"], "project");
+        assert_eq!(trash[0]["session_count"], 0);
+
+        db.restore_project(&project_id).await.unwrap();
+        // Now the still-tombstoned session surfaces on its own.
+        let trash = db.list_trash("default").await.unwrap();
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0]["kind"], "session");
+
+        db.restore_session(&session_id).await.unwrap();
+        assert_eq!(db.list_sessions(&project_id).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn purge_project_removes_tombstone_and_children() {
+        let (db, project_id, _session_id) = setup().await;
+        db.soft_delete_project(&project_id).await.unwrap();
+        // The existing hard cascade is the purge primitive.
+        db.delete_project(&project_id).await.unwrap();
+
+        assert!(db.list_projects("default").await.unwrap().is_empty());
+        assert!(db.list_trash("default").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn double_soft_delete_and_live_restore_error() {
+        let (db, project_id, session_id) = setup().await;
+        db.soft_delete_session(&session_id).await.unwrap();
+        let err = db.soft_delete_session(&session_id).await.unwrap_err();
+        assert!(err.contains("already in trash"), "unexpected: {err}");
+
+        let live_id = db
+            .create_session(&project_id, "Live", None, None)
+            .await
+            .unwrap();
+        let err = db.restore_session(&live_id).await.unwrap_err();
+        assert!(err.contains("not found in trash"), "unexpected: {err}");
     }
 }
