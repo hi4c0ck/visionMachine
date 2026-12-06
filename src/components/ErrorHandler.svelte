@@ -22,6 +22,14 @@
 	// recoverable: retry() dismisses the popup and re-attaches the listeners.
 	onMount(() => {
 		const handleError = (event: WindowEventMap['error']) => {
+			// Benign browser notice, not an app error: a ResizeObserver
+			// callback that itself resizes the observed element (our ruler
+			// geometry writes) makes Chromium report "ResizeObserver loop
+			// completed with undelivered notifications" as a window error
+			// event with no Error object. Showing the error popup for it
+			// would scare the user over a no-op. Ignore it here; the
+			// geometry write-cap in TimelineSection bounds the loop itself.
+			if (event?.message?.includes('ResizeObserver loop')) return;
 			const error = event?.error || new Error('Unknown runtime error');
 			displayedError = error;
 			console.error('[ErrorHandler] Uncaught error:', error);

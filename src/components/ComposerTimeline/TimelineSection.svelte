@@ -228,6 +228,32 @@
 		return p.elements.find((e: any) => e.tag === 'timeline') ?? null;
 	}
 
+	// Derived timeline for the lane template. The wrapper object is
+	// deliberate: store mutations push into the SAME timeline object
+	// (identity unchanged), and a $derived returning that identical
+	// reference does not propagate to the template — the lane kept
+	// rendering the pre-mutation segment list (seen in E2E: zone added via
+	// modal, lane stayed empty until a window resize forced a re-render).
+	// `{ ...t }` mints a fresh identity whenever the pipe shell changes
+	// (touchPipeShells on every store mutation), so the lane always
+	// re-reads tl.segments current contents.
+	let tl = $derived.by(() => {
+		const t = getTimeline(pipe);
+		return t ? { ...t } : null;
+	});
+	// Tag lanes for the template, same identity lesson as `tl` above: the
+	// keyed lane/pill blocks reuse by lane type / tag id across pipe-shell
+	// replacements, so a pill only re-reads tag.prompt when the entry's tag
+	// object is genuinely new. Fresh wrapper + tag copies per pipe change
+	// make prompt edits show on the pill immediately (E2E: prompt modal
+	// confirm left the pill on the type-name fallback until a resize).
+	let tagLanes = $derived.by(() =>
+		getTagLanes(pipe).map((lane) => ({
+			...lane,
+			entries: lane.entries.map((e) => ({ tag: { ...e.tag }, seg: e.seg })),
+		})),
+	);
+
 	// + Zone affordance visibility: hide the button when no free gap fits the
 	// creation floor (≈1s at session fps, 8-grid) — a dead modal is worse than
 	// no button. With ZERO zones the guided empty state IS the only add-zone
@@ -780,7 +806,6 @@
 
 			<!-- ═══ TIMELINE LANE (in coordinate space) ═══ -->
 		<div class="timeline-lane">
-			{#each [getTimeline(pipe)] as tl}
 				{#if tl}
 					<!-- ═══ TIMELINE HEADER: collapse chevron + zone/pill summary ═══
 						 Collapsed view: one compact line instead of all the
@@ -867,7 +892,7 @@
 							 left→right by frame range. Body drags move the pill;
 							 the round grips on its edges resize start/end within
 							 the parent zone (8-grid snap). -->
-						{#each getTagLanes(pipe) as lane (lane.type)}
+						{#each tagLanes as lane (lane.type)}
 							<div class="tag-lane" class:empty={lane.entries.length === 0} style="--lane-color: {lane.color};">
 								<div class="tag-lane-track">
 									<span class="tag-lane-label" use:measureLabel={lane.type} class:folded={tagLaneFolded(lane)} style="--lane-color: {lane.color};">{lane.name}</span>
@@ -964,10 +989,9 @@
 						{/if}
 					{/if}
 				{/if}
-			{/each}
 		</div>
 
-		<!-- ═══ [+] BUTTON (chrome column, outside coordinate space) ═══
+	<!-- ═══ [+] BUTTON (chrome column, outside coordinate space) ═══
 		     Per-pipe visibility: hidden when the pipe already owns BOTH
 		     addable track types (Timeline + Global) — the menu would be empty. -->
 		<div class="timeline-actions">
