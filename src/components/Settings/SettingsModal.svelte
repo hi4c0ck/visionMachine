@@ -28,13 +28,21 @@
 	let draft = $state<Settings>(getSettings());
 	let saving = $state(false);
 
-	// Re-seed the draft every time the modal opens — edits are local until
-	// Save commits them to the shared store.
+	// Re-seed the draft on the closed→open TRANSITION only — edits are
+	// local until Save commits them to the shared store. (Seeding on
+	// every live-settings change clobbered in-progress edits whenever
+	// the shared settings identity changed under the open modal.)
+	let wasOpen = false;
 	$effect(() => {
-		if (open) {
-			tab = initialTab;
-			draft = JSON.parse(JSON.stringify(getSettings()));
+		if (!open) {
+			wasOpen = false;
+			return;
 		}
+		if (!wasOpen) {
+			draft = JSON.parse(JSON.stringify(getSettings()));
+			wasOpen = true;
+		}
+		tab = initialTab;
 	});
 
 	const dirty = $derived(JSON.stringify(draft) !== JSON.stringify(getSettings()));

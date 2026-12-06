@@ -483,6 +483,15 @@ export interface ProviderSlot {
   baseUrl: string;
   /** Local-only. Never appears in logs, error strings, or UI text. */
   apiKey: string;
+  /** Per-preset apiKey memory: a key belongs to the vendor its preset
+   *  points at, so switching preset stashes the outgoing key here and
+   *  restores the incoming preset's. Without this, switching preset
+   *  erased the key permanently (owner report: key lost on provider
+   *  change). Same local-only handling as apiKey. */
+  apiKeysByPreset?: Record<string, string>;
+  /** Per-preset baseUrl memory (custom URLs survive preset round-trips;
+   *  absent entry = preset defaultBaseUrl). */
+  baseUrlsByPreset?: Record<string, string>;
   /** ModelSpec.id */
   model: string;
   /** ModelSpec.id the owner live-verified on this machine: lifts the

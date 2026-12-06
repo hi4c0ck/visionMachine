@@ -140,6 +140,31 @@ function normalizeSlot(kind: ProviderKind, raw: unknown): ProviderSlot {
   const verified = Array.isArray(r.verified)
     ? r.verified.filter((v): v is string => typeof v === 'string')
     : [];
+  // Per-preset key/URL memory (ProviderCard.setPreset): keys belong to
+  // the vendor their preset points at, so switching preset remembers the
+  // outgoing preset's key/URL and restores the incoming one's instead of
+  // erasing them. Non-string/empty values dropped; an absent map
+  // synthesizes the CURRENT preset's live key/URL so settings stored
+  // before this field existed migrate losslessly.
+  const strMap = (v: unknown): Record<string, string> | undefined => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+    const out: Record<string, string> = {};
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      if (typeof val === 'string' && val) out[k] = val;
+    }
+    return Object.keys(out).length ? out : undefined;
+  };
+  const apiKeyNow = typeof r.apiKey === 'string' ? r.apiKey : '';
+  const apiKeysByPreset =
+    strMap(r.apiKeysByPreset) ?? (apiKeyNow ? { [preset]: apiKeyNow } : undefined);
+  const baseUrlNow =
+    typeof r.baseUrl === 'string' && r.baseUrl
+      ? normalizeBaseUrl(preset, r.baseUrl)
+      : def.baseUrl;
+  const presetDefaultUrl = getPreset(preset)?.defaultBaseUrl ?? def.baseUrl;
+  const baseUrlsByPreset =
+    strMap(r.baseUrlsByPreset) ??
+    (baseUrlNow !== presetDefaultUrl ? { [preset]: baseUrlNow } : undefined);
   return {
     preset,
     baseUrl:
@@ -149,6 +174,8 @@ function normalizeSlot(kind: ProviderKind, raw: unknown): ProviderSlot {
     apiKey: typeof r.apiKey === 'string' ? r.apiKey : '',
     model: migrateStoredModel(preset, kind, typeof r.model === 'string' && r.model ? r.model : def.model),
     ...(verified.length ? { verified } : {}),
+    ...(apiKeysByPreset ? { apiKeysByPreset } : {}),
+    ...(baseUrlsByPreset ? { baseUrlsByPreset } : {}),
   };
 }
 

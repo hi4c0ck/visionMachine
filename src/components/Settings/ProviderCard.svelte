@@ -64,23 +64,30 @@
 		return parts.join(' · ');
 	});
 
-	// Preset switch reflows URL to the preset default and picks the first
-	// usable model for this kind — predictable, no dangling model.
-	// It also clears the key: a key belongs to the vendor its URL points at,
-	// so carrying the old preset's key into the new one made the card read
-	// "Configured" while the chip correctly reported the key as not set.
+	// Preset switch picks the first usable model for this kind —
+	// predictable, no dangling model. Key/URL are remembered PER PRESET:
+	// stash the outgoing preset's values, restore the incoming preset's
+	// (or its default URL / empty key). The old behavior cleared the key
+	// outright, so a preset round-trip permanently erased it (owner
+	// report). A key still never carries INTO another vendor's preset —
+	// the incoming preset only ever sees its own remembered key.
 	function setPreset(id: string) {
 		const next = getPreset(id);
 		if (!next || next.id === slot.preset) return;
 		const models = modelsFor(next, kind).filter((m) => !m.obsolete);
 		const model = models.find((m) => !m.pending) ?? models[0];
+		const keyByPreset = { ...(slot.apiKeysByPreset ?? {}), [slot.preset]: slot.apiKey };
+		const urlByPreset = { ...(slot.baseUrlsByPreset ?? {}), [slot.preset]: slot.baseUrl };
+		const rememberedKey = keyByPreset[next.id] ?? '';
 		onslotchange({
 			...slot,
 			preset: next.id,
-			baseUrl: next.defaultBaseUrl,
-			apiKey: '',
+			baseUrl: urlByPreset[next.id] ?? next.defaultBaseUrl,
+			apiKey: rememberedKey,
+			apiKeysByPreset: keyByPreset,
+			baseUrlsByPreset: urlByPreset,
 			// Verified ids belong to the previous preset's models — a
-			// vendor-scoped list, dropped with the key.
+			// vendor-scoped list, dropped on switch (unchanged).
 			verified: undefined,
 			model: model?.id ?? slot.model,
 		});
