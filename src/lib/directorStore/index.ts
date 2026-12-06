@@ -14,7 +14,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { FlowDocument, FlowSummary, RunFlowResult, GoldenRun, RerunStep } from './types';
 import type { EngineEntryInput } from './engine';
 
-export type DirectorTab = 'pipes' | 'director' | 'extract' | 'scoreboard';
+export type DirectorTab = 'pipes' | 'director' | 'cut' | 'extract' | 'scoreboard';
 
 export interface RunState {
 	running: boolean;

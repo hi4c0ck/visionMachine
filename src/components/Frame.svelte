@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { APP_CONSTANTS } from '$constants';
-	import type { ProviderKind, Settings } from '$types';
+	import type { ProviderKind, Settings, SideStopRow, SideStops } from '$types';
 	import type { ProviderStatusSnapshot } from '$lib/settings/guards';
 	import ProviderStatus from './Settings/ProviderStatus.svelte';
 	import FrameCarousel from './FrameCarousel.svelte';
@@ -30,6 +30,10 @@
 		videoAspect = null,
 		isSessionVideo = false,
 		onplayoutside,
+		sideStops = null,
+		onchipclick = undefined,
+		ontogglebins = undefined,
+		binslabel = null,
 		} = $props<{
 		userName: string;
 		selectedTheme: string;
@@ -94,6 +98,16 @@
 		 * backend call; this just fires the intent. Absent = button hidden.
 		 */
 		onplayoutside?: () => void;
+		/** Tag composition at the CURRENT selected frame (final-presets R2 rev2).
+		 *  Pure view-model from Workspace; null = overlay hidden. */
+		sideStops?: SideStops | null;
+		/** Current-frame chip click → tag prompt modal (rev2). */
+		onchipclick?: (row: SideStopRow) => void;
+		/** Mobile Bins drawer toggle (final-presets R5). Button renders
+		 *  only ≤900px; absent = no button. */
+		ontogglebins?: () => void;
+		/** Current project name shown on the mobile Bins button. */
+		binslabel?: string | null;
 		}>();
 
 	const layouts = [
@@ -134,6 +148,22 @@
 			el.play().then(() => {
 				videoPlaying = true;
 			}).catch(() => {});
+		}
+	}
+
+	// Carousel-mode play toggle (rev2): the strip owns the <video> element
+	// position, so read the element's own paused state instead of trusting
+	// the playback-mode videoPlaying mirror.
+	function toggleCarouselPlay() {
+		const el = videoEl;
+		if (!el) return;
+		if (el.paused) {
+			el.play().then(() => {
+				videoPlaying = true;
+			}).catch(() => {});
+		} else {
+			el.pause();
+			videoPlaying = false;
 		}
 	}
 
@@ -322,7 +352,7 @@
 	}
 </script>
 
-<header class="frame">
+<header class="frame" data-layout={layoutMode}>
 	<!-- Top section: the app's own window chrome (decorations off).
 	     Layout: [logo] [guaranteed empty drag strip, flex:1] [frame nav +
 	     layout switch] [theme · provider · kb-hint] [− □ ×].
@@ -339,6 +369,10 @@
 				<span class="welcome-badge"><ChromeIcon id="sparkle" size={14} /> New</span>
 			{/if}
 		</div>
+
+		{#if ontogglebins}
+			<button class="bins-btn" onclick={ontogglebins} title="Projects and sessions"><ChromeIcon id="proj-folder" size={12} /><span class="bins-label">{binslabel ?? 'Projects'}</span><span class="bins-chev" aria-hidden="true">▾</span></button>
+		{/if}
 
 		<!-- Guaranteed empty drag space: always present (min-width), grows
 		     with the window; nothing renders inside it. -->
@@ -426,6 +460,8 @@
 					frame={carouselFrame}
 					videoAspect={videoAspect}
 					stripH={stripH}
+					sideStops={sideStops}
+					onchipclick={onchipclick}
 					onframeSelect={(f: number) => oncarouselSelect?.(f)}
 					onexit={toggleMode}
 				/>
@@ -442,7 +478,31 @@
 						<ChromeIcon id="external" size={16} />
 					</button>
 				{/if}
-				{:else}
+				<!-- Transport cluster for carousel mode (rev2): the same
+				     loop/speed/play controls as playback mode, bottom-left,
+				     so entering the carousel never loses the old buttons.
+				     Play reads the element's own paused state. -->
+				<div class="carousel-ctl" role="group" aria-label={APP_CONSTANTS.strings.playbackControls}>
+					<span class="ctl-time" aria-hidden="true">{carouselFrame ?? 0} / {totalFrames}</span>
+					<span class="ctl-cluster">
+						<button class="ctl-btn" class:active={loopEnabled} onclick={toggleLoop} title={APP_CONSTANTS.strings.loopHint} aria-pressed={loopEnabled}>
+							<ChromeIcon id="loop" size={14} />
+						</button>
+						<select class="ctl-speed" value={String(playbackRate)} onchange={(e) => applySpeed(e.currentTarget.value)} title={APP_CONSTANTS.strings.speedLabel} aria-label={APP_CONSTANTS.strings.speedLabel}>
+							{#each SPEED_OPTIONS as s}
+								<option value={String(s)}>{s}×</option>
+							{/each}
+						</select>
+						<button class="ctl-btn ctl-play" onclick={toggleCarouselPlay} title={videoPlaying ? 'Pause' : 'Play'} aria-label={videoPlaying ? 'Pause video' : 'Play video'}>
+							{#if videoPlaying}
+								<ChromeIcon id="pause" size={14} />
+							{:else}
+								<ChromeIcon id="play" size={14} />
+							{/if}
+						</button>
+					</span>
+				</div>
+			{:else}
 			<div class="frame-video-wrap">
 				<!-- Spinner overlay while the <video> element is still probing.
 				     The element itself always mounts when video is present so
@@ -1019,6 +1079,7 @@
 		border-radius: 50%;
 		border: 1px solid var(--border);
 		background: var(--bg-tertiary);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		color: var(--text-primary);
 		cursor: pointer;
 		display: flex;
@@ -1028,6 +1089,56 @@
 	.outside-float:hover {
 		background: var(--bg-hover);
 	}
+
+	/* Transport cluster float for carousel mode (rev2): same ctl-cluster
+	   styling as playback mode, anchored bottom-left of the strip. */
+	.carousel-ctl {
+		position: absolute;
+		left: 8px;
+		bottom: 8px;
+		z-index: 22;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	/* Unified strip-button language (rev2): same 26px boxed controls as
+	   the carousel's immersive/exit/nav — no pill cluster inside the strip. */
+	.carousel-ctl .ctl-cluster {
+		background: transparent;
+		border: 0;
+		padding: 0;
+		gap: 4px;
+		backdrop-filter: none;
+	}
+	.carousel-ctl .ctl-btn {
+		position: relative;
+		width: 26px;
+		height: 26px;
+		border-radius: 6px;
+		border: 1px solid var(--border);
+		background: var(--bg-tertiary);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+		color: var(--text-secondary);
+	}
+	.carousel-ctl .ctl-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+	/* H3 bevel swap + G2 ticks for toggles in the strip (loop). */
+	.carousel-ctl .ctl-btn.active {
+		background: #171724;
+		color: var(--text-primary);
+		box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
+	}
+	.carousel-ctl .ctl-btn.active::after {
+		content: '';
+		position: absolute;
+		bottom: 2px;
+		left: 5px;
+		right: 5px;
+		height: 3px;
+		background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
+		pointer-events: none;
+	}
+	.carousel-ctl .ctl-speed { height: 26px; border-radius: 6px; box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5); }
+	.carousel-ctl .ctl-time { border-radius: 4px; }
 
 	/* 2e — keyboard-shortcut hint: a quiet affordance in the saturated top
 	   row (top-right cluster); hover/focus reveals a CSS-only popover.
@@ -1304,7 +1415,91 @@
 		}
 	}
 
+	/* Phone widths (incl. the 9:16 Portrait window): the chrome row must
+	   never crowd the OS window buttons — drop the status cluster and the
+	   frame-step group (carousel nav/arrows cover stepping), shrink the
+	   drag gap, cap the projects button. */
+	@media (max-width: 640px) {
+		.theme-selector,
+		.topbar-status {
+			display: none;
+		}
+		.frame-step {
+			display: none;
+		}
+		.topbar-center {
+			min-width: 8px;
+			flex-basis: 8px;
+		}
+		.frame-top {
+			gap: 8px;
+			padding: 6px 8px;
+		}
+		.bins-btn {
+			max-width: 34vw;
+		}
+	}
+
 	/* The profile row (avatar + name + Settings + Logout) was moved to the
 	   compact ProfilePanel; the user-section / user-badge / logout styles
 	   that lived here are gone with it. */
+	/* Mobile Bins entry (final-presets R5): project switcher lives in the
+	   chrome row at ≤900px, where the Bins column is an off-canvas drawer. */
+	.bins-btn {
+		display: none;
+		align-items: center;
+		gap: 5px;
+		font: inherit;
+		font-size: 11px;
+		color: var(--text-primary);
+		max-width: min(150px, 32vw);
+		background-color: var(--bg-tertiary);
+		/* Physical raised button: dither inclusions over diagonal accent /
+		   warning inlay stripes under a top-lit convex gradient. */
+		background-image:
+			radial-gradient(rgba(255, 255, 255, 0.16) 1px, transparent 1.6px),
+			repeating-linear-gradient(135deg, color-mix(in srgb, var(--accent-color, #59b5ff) 26%, transparent) 0 6px, transparent 6px 12px),
+			repeating-linear-gradient(45deg, color-mix(in srgb, var(--warning-color, #f0a35e) 16%, transparent) 0 5px, transparent 5px 11px),
+			linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 45%, rgba(0, 0, 0, 0.3));
+		background-size: 5px 5px, 100% 100%, 100% 100%, 100% 100%;
+		border: 1px solid color-mix(in srgb, var(--accent-color, #59b5ff) 45%, var(--border));
+		border-radius: 6px;
+		padding: 5px 9px;
+		cursor: pointer;
+		white-space: nowrap;
+		flex: none;
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.22),
+			inset 0 -2px 3px rgba(0, 0, 0, 0.35),
+			0 2px 5px rgba(0, 0, 0, 0.4);
+	}
+	.bins-btn:hover {
+		border-color: var(--accent-color, #59b5ff);
+	}
+	.bins-btn:active {
+		transform: translateY(1px);
+		box-shadow:
+			inset 0 2px 4px rgba(0, 0, 0, 0.4),
+			0 1px 2px rgba(0, 0, 0, 0.35);
+	}
+	.bins-label {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.bins-chev { flex: none; opacity: 0.75; }
+	@media (max-width: 900px) {
+		.bins-btn {
+			display: inline-flex;
+		}
+	}
+	/* Portrait layout takes the mobile variant at any width (R5 rev2);
+	   single mode has no Bins column to open. */
+	.frame[data-layout='portrait'] .bins-btn {
+		display: inline-flex;
+	}
+	.frame[data-layout='single'] .bins-btn {
+		display: none;
+	}
+
 </style>

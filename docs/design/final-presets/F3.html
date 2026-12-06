@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="presets.css">
+<style>
+.win{width:390px;margin:0 auto;border:1.5px solid var(--border-light);border-radius:18px;overflow:hidden;background:var(--bg-primary);position:relative;box-shadow:0 24px 60px rgba(0,0,0,.5)}
+.win .preview{height:180px}
+.plate{position:absolute;top:8px;width:132px;z-index:6;background:rgba(10,10,15,.88);border:1px solid rgba(255,255,255,.12);border-radius:9px;padding:7px 8px;pointer-events:none}
+.plate .sh{font:700 9px var(--mono);letter-spacing:.08em;color:var(--text-muted);margin-bottom:6px}
+.plate .sh b{color:var(--text-secondary)}
+.prow2{display:flex;align-items:center;gap:6px;margin-bottom:4px}
+.mpipe{border:1px solid var(--accent);border-radius:0;background:var(--bg-secondary);padding:12px;box-shadow:none;margin:10px 10px 8px}
+.sheetpeek{margin:8px 10px 10px;border-top:1px solid var(--border);padding-top:8px}
+</style>
+</head><body>
+<div class="page">
+  <div class="co" style="left:580px;top:232px">1</div>
+  <div class="co" style="left:700px;top:694px">2</div>
+  <div class="co" style="left:610px;top:323px">3</div>
+  <div class="co" style="left:872px;top:905px">4</div>
+  <h1>Preset F3 — <span class="vm">Mobile Pipes</span> · 390 portrait</h1>
+  <div class="sub">Same adaptive UI at phone width (≤900 tier: logo text + theme label dropped, per real Frame breakpoints). Strip 180px: portrait card 101px clean, side plates 132px over deck slivers (measured clear of center 144–245px). Areas stack; harness tabs shrink to icons in the middle meta strip.</div>
+  <div class="win">
+    <div class="frow" style="padding:6px 8px;gap:7px">
+      <span class="logo" style="gap:0"><span class="mark">VM</span></span>
+      <span class="lbtn" style="padding:5px 8px;font-size:10px" title="Projects / sessions">▦ HM ▾</span>
+      <div class="dragstrip" style="min-width:12px"></div>
+      <span class="lbtn" style="padding:6px 8px">‹8</span><span class="lbtn" style="padding:6px 8px">8›</span>
+      <span class="lbtn on" style="padding:6px 8px" title="Landscape">⛶</span>
+      <span class="chip" style="max-width:96px">JetBrains ▾</span>
+    </div>
+    <div class="preview">
+      <div class="fcard" style="left:calc(50% - 142px);width:56px;height:99px;filter:blur(3px) brightness(.5);background:linear-gradient(140deg,#3a2a6e,#1f6f6b)"></div>
+      <div class="fcard" style="left:calc(50% - 120px);width:65px;height:115px;filter:blur(2px) brightness(.6);background:linear-gradient(140deg,#5b2a6e,#1f6f8b)"></div>
+      <div class="fcard" style="left:calc(50% - 94px);width:77px;height:137px;filter:blur(1px) brightness(.75);background:linear-gradient(140deg,#6e4a1f,#b87a3a)"></div>
+      <div class="fcard center" style="left:calc(50% - 50px);width:101px;height:180px;background:linear-gradient(160deg,#1a1a2e,#7a1430 45%,#e85050 75%,#e8a820)"></div>
+      <div class="fcard" style="right:calc(50% - 94px);width:77px;height:137px;filter:blur(1px) brightness(.75);background:linear-gradient(140deg,#1a1a2e,#e85050 70%,#e89060)"></div>
+      <div class="fcard" style="right:calc(50% - 120px);width:65px;height:115px;filter:blur(2px) brightness(.6);background:linear-gradient(140deg,#134e4a,#0ea47a)"></div>
+      <div class="fcard" style="right:calc(50% - 142px);width:56px;height:99px;filter:blur(3px) brightness(.5);background:linear-gradient(140deg,#3a2a6e,#1f6f6b)"></div>
+      <div class="plate left" data-co="1" style="left:6px">
+        <div class="sh">◀ PREV <b>f72</b></div>
+        <div class="prow2"><span class="tico" style="background:var(--tag-pink);width:19px;height:19px;font-size:8px">ZM</span><span class="ttxt"><span class="tx" style="font-size:9px;max-width:84px">crash zoom…</span></span></div>
+        <div class="prow2" style="margin-bottom:0"><span class="tico" style="background:var(--tag-green);width:19px;height:19px;font-size:8px">MO</span><span class="ttxt"><span class="tx" style="font-size:9px;max-width:84px">slow lateral…</span></span></div>
+      </div>
+      <div class="plate right" style="right:6px;text-align:right">
+        <div class="sh">NEXT <b>f88</b> ▶</div>
+        <div class="prow2" style="flex-direction:row-reverse"><span class="tico" style="background:var(--tag-red);width:19px;height:19px;font-size:8px">SC</span><span class="ttxt"><span class="tx" style="font-size:9px;max-width:84px">provocative…</span></span></div>
+        <div class="prow2" style="flex-direction:row-reverse"><span class="tico" style="background:var(--tag-yellow);width:19px;height:19px;font-size:8px">CA</span><span class="ttxt"><span class="tx" style="font-size:9px;max-width:84px">dolly in</span></span></div>
+        <div class="prow2" style="flex-direction:row-reverse;margin-bottom:0"><span class="tico" style="background:var(--tag-cyan);width:19px;height:19px;font-size:8px">LI</span><span class="ttxt"><span class="tx" style="font-size:9px;max-width:84px">night streets</span></span></div>
+      </div>
+      <div class="ctlrow"><span class="mono" style="font-size:9.5px">f80 · 00:03.3</span><span style="flex:1"></span><span class="cbtn">1.0×</span><span class="cbtn" style="background:var(--grad);color:#0a0a0f;font-weight:700;border:none">▦</span><span class="cbtn">▶</span></div>
+      <div class="scrubline"><i style="width:33%"></i></div>
+    </div>
+    <div class="preview-meta" data-co="3" style="height:25px">
+      <span class="meta-badge mono" style="left:10px;font-size:9px">Frame: <b>80</b> / 241</span>
+      <div class="harness-tabs" style="left:118px;right:8px">
+        <span class="harness-tab iconly on" title="Pipes">▤</span>
+        <span class="harness-tab iconly grp" title="Director">🎬</span>
+        <span class="harness-tab iconly" title="Cut">✂</span>
+        <span class="harness-tab iconly" title="Extract">▥</span>
+      </div>
+    </div>
+    <div class="area active" style="margin:8px;border-radius:11px" data-co="2">
+      <div class="area-hdr"><span class="ed">▥ PIPES</span><span class="tog on">Timeline</span><span style="flex:1"></span><span class="mono muted" style="font-size:9px">HM · Session 8</span></div>
+      <div class="mpipe">
+        <div class="pipe-head"><b>Pipe 1</b><span style="font-size:9.5px;color:var(--accent)">●</span><span class="muted" style="font-size:9.5px">in work</span><span style="flex:1"></span><span class="mono muted" style="font-size:9.5px">241f</span></div>
+        <!-- stage chips removed: status is the header marker -->
+        <div class="ptabs"><span class="ptab">Media</span><span class="ptab on">Keyframes</span><span class="ptab">Reference</span></div>
+        <div class="kfrow"><div class="kf" style="height:36px">k1 ✕</div><div class="kf add" style="height:36px">+ k2</div></div>
+        <div class="tl-head"><span>▾ TIMELINE</span><span class="mono">2 zones · 9 tags</span></div>
+        <div class="ruler" style="margin-left:52px"><span style="position:absolute;left:0">0</span><span style="position:absolute;left:33%">80</span><span style="position:absolute;right:0">240</span></div>
+        <div class="lane"><span class="lname" style="width:52px;font-size:10px">● Zones</span><div class="track"><span class="bar" style="left:33%;width:66%;background:var(--tag-blue)">Z2 · 80–240</span></div></div>
+        <div class="lane"><span class="lname" style="width:52px;font-size:10px">● Scene</span><div class="track"><span class="bar" style="left:33%;width:52%;background:var(--tag-red)">provocative…</span></div></div>
+        <div class="lane"><span class="lname" style="width:52px;font-size:10px">● Camera</span><div class="track"><span class="bar" style="left:33%;width:48%;background:var(--tag-yellow)">dolly in</span></div></div>
+        <div class="lane" style="margin-bottom:2px"><span class="lname" style="width:52px;font-size:10px">● Lighting</span><div class="track"><span class="bar" style="left:36%;width:55%;background:var(--tag-cyan)">night streets</span></div></div>
+      </div>
+      <div class="pipe mini" style="margin:0 10px 10px"><b>Pipe 2</b><span class="mono muted">158f</span><span style="flex:1"></span><span style="color:var(--success)">● done</span></div>
+      <div class="pipe mini" style="margin:0 10px 10px"><b>Pipe 3</b><span class="mono muted">192f</span><span style="flex:1"></span><span class="muted">○ draft</span></div>
+    </div>
+    <div class="sheetpeek" data-co="4">
+      <div style="width:44px;height:4px;border-radius:2px;background:var(--border-light);margin:0 auto 8px"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;color:var(--text-secondary);font-size:11px">
+        <b style="color:var(--text-primary)">Properties</b>
+        <span class="scope" style="margin:0"><span class="on" style="padding:3px 10px">Pipe</span><span style="padding:3px 10px">Session</span></span>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:9px">
+        <div><div class="muted" style="font-size:9.5px;margin-bottom:4px">Resolution</div><span class="val" style="display:block;background:var(--bg-elevated);border:1px solid var(--border);border-radius:6px;padding:5px 9px;font-size:11px">720p ▾</span></div>
+        <div><div class="muted" style="font-size:9.5px;margin-bottom:4px">Orientation</div><span class="val" style="display:block;background:var(--bg-elevated);border:1px solid var(--border);border-radius:6px;padding:5px 9px;font-size:11px">Horizontal ▾</span></div>
+      </div>
+      <div class="muted" style="font-size:9.5px;margin-top:9px">Quality</div>
+      <div class="slider" style="margin:5px 0 9px"><i style="width:62%"></i><b style="left:60%"></b></div>
+      <button class="btn primary" style="width:100%;justify-content:center;padding:7px 12px;font-size:11px">Generate</button>
+    </div>
+    <!-- bottom page bar removed: harness tabs shrink to icons in the middle meta strip -->
+  </div>
+  <div class="legend"><div class="legend-grid">
+    <div class="leg"><span class="n">1</span><span><b>Side plates 132px</b> — measurable clear of the 101px center card; text truncated to 1 line at 9px.</span></div>
+    <div class="leg"><span class="n">2</span><span><b>Stacked areas + projects entry</b> — Bins opens from the HM button in the top chrome row; Pipes area full-width below the strip; lanes condensed, same data. Properties shown expanded (template state), not just a peek label.</span></div>
+    <div class="leg"><span class="n">3</span><span><b>Harness tabs shrink to icons</b> — same middle meta strip as desktop (Pipes left, group right), icon-only at 390px; freed bottom space goes to the pipe stack (extra row).</span></div>
+  </div></div>
+</div>
+</body></html>

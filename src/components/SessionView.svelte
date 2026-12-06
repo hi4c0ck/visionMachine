@@ -20,6 +20,7 @@
 	import { logComponentEndpoint } from '$lib/pipelineDiag';
 	import ComposerPanel from './ComposerPanel.svelte';
 	import DirectorPanel from './Director/DirectorPanel.svelte';
+import CutPanel from './CutPanel.svelte';
 	import { logSignal, type DirectorTab } from '$lib/directorStore';
 	import ChromeIcon from './ChromeIcon.svelte';
 	import type {
@@ -52,6 +53,7 @@
 		onRunningChange,
 		onMetaChange,
 		onApplied,
+		onCompose = undefined,
 	} = $props<{
 		session: SessionData | null;
 		project: ProjectData | null;
@@ -79,6 +81,7 @@
 		onRunningChange: (running: boolean) => void;
 		onMetaChange: (meta: { extractSections: number; stale: boolean }) => void;
 		onApplied: (sessionId: string) => void;
+		onCompose?: () => void;
 	}>();
 
 	const sessionId = $derived(session?.id ?? null);
@@ -117,7 +120,7 @@
 			{onmediamodechange}
 		/>
 	{/if}
-	<div class="harness-mount" class:harness-hidden={composerTab === 'pipes'}>
+	<div class="harness-mount" class:harness-hidden={composerTab === 'pipes' || composerTab === 'cut'}>
 		<DirectorPanel
 			activeTab={composerTab}
 			{session}
@@ -130,6 +133,9 @@
 			{onMetaChange}
 			{onApplied}
 		/>
+	</div>
+	<div class="harness-mount" class:harness-hidden={composerTab !== 'cut'}>
+		<CutPanel {session} {onCompose} />
 	</div>
 {:else}
 	<div class="composer-empty">

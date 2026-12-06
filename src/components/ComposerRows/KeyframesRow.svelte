@@ -513,4 +513,9 @@
 		display: inline-flex;
 		align-items: center;
 	}
+	@media (max-width: 900px) {
+		.kf-img { width: 34px; }
+		.kf-placeholder { width: 34px; height: 28px; }
+	}
+
 </style>

@@ -5,7 +5,9 @@
 	import ProjectsPanel from './ProjectsPanel.svelte';
 	import SessionView from './SessionView.svelte';
 import { type DirectorTab } from '$lib/directorStore';
+import type { SideStopRow } from '$types';
 	import ProfilePanel from './ProfilePanel.svelte';
+	import ChromeIcon from './ChromeIcon.svelte';
 	import ToolsPanel from './ToolsPanel.svelte';
 	import GenerateModal from './ComposerModals/GenerateModal.svelte';
 	import type { ModelSelection } from './ComposerModals/GenerateModal.svelte';
@@ -16,7 +18,7 @@ import { type DirectorTab } from '$lib/directorStore';
 	import ComposeSelectModal from './ComposerModals/ComposeSelectModal.svelte';
 	import SettingsModal from './Settings/SettingsModal.svelte';
 	import ConfirmDeleteModal from './ConfirmDeleteModal.svelte';
-	import type { ProjectData, SessionData, PipeRow, ComposerFocus, ProjectFile, GenerationTaskView, Settings, GenerationLogEntry, GenerationLogPiece, ResolutionPreset, Orientation, MediaMode, TrashItem } from '$types';
+	import type { ProjectData, SessionData, PipeRow, ComposerFocus, ProjectFile, GenerationTaskView, Settings, GenerationLogEntry, GenerationLogPiece, ResolutionPreset, Orientation, MediaMode, TrashItem, TagType } from '$types';
 	import { getMaxFramesForResolution, RESOLUTION_DIMS } from '$types';
 	import { APP_CONSTANTS } from '$constants';
 	import { flashToast } from '$lib/flashToast';
@@ -39,7 +41,10 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		import { getSettings, loadSettings, setOnSettingsChange, unregisterSettingsChange, knownResolution, knownOrientation, logGeneration, getGenerationLog, getPreset, getModel, resolveSpecs, pipePrechecks, getProfileId, getProviderStatus, isSettingsLoading } from '$lib/settings';
 		import { generationFailureMessage, stageErrorLines } from '$lib/generationErrors';
 	import { computeSessionVideoLayout, localFrameForPipe as localFrameForPipeLib, pipeStartForPipe as pipeStartForPipeLib } from '$lib/sessionVideoLayout';
+	import { ICONS_BY_TAG_TYPE, type AtlasIcon } from '$lib/promptIcons';
+	import TagPromptModal from './ComposerModals/TagPromptModal.svelte';
 	import { invoke, isTauri } from '@tauri-apps/api/core';
+	import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
 	import { listen } from '@tauri-apps/api/event';
 
 	let {
@@ -108,6 +113,9 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	// limit (mirrors the other module Maps).
 	const SESSION_TAB_CAP = 64;
 	let sessionTabMemory = $state<Record<string, DirectorTab>>({});
+	function harnessIconId(id: string): string {
+		return ({ pipes: 'pipe-clip', director: 'proj-reel', cut: 'crop', extract: 'seg-block', scoreboard: 'stats' } as Record<string, string>)[id] ?? 'pipe-clip';
+	}
 	function rememberTab(id: string, tab: DirectorTab): void {
 		if (!id) return;
 		if (sessionTabMemory[id] === tab) return; // no-op
@@ -116,10 +124,155 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		if (keys.length > SESSION_TAB_CAP) delete next[keys[0]];
 		sessionTabMemory = next;
 	}
+	// Prompt-atlas icon parsing for carousel chips (rev2): the tag-prompt
+	// modal inserts canonical phrases (e.g. "dolly in") joined by ';' etc.
+	// Parse ALL matched phrases (same-type pool first, longest match wins,
+	// max 3), render every mark, and cut the matched phrases + separators
+	// out of the display text — a prompt made only of phrases leaves an
+	// icons-only chip.
+	const ALL_PROMPT_ICONS: AtlasIcon[] = Object.values(ICONS_BY_TAG_TYPE).flat();
+	function parsePromptIcons(text: string, tag: string): { iconIds: string[]; displayText: string } {
+		const lower = text.toLowerCase();
+		if (!lower) return { iconIds: [], displayText: text };
+		const samePool = ((ICONS_BY_TAG_TYPE as Record<string, AtlasIcon[]>)[tag] ?? []) as AtlasIcon[];
+		const candidates = [
+			...samePool.map((ic) => ({ ic, same: true })),
+			...ALL_PROMPT_ICONS.filter((ic) => !samePool.includes(ic)).map((ic) => ({ ic, same: false })),
+		].sort((a, b) => (a.same === b.same ? b.ic.tag.length - a.ic.tag.length : a.same ? -1 : 1));
+		const covered = new Array<boolean>(lower.length).fill(false);
+		const matches: { start: number; end: number; id: string }[] = [];
+		for (const { ic } of candidates) {
+			if (matches.length >= 3) break;
+			const t = ic.tag.toLowerCase();
+			let from = 0;
+			while (from < lower.length) {
+				const i = lower.indexOf(t, from);
+				if (i < 0) break;
+				const end = i + t.length;
+				const beforeOk = i === 0 || /[^a-z0-9]/.test(lower[i - 1]);
+				const afterOk = end >= lower.length || /[^a-z0-9]/.test(lower[end]);
+				const free = !covered.slice(i, end).some(Boolean);
+				if (beforeOk && afterOk && free && !matches.some((m) => m.id === ic.id)) {
+					matches.push({ start: i, end, id: ic.id });
+					for (let k = i; k < end; k++) covered[k] = true;
+					if (matches.length >= 3) break;
+				}
+				from = i + 1;
+			}
+		}
+		if (matches.length === 0) return { iconIds: [], displayText: text };
+		matches.sort((a, b) => a.start - b.start);
+		let display = text;
+		for (const m of [...matches].sort((a, b) => b.start - a.start))
+			display = display.slice(0, m.start) + display.slice(m.end);
+		display = display
+			.replace(/[;,\u2022|/]+/g, ' ')
+			.replace(/\s+/g, ' ')
+			.replace(/^[\s;,•|/]+|[\s;,•|/]+$/g, '');
+		return { iconIds: matches.map((m) => m.id), displayText: display };
+	}
+	// Current-frame tag chips for the carousel overlay (final-presets R2
+	// rev2): pure $derived view-model — tags active at selectedFrame in the
+	// previewed pipe's local frame space. Works for BOTH preview targets:
+	// session video (playhead pipe via sessionVideoLayout) and single-pipe
+	// preview (pipe matched by previewMediaPath). Global-style tags are
+	// excluded (not frame-local content); first per type, capped at 6.
+	const sideStops = $derived.by(() => {
+		let idx: number | null = null;
+		let lf = selectedFrame ?? 0;
+		if (previewIsSessionVideo && sessionVideoLayout && playheadPipeIdx !== null) {
+			idx = playheadPipeIdx;
+			lf = (selectedFrame ?? 0) - (pipeStartForPipe?.(idx) ?? 0);
+		} else if (!previewIsSessionVideo) {
+			const byPath = previewMediaPath
+				? pipes.findIndex((p) => p.lastGeneration?.videoPath === previewMediaPath)
+				: -1;
+			idx = byPath >= 0 ? byPath : activePipeIdx;
+		}
+		const pipe = idx !== null && idx >= 0 ? pipes[idx] : null;
+		if (!pipe) return null;
+		lf = Math.max(0, Math.min(pipe.lengthFrames - 1, lf));
+		const codes: Record<string, string> = {
+			scene: 'SC', camera: 'CA', lighting: 'LI', rotation: 'RO',
+			effect: 'FX', zoom: 'ZM', transition: 'TR', sound: 'SO',
+		};
+		const rows: SideStopRow[] = [];
+		const seen = new Set<string>();
+		const push = (
+			key: string,
+			rawText: string,
+			color: string,
+			tagKey?: { pipeId: string; segmentId: string; tagId: string; tagType: TagType }
+		) => {
+			if (key === 'global_style' || seen.has(key) || rows.length >= 6) return;
+			seen.add(key);
+			const parsed =
+				key === 'sound' ? { iconIds: [] as string[], displayText: rawText } : parsePromptIcons(rawText, key);
+			rows.push({
+				code: codes[key] ?? key.slice(0, 2).toUpperCase(),
+				label: key,
+				text: parsed.displayText,
+				prompt: rawText,
+				color,
+				iconIds: parsed.iconIds,
+				chromeIcon: key === 'sound' ? 'music' : undefined,
+				tagKey,
+			});
+		};
+		for (const el of pipe.elements) {
+			if (el.tag === 'timeline') {
+				for (const seg of el.segments)
+					for (const tg of seg.tags)
+						if (lf >= tg.frameStart && lf <= tg.frameEnd)
+							push(tg.tag, tg.prompt ?? tg.spec?.name ?? '', tg.spec?.color ?? 'var(--accent-color)', {
+								pipeId: pipe.id,
+								segmentId: seg.id,
+								tagId: tg.id,
+								tagType: tg.tag,
+							});
+			} else if (lf >= el.frameStart && lf <= el.frameEnd) {
+				push(el.tag, el.prompt ?? '', 'var(--accent-color)');
+			}
+		}
+		// Priority order (rev2): when space forces a subset, the tags that
+		// drive the shot survive first (scene/camera/light over zoom/rotation).
+		const PRIO: Record<string, number> = { scene: 0, camera: 1, lighting: 2, effect: 3, transition: 4, zoom: 5, rotation: 6, sound: 7 };
+		rows.sort((a, b) => (PRIO[a.label] ?? 9) - (PRIO[b.label] ?? 9));
+		return { frame: selectedFrame ?? 0, rows };
+	});
+	// Chip click → the same TagPromptModal the pipe uses (rev2). The modal
+	// persists via updateTagPromptAction itself; onConfirm just clears the
+	// edit target (the store notify re-derives the chips).
+	let chipTagEdit = $state<{ pipeId: string; segmentId: string; tagId: string; tagType: TagType; prompt: string } | null>(null);
+	let chipTagOpen = $state(false);
+	function openChipTag(row: SideStopRow) {
+		if (!row.tagKey) return;
+		chipTagEdit = { ...row.tagKey, prompt: row.prompt };
+		chipTagOpen = true;
+	}
 	// Director-tab running indicator for the strip badge (design §1 guard:
 	// an in-flight run must stay visible while the user is on another tab
 	// of the same session). Session switch resets it with the tab.
 	let directorRunning = $state(false);
+	// Mobile Bins drawer (final-presets R5): open state for the ≤900px
+	// off-canvas projects column. Desktop ignores it (CSS-gated).
+	let binsOpen = $state(false);
+	// Narrow/portrait bottom sheet (rev2): ToolsPanel slides up from the
+	// bottom edge; closed = 37px handle peek. Desktop ignores it (contents).
+	let toolsOpen = $state(false);
+	// Narrow shell (final-presets R5 rev2): true phone widths AND the
+	// portrait/single layout modes take the mobile variant (drawer Bins,
+	// stacked sheet, icon tabs) at any window width. Resize listener only
+	// writes viewportW (never reads it) — no effect loop.
+	let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1440);
+	$effect(() => {
+		const onResize = () => {
+			viewportW = window.innerWidth;
+		};
+		window.addEventListener('resize', onResize);
+		return () => window.removeEventListener('resize', onResize);
+	});
+	const isNarrow = $derived(viewportW <= 900 || layoutMode === 'portrait'); // rev2: Portrait = mobile shell; Single keeps desktop shell (side panels hidden via .single-mode CSS)
 	// Design §1 "badge ownership": the non-Pipes tab's own quiet badge (Extract
 	// "n sections" / Scoreboard "stale"), pushed up from DirectorPanel so the
 	// .preview-meta row shows it in place of pipe-count.
@@ -452,9 +605,23 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	// editing mode, where the user is still shaping one pipe at a time).
 	let totalFrames = $derived.by(() => {
 		const pipeMax = pipes.length > 0 ? Math.max(...pipes.map(p => p?.lengthFrames ?? 0)) : 241;
-		return previewIsSessionVideo && pipes.length > 0
-			? pipes.reduce((sum, p) => sum + (p?.lengthFrames ?? 0), 0)
-			: pipeMax;
+		if (previewIsSessionVideo && pipes.length > 0) {
+			// Actual composed length: sum minus the signed overlap cuts the
+			// video was composed with (rev2 — the raw sum overstated the
+			// bounds and produced "out of range" slots past the real end).
+			const sum = pipes.reduce((sum, p) => sum + (p?.lengthFrames ?? 0), 0);
+			const overlap = selectedSession?.sessionVideoOverlap ?? null;
+			let cuts = 0;
+			if (overlap) for (const v of Object.values(overlap)) cuts += v > 0 ? v : -v;
+			return Math.max(1, sum - cuts);
+		}
+		// Single-pipe preview: bounds are the PREVIEWED pipe's own length
+		// (rev2 unifies the carousel frame space across both preview targets;
+		// the longest-pipe placeholder let the center frame run past the clip).
+		const previewIdx = previewMediaPath
+			? pipes.findIndex((p) => p.lastGeneration?.videoPath === previewMediaPath)
+			: -1;
+		return previewIdx >= 0 ? (pipes[previewIdx]?.lengthFrames ?? pipeMax) : pipeMax;
 	});
 	let activePipe = $derived(selectedSession?.pipes[activePipeIdx ?? 0] ?? selectedSession?.pipes[0] ?? null);
 
@@ -463,6 +630,9 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	 *  FrameCarousel so cards size to the true video aspect (no crop on
 	 *  portrait sessions). null when no session is selected. */
 	let videoAspect = $derived.by((): number | null => {
+		// Portrait layout (rev2) = mobile mode: preview pinned to 9:16, the
+		// most popular phone-native format, regardless of session preset.
+		if (layoutMode === 'portrait') return 9 / 16;
 		const session = selectedSession;
 		if (!session) return null;
 		try {
@@ -1405,7 +1575,48 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		onthemeChange?.(theme);
 	}
 
+	// Portrait layout = real mobile window (rev2): entering Portrait resizes
+	// the Tauri window to a 9:16 phone aspect (height preserved, centered);
+	// leaving restores the pre-Portrait size. Plain (non-reactive) saved
+	// size read/written untracked inside the effect — only layoutMode is a
+	// dep, so this cannot loop.
+	let prePortraitSize: { width: number; height: number } | null = null;
+	let portraitSyncBusy = false;
+	async function syncPortraitWindow(mode: string) {
+		if (!isTauri() || portraitSyncBusy) return;
+		if (mode === 'portrait') {
+			if (prePortraitSize) return;
+			portraitSyncBusy = true;
+			try {
+				const win = getCurrentWindow();
+				const scale = await win.scaleFactor();
+				const inner = await win.innerSize();
+				const w = inner.width / scale;
+				const h = inner.height / scale;
+				prePortraitSize = { width: w, height: h };
+				await win.unmaximize().catch(() => undefined);
+				await win.setSize(new LogicalSize(Math.max(360, Math.round((h * 9) / 16)), h));
+				await win.center();
+			} catch (e) {
+				console.warn('[Workspace] portrait window resize failed:', e);
+				flashToast('Portrait window resize failed', 'error');
+			} finally {
+				portraitSyncBusy = false;
+			}
+		} else if (prePortraitSize) {
+			const saved = prePortraitSize;
+			prePortraitSize = null;
+			await getCurrentWindow()
+				.setSize(new LogicalSize(saved.width, saved.height))
+				.catch((e) => console.warn('[Workspace] portrait size restore failed:', e));
+		}
+	}
+	$effect(() => {
+		void syncPortraitWindow(layoutMode);
+	});
+
 	function handleLayoutChange(mode: string) {
+		void syncPortraitWindow(mode);
 		onlayoutChange?.(mode);
 	}
 
@@ -3355,6 +3566,10 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		totalFrames={totalFrames}
 		carouselFrame={selectedFrame ?? 0}
 		videoAspect={videoAspect}
+		sideStops={sideStops}
+		onchipclick={openChipTag}
+			ontogglebins={() => (binsOpen = !binsOpen)}
+			binslabel={selectedProject?.name ?? null}
 		isSessionVideo={previewIsSessionVideo}
 		oncarouselSelect={(f: number) => (selectedFrame = f)}
 		onframeSelect={(f: number) => (selectedFrame = f)}
@@ -3373,8 +3588,24 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		}}
 	/>
 
+	{#if chipTagEdit && selectedSessionId}
+		<TagPromptModal
+			sessionId={selectedSessionId}
+			pipeId={chipTagEdit.pipeId}
+			segmentId={chipTagEdit.segmentId}
+			tagId={chipTagEdit.tagId}
+			tagType={chipTagEdit.tagType}
+			prompt={chipTagEdit.prompt}
+			refs={pipes.find((p) => p.id === chipTagEdit?.pipeId)?.subjectReferences ?? []}
+			bind:open={chipTagOpen}
+			onConfirm={() => {
+				chipTagEdit = null;
+			}}
+		/>
+	{/if}
+
 	{#if selectedSession && selectedProject}
-	<div class="preview-area">
+	<div class="preview-area" class:narrow={isNarrow}>
 		<div class="preview-meta">
 			<span class="frame-indicator">Frame: <strong>{selectedFrame ?? 0}</strong> / {totalFrames}</span>
 			{#if composerTab === 'pipes'}
@@ -3401,12 +3632,14 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 					? [
 							{ id: 'pipes', label: 'Pipes' },
 							{ id: 'director', label: 'Director' },
+							{ id: 'cut', label: 'Cut' },
 							{ id: 'extract', label: 'Extract' },
 							{ id: 'scoreboard', label: 'Scoreboard' },
 						]
 					: [
 							{ id: 'pipes', label: 'Pipes' },
 							{ id: 'director', label: 'Director' },
+							{ id: 'cut', label: 'Cut' },
 							{ id: 'extract', label: 'Extract' },
 						]) as tab}
 					<button
@@ -3418,7 +3651,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 							rememberTab(selectedSessionId ?? '', composerTab);
 						}}
 					>
-						{tab.label}
+						<span class="tab-ic" aria-hidden="true"><ChromeIcon id={harnessIconId(tab.id)} size={13} /></span><span class="tab-lbl">{tab.label}</span>
 						<!-- Gap B (design §1 guard): in-flight run stays visible
 						     even when the user sits on another tab of the session. -->
 						{#if tab.id === 'director' && directorRunning}
@@ -3431,15 +3664,18 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	</div>
 	{/if}
 
-	<div class="workspace-body" onkeydown={handleKeyDown} role="main" tabindex="0">
-		<div class="left-column">
+	<div class="workspace-body" class:narrow={isNarrow} class:single-mode={layoutMode === 'single'} onkeydown={handleKeyDown} role="main" tabindex="0">
+		{#if binsOpen}
+			<button class="bins-backdrop" aria-label="Close projects" onclick={() => (binsOpen = false)}></button>
+		{/if}
+		<div class="left-column" class:bins-open={binsOpen}>
 			{#if layoutMode !== 'single'}
 				<ProjectsPanel
 					{projects}
 					{selectedProjectId}
 					{selectedSessionId}
 					onselectproject={handleProjectSelect}
-					onselectsession={handleSessionSelect}
+					onselectsession={(id: string) => { binsOpen = false; void handleSessionSelect(id); }}
 					oncreateproject={handleCreateProject}
 					ondeleteproject={handleDeleteProject}
 					oncreatesession={handleCreateSession}
@@ -3513,10 +3749,15 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 				onRunningChange={(b: boolean) => (directorRunning = b)}
 				onMetaChange={(meta: { extractSections: number; stale: boolean }) => (tabMeta = meta)}
 				onApplied={(id: string) => touchSession(id)}
+				onCompose={composeSessionVideo}
 			/>
 		</div>
 
-		{#if layoutMode === 'landscape'}
+		{#if layoutMode !== 'single'}
+			<div class="tools-sheet" class:tools-open={toolsOpen}>
+				<button type="button" class="tools-handle" onclick={() => (toolsOpen = !toolsOpen)} aria-expanded={toolsOpen} title="Tools panel">
+					<span>Tools</span><span aria-hidden="true">{toolsOpen ? '▾' : '▴'}</span>
+				</button>
 			<ToolsPanel
 				session={selectedSession}
 				project={selectedProject}
@@ -3544,7 +3785,8 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 			onfocuschange={(f: ComposerFocus) => (focus = f)}
 			generationError={generationError}
 			onshowerror={() => (showErrorModal = true)}
-		/>
+			/>
+			</div>
 			{/if}
 
 			<!-- ── Generation flow modals (pipe-level, D1–D9) ── -->
@@ -3780,9 +4022,9 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		font: inherit;
 		font-size: 12px;
 		font-weight: 400;
-		color: var(--text-muted);
-		background: var(--bg-secondary);
-		border: 1px solid var(--border, #2a2a3a);
+		color: var(--text-secondary);
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border-light, #3a3a4a);
 		border-radius: 6px 6px 0 0;
 		padding: 0 14px;
 		height: 22px;
@@ -3801,20 +4043,50 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	}
 
 	.harness-tab:hover {
-		color: var(--text-secondary);
-		background: var(--bg-tertiary);
+		color: var(--text-primary);
+		background: var(--bg-elevated);
 	}
 
-	/* Active = raised: the lighter fill, bright label, accent underline.
-	   Inactive = recessed: darker fill, muted label (the hierarchy was
-	   inverted in the first pass — active read as disabled). */
+	/* Active = merged into the panel below (final-presets C1): fill and bottom
+	   border match the composer panel background, so the tab reads as an inner
+	   part of that panel — no accent line. Inactive = raised (lighter fill). */
 	.harness-tab.is-active {
 		color: var(--text-primary);
 		font-weight: 600;
-		background: var(--bg-tertiary);
-		border-color: var(--border-light, #3a3a4a);
-		border-bottom: 1px solid var(--accent-color);
+		background: var(--bg-primary);
+		border-color: var(--border, #2a2a3a);
+		border-bottom: 1px solid var(--bg-primary);
 		height: 23px;
+	}
+
+	/* Mobile (≤900px, Frame breakpoint): tabs shrink to icons. */
+	.tab-ic {
+		display: none;
+	}
+
+	/* Narrow shell (≤900px viewport OR portrait/single layout — JS class):
+	   tabs shrink to icons beside the Frame badge. */
+	.preview-area.narrow .harness-tabs {
+		left: 118px;
+		right: 8px;
+	}
+	:global(.workspace.landscape) .preview-area.narrow .harness-tabs {
+		right: 8px;
+	}
+	:global(.workspace.single) .preview-area.narrow .harness-tabs {
+		position: absolute;
+		margin-left: 0;
+	}
+	.preview-area.narrow .harness-tab {
+		padding: 0 10px;
+	}
+	.preview-area.narrow .tab-lbl {
+		display: none;
+	}
+	.preview-area.narrow .tab-ic {
+		display: inline;
+		font-size: 13px;
+		line-height: 1;
 	}
 
 	/* In-flight run indicator on the Director tab (design §1 badge guard). */
@@ -3935,6 +4207,11 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		flex: 1;
 		overflow: hidden;
 		min-height: 0; /* let the body shrink inside the 100vh column */
+		/* Areas chrome (final-presets R3): flush columns become inset cards
+		   on the primary canvas; components/logic unchanged (decoupling). */
+		gap: 8px;
+		padding: 8px;
+		background: var(--bg-primary);
 	}
 
 	.left-column {
@@ -3946,7 +4223,9 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		min-height: 0; /* needed so the ProjectsPanel child can shrink/scroll
 		                 instead of pushing the ProfilePanel out of the viewport */
 		background: var(--bg-secondary, #14141f);
-		border-right: 1px solid var(--panel-left-border, var(--border, #2a2a3a));
+		border: 1px solid var(--panel-left-border, var(--border, #2a2a3a));
+		border-radius: 8px;
+		overflow: hidden;
 		box-shadow: var(--shadow-panel-left, none);
 	}
 
@@ -3955,9 +4234,9 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		position: relative;
 		overflow-y: auto;
 		overflow-x: hidden;
-		background: var(--panel-center-bg, transparent);
-		border-left: 1px solid var(--panel-center-border, var(--border, #2a2a3a));
-		border-right: 1px solid var(--panel-right-border, var(--border, #2a2a3a));
+		background: var(--bg-secondary);
+		border: 1px solid var(--panel-center-border, var(--border, #2a2a3a));
+		border-radius: 8px;
 	}
 
 	.composer-empty {
@@ -4001,6 +4280,122 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		max-width: 280px;
 		text-align: center;
 		line-height: 1.5;
+	}
+	/* Areas chrome (final-presets R3/R5): child panel roots take the same
+	   card treatment; composer canvas goes transparent onto the card. */
+	.composer-area :global(.composer-panel) {
+		background: transparent !important;
+	}
+	.workspace-body :global(.tools-panel) {
+		border: 1px solid var(--border) !important;
+		border-radius: 8px;
+		background: var(--bg-secondary);
+	}
+
+	/* Tools bottom sheet (rev2): desktop = display:contents (panel keeps
+	   its flex-row slot, handle hidden); narrow/portrait = fixed sheet
+	   sliding from the bottom edge, 37px handle peek when closed. */
+	.tools-sheet { display: contents; }
+	.tools-handle { display: none; }
+
+	/* Mobile Bins drawer backdrop (final-presets R5) — desktop: never shown. */
+	.bins-backdrop {
+		display: none;
+		position: fixed;
+		inset: 0;
+		background: rgba(0, 0, 0, .5);
+		z-index: 69;
+		border: 0;
+		padding: 0;
+	}
+
+	/* Narrow layout (final-presets R5, Frame ≤900px breakpoint tier):
+	   Bins becomes an off-canvas drawer (variants per tier — drawer here,
+	   column on desktop), composer stacks full-width, ToolsPanel docks as
+	   a visible bottom sheet block. */
+	/* Narrow shell (final-presets R5 rev2, .narrow JS class — ≤900px
+	   viewport OR portrait/single layout): Bins becomes an off-canvas
+	   drawer (variants per tier — drawer here, column on desktop),
+	   composer stacks full-width, ToolsPanel docks as a visible bottom
+	   sheet block. */
+	.workspace-body.narrow {
+		flex-direction: column;
+		padding: 0;
+		gap: 0;
+	}
+	.workspace-body.narrow .left-column {
+		position: fixed;
+		top: 0;
+		left: 0;
+		bottom: 0;
+		width: min(300px, 85vw);
+		z-index: 70;
+		border-radius: 0;
+		transform: translateX(-102%);
+		transition: transform .25s ease;
+	}
+	.workspace-body.narrow .left-column.bins-open {
+		transform: none;
+		box-shadow: 8px 0 32px rgba(0, 0, 0, .5);
+	}
+	/* Single layout (rev2): side panels removed entirely (Bins column +
+	   ToolsPanel), composer keeps the plain desktop row at full width —
+	   no drawer/sheet transforms, no narrow shell. */
+	.workspace-body.single-mode .left-column { display: none; }
+	.workspace-body.single-mode .tools-handle { display: none; }
+	.workspace-body.single-mode :global(.tools-panel) { display: none; }
+
+	.workspace-body.narrow .composer-area {
+		flex: 1;
+		min-height: 0;
+		border-radius: 0;
+		border-left: none;
+		border-right: none;
+	}
+	.workspace-body.narrow .tools-sheet {
+		position: fixed;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 60;
+		display: flex;
+		flex-direction: column;
+		background: var(--bg-secondary);
+		border-top: 1px solid var(--border);
+		transform: translateY(calc(100% - 37px));
+		transition: transform .22s ease;
+	}
+	.workspace-body.narrow .tools-sheet.tools-open {
+		transform: none;
+	}
+	.workspace-body.narrow .tools-handle {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		height: 37px;
+		flex: none;
+		padding: 0 14px;
+		background: var(--bg-secondary);
+		color: var(--text-secondary);
+		border: 0;
+		border-bottom: 1px solid var(--border);
+		border-radius: 0;
+		font: 700 10px var(--font-mono, monospace);
+		letter-spacing: .14em;
+		text-transform: uppercase;
+		cursor: pointer;
+	}
+	.workspace-body.narrow :global(.tools-sheet .tools-panel) {
+		width: 100%;
+		max-width: none;
+		border-radius: 0;
+		border: 0;
+		max-height: 46vh;
+		overflow-y: auto;
+	}
+	.workspace-body.narrow .bins-backdrop {
+		display: block;
 	}
 </style>
 

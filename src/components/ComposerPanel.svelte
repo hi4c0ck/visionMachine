@@ -1257,9 +1257,9 @@ import { flashToast } from '$lib/flashToast';
 	}
 
 	.media-opt.active {
-		background: var(--accent, #ff3e00);
-		border-color: var(--accent, #ff3e00);
-		color: #fff;
+		background: color-mix(in srgb, var(--accent-color) 45%, var(--bg-secondary));
+		border-color: var(--border-light, #3a3a4a);
+		color: var(--text-primary);
 	}
 
 	/* Downgrade hint: the locked kind is empty — the deploy ships the other kind.
@@ -1292,5 +1292,11 @@ import { flashToast } from '$lib/flashToast';
 		margin-right: 2px;
 		color: var(--text-muted, #71717a);
 	}
+
+	/* Narrow pipes (final-presets rev2): cards must shrink with the shell —
+	   zones canvas and rows scale from the measured width, nothing forces
+	   a minimum content width that clips under the border. */
+	.pipe { min-width: 0; }
+	.composer-panel { min-width: 0; }
 
 </style>

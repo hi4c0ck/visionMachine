@@ -66,11 +66,28 @@
 	}
 
 	const durationSec = $derived(fps ? pipe.lengthFrames / fps : null);
+
+	// Status marker (final-presets R4): content self-defines its state —
+	// done (green) / in work (accent) / error (danger) / draft (muted dot),
+	// derived from the pipe's own fields only. No effect sync.
+	const statusKind = $derived(
+		pipe.lastGeneration?.status === 'done'
+			? 'done'
+			: pipe.lastGeneration?.status === 'error'
+				? 'error'
+				: pipe.keyframes.length > 0 || pipe.elements.length > 0
+					? 'work'
+					: 'draft'
+	);
+	const statusLabel = $derived(
+		statusKind === 'done' ? 'done' : statusKind === 'error' ? 'error' : statusKind === 'work' ? 'in work' : 'draft'
+	);
 </script>
 
 <div class="pipe-header">
 	<span class="pipe-label">{pipe.name}</span>
 	<span class="pipe-meta">{pipe.lengthFrames}f{durationSec !== null ? ` · ${durationSec.toFixed(2)}s` : ''}</span>
+	<span class="pipe-status kind-{statusKind}" title="Pipe status"><i aria-hidden="true"></i>{statusLabel}</span>
 	{#if targetLabel}
 		<span class="pipe-size-chip" title="Session target size (all session videos normalize to this)">
 			{targetLabel}
@@ -108,6 +125,27 @@
 		color: var(--text-secondary);
 		margin-left: auto;
 	}
+
+	.pipe-status {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		font-size: 10px;
+		color: var(--text-muted);
+		white-space: nowrap;
+	}
+
+	.pipe-status i {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: currentColor;
+		flex: none;
+	}
+
+	.pipe-status.kind-done { color: var(--success-color, #4ade80); }
+	.pipe-status.kind-work { color: var(--accent-color); }
+	.pipe-status.kind-error { color: var(--danger-color, #f87171); }
 
 	/* 0012: session target-size chip (W×H · ratio), shown at the pipe header
 	   so the composer always surfaces the size every video normalizes to. */
@@ -187,4 +225,14 @@
 	.pipe-del:hover {
 		color: #ef4444;
 	}
+	/* Narrow pipe header (final-presets rev2): wrap instead of overflowing —
+	   size chip and the "len" word drop, meta loses its auto-push. */
+	@media (max-width: 900px) {
+		.pipe-header { flex-wrap: wrap; }
+		.pipe-size-chip { display: none; }
+		.pipe-len span { display: none; }
+		.pipe-meta { margin-left: 0; }
+		.pipe-ops { flex-wrap: wrap; }
+	}
+
 </style>

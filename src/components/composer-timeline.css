@@ -381,6 +381,10 @@
 	   color swatch (text stays in the DOM for accessibility + the
 	   lane-persistence tests, but is visually clipped). pointer-events stays
 	   none so the folded chip never blocks the pill/grip beneath it. */
+	@media (max-width: 900px) {
+		.tag-lane-label { max-width: 72px; font-size: 9px; }
+	}
+
 	.tag-lane-label.folded {
 		max-width: 20px; /* the dot + a little padding */
 		padding-right: 5px;
@@ -404,9 +408,9 @@
 		/* Template A: calm translucent wash of the tag color (not a solid
 		   box) with a precise colored edge + left spine — reads as one
 		   defined element, no slab border, no drop shadow. */
-		background: color-mix(in srgb, var(--tag-color, var(--accent-color)) 30%, transparent);
-		border: 1px solid color-mix(in srgb, var(--tag-color, var(--accent-color)) 60%, transparent);
-		box-shadow: inset 2px 0 0 var(--tag-color, var(--accent-color));
+		background: color-mix(in srgb, var(--tag-color, var(--accent-color)) 20%, transparent);
+		border: 1px solid color-mix(in srgb, var(--tag-color, var(--accent-color)) 42%, transparent);
+		box-shadow: inset 2px 0 0 color-mix(in srgb, var(--tag-color, var(--accent-color)) 75%, transparent);
 		border-radius: 2px;
 		cursor: grab;
 		z-index: 2;

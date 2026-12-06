@@ -93,3 +93,10 @@ loop fix, per-preset settings key memory). Gates green: check 0 err, Vitest
 817/817, Playwright 75/75, cargo 504 passed. Backlog: guide steps S2 onward.
 Note: `src-tauri/src/generation/provider.rs` carries a pre-existing owner WIP
 (unknown-MCP-job handling) — not part of the committed stack.
+
+## UI basics (read before any UI change)
+
+`docs/design/ui-fundamentals.md` is the canon: state via geometry/luminance/
+glyph-fill (never saturated accent alone), accent budget (live content only),
+calm flat matte chrome, atlas icons only, overlays in measured free space,
+mockup QA (grayscale + all-on stress). Do not improvise against it.

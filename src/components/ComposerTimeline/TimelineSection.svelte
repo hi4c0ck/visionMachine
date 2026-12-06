@@ -149,15 +149,14 @@
 		) {
 			return;
 		}
-		// HARD BOUND: cap writes per totalFrames epoch. A layout-feedback
-		// ping-pong that keeps shifting the box is NOT the geometry
-		// converging — it is the runaway loop that pins the thread. Once
-		// we've written 4 times for this frame count we stop: keep the
-		// last geometry (the ruler is already positioned), so the UI still
-		// renders and the main thread yields. Log ONCE per visit so the
-		// VisionMachine.log either CONFIRMS this site (fed 11-pipe) or
-		// clears it (0 markers) without spamming every iteration.
-		if (rulerWriteCount >= RULER_WRITE_CAP) {
+		// HARD BOUND: cap writes per totalFrames epoch — but only against
+		// micro-oscillation. Real resizes (shrink past the pipe border OR
+		// grow back after a shrink, |Δ| ≥ 4px) always re-measure: a shrink
+		// write converges (guard above no-ops once widths match), and a
+		// grow write is what un-compresses lanes after the window expands
+		// again (rev2: the shrink-only exemption left stale narrow geometry).
+		const widthDelta = rulerGeometry ? Math.abs(rect.width - rulerGeometry.width) : Infinity;
+		if (rulerWriteCount >= RULER_WRITE_CAP && widthDelta < 4) {
 			if (!rulerCapLogged) {
 				rulerCapLogged = true;
 				logComponentEndpoint(

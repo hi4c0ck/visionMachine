@@ -208,6 +208,28 @@ export interface TagElement {
   spec: TagSpecification;
 }
 
+/** One current-frame tag chip in the carousel overlay (final-presets R2 rev2). */
+export interface SideStopRow {
+	code: string;
+	label: string;
+	text: string;
+	/** Original tag prompt (icon phrases intact) — opens the prompt modal. */
+	prompt: string;
+	color: string;
+	/** Prompt-atlas symbol ids parsed from the prompt text (all matches). */
+	iconIds: string[];
+	/** Chrome-atlas icon id (e.g. sound → 'music'), when no prompt icon matched. */
+	chromeIcon?: string;
+	/** Timeline-tag identity for click → TagPromptModal (absent for sound). */
+	tagKey?: { pipeId: string; segmentId: string; tagId: string; tagType: TagType };
+}
+
+/** Tag composition at the CURRENT selected frame (rev2: prev/next stops dropped). */
+export interface SideStops {
+	frame: number;
+	rows: SideStopRow[];
+}
+
 /**
  * A segment in the timeline — contains multiple tags for the same time range
  * Acts as a parent container for tags

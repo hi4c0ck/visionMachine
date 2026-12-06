@@ -23,6 +23,9 @@
 	import * as pd from '$lib/pipelineDiag';
 	import { isBgIdle, onBgIdleChange } from '$lib/bgIdle';
 	import { APP_CONSTANTS } from '$constants';
+import type { SideStopRow, SideStops } from '$types';
+import ChromeIcon from './ChromeIcon.svelte';
+import PromptIcon from './PromptIcon.svelte';
 	import {
 		FrameSource,
 		holdFrameSourceWarm,
@@ -55,7 +58,9 @@
 		videoAspect = null,
 		stripH = 180,
 		onframeSelect,
-		onexit
+		onexit,
+		sideStops = null,
+		onchipclick = undefined
 	} = $props<{
 		/** The same media shown in the top panel — center card plays it. */
 		video: { url: string; label: string };
@@ -90,6 +95,12 @@
 		onframeSelect?: (frame: number) => void;
 		/** Exit carousel mode (back to full-screen playback). */
 		onexit?: () => void;
+		/** Tag composition at the CURRENT selected frame, overlaid beside
+		 *  the deck (final-presets R2 rev2). Visual only — the strip sweep
+		 *  drag passes through the zones; chips themselves are clickable. */
+		sideStops?: SideStops | null;
+		/** Chip click → open the tag prompt modal (rev2). */
+		onchipclick?: (row: SideStopRow) => void;
 	}>();
 
 	// Measured media dimensions, mirrored off the source's capture <video> by
@@ -100,6 +111,15 @@
 	//                    size to the real video, not the session's preset.
 	let mediaDurFrames = $state<number|null>(null);
 	let mediaSize = $state<{ width: number; height: number } | null>(null);
+	// Measured strip width for the dynamic chip zones (rev2): the zones
+	// size to the free space beside the ACTUAL center card and recompute
+	// on resize. The RO effect below only WRITES stripW (never reads it),
+	// so it cannot re-arm itself.
+	let stripEl = $state<HTMLElement | null>(null);
+	let stripW = $state(0);
+	// Chip collapse toggle (rev2): hides only the chip zones; the button
+	// itself stays so the user can bring them back.
+	let chipsHidden = $state(false);
 
 	// Card width from the media's TRUE aspect. The real size (measured off the
 	// source's capture <video> once metadata lands) wins; the session preset
@@ -113,6 +133,22 @@
 	);
 	/** px of horizontal drag per carousel step (1 : 1, no damped rubber-band). */
 	const DRAG_PX_PER_STEP = $derived(carouselDragPxPerStep(CARD_W));
+	/** Free side space beside the center card (rev2 dynamic chip zones). */
+	const sideZoneW = $derived(Math.max(0, Math.floor((stripW - CARD_W) / 2)));
+	/** Chip density tier by measured free side space (rev2): full text →
+	    compact (capped, opaque) → mini (icon-only, top-4 + overflow). */
+	const chipTier = $derived(sideZoneW >= 340 ? 'full' : sideZoneW >= 220 ? 'compact' : 'mini');
+	$effect(() => {
+		const el = stripEl;
+		if (!el) return;
+		stripW = el.clientWidth;
+		if (typeof ResizeObserver === 'undefined') return; // jsdom/tests: no RO, width stays at first measure
+		const ro = new ResizeObserver(() => {
+			stripW = el.clientWidth;
+		});
+		ro.observe(el);
+		return () => ro.disconnect();
+	});
 
 	// Perf lever (plan B1): default 8-frame grid. If 720p+ decode feels
 	// heavy, flip CAROUSEL_STEP to a sub-sample (e.g. 4) in frameDecoder or
@@ -131,11 +167,13 @@
 	const centerFrame = $derived(snapCarouselFrame(frame, totalFrames, STEP));
 	// Pre-decode frames for the whole pool (center ± HOT steps) so the off-
 	// screen ring is hot: a 1–2 frame move finds the neighbors already in
-	// the LRU instead of waiting on a decode. Clamped to [0, totalFrames).
+	// the LRU instead of waiting on a decode. Clamped to [0, totalFrames)
+	// AND to the media's real duration when measured (rev2: past-end slots
+	// become null/hidden instead of flashing "out of range" mid-sweep).
 	const poolFrames = $derived(
 		POOL.map((i) => {
 			const f = centerFrame + i * STEP;
-			return f >= 0 && f < totalFrames ? f : null;
+			return f >= 0 && f < totalFrames && (mediaDurFrames === null || f <= mediaDurFrames) ? f : null;
 		})
 	);
 
@@ -938,8 +976,15 @@
 		class="fc-strip"
 		class:fc-dragging={dragActive}
 		class:fc-settled={videoAtRest}
+		class:fc-chips-full={chipTier === 'full'}
+		class:fc-chips-compact={chipTier === 'compact'}
+		class:fc-chips-mini={chipTier === 'mini'}
+		class:fc-has-side={!!sideStops}
+		bind:this={stripEl}
 
 		style:--fc-card-w={`${CARD_W}px`}
+		style:--fc-side-w={`${sideZoneW}px`}
+		style:--fc-dir={moveDir}
 		role="group"
 		aria-label={APP_CONSTANTS.strings.frameCarousel}
 		onpointerdown={beginDrag}
@@ -961,7 +1006,7 @@
 		{#each POOL as offset (offset)}
 			{@const f = poolFrames[offset + HOT] ?? null}
 			<div class="fc-card" class:fc-center={f !== null && f === centerFrame} style={f === null ? 'display:none;' : cardStyleByDistance(offset - (visualStep - centerFrame / STEP))}>
-				<div class="fc-thumb-placeholder" class:fc-thumb-placeholder-warn={f !== null && !thumbs[f] && (thumbDiag === 'failed' || thumbDiag === 'unsupported' || (mediaDurFrames !== null && f > mediaDurFrames))} aria-hidden="true">{f !== null ? slotPlaceholder(f) : ''}</div>
+				<div class="fc-thumb-placeholder" class:fc-thumb-placeholder-warn={f !== null && !thumbs[f] && (thumbDiag === 'failed' || thumbDiag === 'unsupported' || (mediaDurFrames !== null && f > mediaDurFrames))} aria-hidden="true">{f !== null && videoAtRest ? slotPlaceholder(f) : ''}</div>
 				{#if f !== null && thumbs[f]}
 					<canvas class="fc-thumb" use:drawThumbnail={thumbs[f]} aria-label="{APP_CONSTANTS.strings.frameLabel} {f}"></canvas>
 				{/if}
@@ -984,6 +1029,85 @@
 			</div>
 		{/each}
 
+		<!-- Current-frame tag chips (final-presets R2 rev2): composition at
+		     the selected frame, split across the strip's side zones. Zones
+		     carry a horizontal gradient (opaque at the edges, fading before
+		     the center card) so neighbors dim but the center card stays
+		     clean. Visual only — pointer-events:none keeps the sweep. -->
+		{#snippet chipContent(r: SideStopRow)}
+			{#if r.iconIds.length > 0}
+				{#each r.iconIds as ic (ic)}
+					<PromptIcon id={ic} size={16} color={r.color} ariaLabel={r.label} />
+				{/each}
+			{:else if r.chromeIcon}
+				<ChromeIcon id={r.chromeIcon} size={14} />
+			{:else}
+				<span class="fc-chip-code" style="background:{r.color}">{r.code}</span>
+			{/if}
+			{#if r.text}
+				<span class="fc-chip-txt">{r.text}</span>
+			{/if}
+		{/snippet}
+
+		{#if sideStops && sideStops.rows.length > 0 && !chipsHidden}
+			{@const visibleRows = chipTier === 'mini' ? sideStops.rows.slice(0, 4) : sideStops.rows}
+			{@const overflow = sideStops.rows.length - visibleRows.length}
+			{@const mid = Math.ceil(visibleRows.length / 2)}
+			{@const leftRows = visibleRows.slice(0, mid)}
+			{@const rightRows = visibleRows.slice(mid)}
+			{#if leftRows.length > 0}
+				{#key sideStops.rows.map((r: SideStopRow) => r.code + ' ' + r.prompt).join('|')}
+					<div class="fc-side fc-side-left">
+						{#each leftRows as r (r.code + r.prompt)}
+							{#if r.tagKey}
+								<button
+									type="button"
+									class="fc-chip fc-chip-btn"
+									style="--fc-chip-color:{r.color}"
+									title="{r.label}: {r.prompt}"
+									onclick={(e) => { e.stopPropagation(); onchipclick?.(r); }}
+									onpointerdown={(e) => e.stopPropagation()}
+								>
+									{@render chipContent(r)}
+								</button>
+							{:else}
+								<div class="fc-chip" style="--fc-chip-color:{r.color}" title="{r.label}: {r.prompt}">
+									{@render chipContent(r)}
+								</div>
+							{/if}
+						{/each}
+					</div>
+				{/key}
+			{/if}
+			{#if rightRows.length > 0}
+				{#key sideStops.rows.map((r: SideStopRow) => r.code + ' ' + r.prompt).join('|')}
+					<div class="fc-side fc-side-right">
+						{#each rightRows as r (r.code + r.prompt)}
+							{#if r.tagKey}
+								<button
+									type="button"
+									class="fc-chip fc-chip-btn"
+									style="--fc-chip-color:{r.color}"
+									title="{r.label}: {r.prompt}"
+									onclick={(e) => { e.stopPropagation(); onchipclick?.(r); }}
+									onpointerdown={(e) => e.stopPropagation()}
+								>
+									{@render chipContent(r)}
+								</button>
+							{:else}
+								<div class="fc-chip" style="--fc-chip-color:{r.color}" title="{r.label}: {r.prompt}">
+									{@render chipContent(r)}
+								</div>
+							{/if}
+						{/each}
+						{#if overflow > 0}
+							<div class="fc-chip fc-chip-more" title="{overflow} more tags at this frame">+{overflow}</div>
+						{/if}
+					</div>
+				{/key}
+			{/if}
+		{/if}
+
 		<!-- The live <video>, pinned at the strip's center (CARD_W × full
 				 height, bottom-aligned like a card). It renders ONCE — never
 				 re-parented between frames — and cross-fades: while the strip
@@ -1005,6 +1129,21 @@
 			></video>
 			<div class="fc-glass-shine" aria-hidden="true"></div>
 		</div>
+
+	{#if sideStops && sideStops.rows.length > 0}
+		<button
+			type="button"
+			class="fc-collapse"
+			class:fc-collapsed={chipsHidden}
+			onclick={(e) => { e.stopPropagation(); chipsHidden = !chipsHidden; }}
+			onpointerdown={(e) => e.stopPropagation()}
+			aria-pressed={!chipsHidden}
+			aria-label={chipsHidden ? 'Show frame tags' : 'Hide frame tags'}
+			title={chipsHidden ? 'Show frame tags' : 'Hide frame tags'}
+		>
+			<ChromeIcon id="eye" size={14} />
+		</button>
+	{/if}
 
 	<!-- Immersive cluster (top-left): [i] toggles the dissolve treatment
 		 (gray = off, accent = on); to its right, two radio-grouped auto-scroll
@@ -1093,6 +1232,154 @@
 </div>
 
 <style>
+	/* Current-frame chip zones (final-presets R2 rev2): gradient side zones
+	   over the deck slivers — opaque at the strip edges, fully transparent
+	   before the center card, so neighbors dim under the chips while the
+	   parked frame stays clean. Left/right padding clears the strip-edge
+	   controls (nav chevrons mid-edge, immersive top-left, exit top-right),
+	   which now stay visible in every mode (rev2: no hiding). Widths tier
+	   by window width; at the narrowest tier the zones become plates over
+	   neighbor slivers only, never over the center card. */
+	.fc-side {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		width: min(var(--fc-side-w, 248px), 440px);
+		z-index: 15; /* above deck cards (≤10) and the video layer (11), below strip controls (20/21) — compositing only, no per-frame cost */
+		pointer-events: none;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.fc-side-left {
+		left: 0;
+		padding: 10px 14px 10px 10px;
+		align-items: flex-start;
+	}
+	.fc-side-right {
+		right: 0;
+		padding: 44px 10px 10px 14px;
+		align-items: flex-end;
+	}
+	/* Substrate lives ON the chips (rev2 correction): the dithered
+	   gradient is each chip's own background (see .fc-chip), fading fully
+	   by 60% of the chip toward the center side — the side zones
+	   themselves carry no backdrop over the neighbor frames. */
+	/* Right chips mirror the left ones: icons at the outer edge, accent
+	   bar on the outer edge — symmetry across the center card. */
+	.fc-side-right .fc-chip {
+		flex-direction: row-reverse;
+		box-shadow: inset -3px 0 0 var(--fc-chip-color, var(--accent-color));
+		background-image:
+			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			linear-gradient(270deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.8) 65%, rgba(10, 10, 15, 0.55));
+		background-size: 5px 5px, var(--fc-side-w, 248px) 100%;
+		background-position: 0 0, calc(100% + 10px) 0;
+	}
+	.fc-side-right .fc-chip-btn { text-align: right; }
+	.fc-chip {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		max-width: 100%;
+		background-color: rgba(10, 10, 15, 0.72);
+		/* Dithered chip substrate: dot grid over a gradient that dissolves
+		   toward the center side. SIZED TO THE ZONE (world space): the
+		   fade starts at a fixed offset from the strip edge regardless
+		   of chip width — never restart it per-chip. The negative offset compensates
+		   the zone's outer padding so the origin sits at the zone edge. Never
+		   fully transparent under chip text (min alpha .55 in-zone). */
+		background-image:
+			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			linear-gradient(90deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.8) 65%, rgba(10, 10, 15, 0.55));
+		background-size: 5px 5px, var(--fc-side-w, 248px) 100%;
+		background-position: -10px 0, -10px 0;
+		border: 1px solid var(--border);
+		border-radius: 7px;
+		padding: 4px 9px 4px 7px;
+		box-shadow: inset 3px 0 0 var(--fc-chip-color, var(--accent-color));
+	}
+	.fc-chip :global(svg) { flex: none; }
+	/* Chips re-enter when the active frame (and its card border) changes:
+	   {#key} remounts them per frame, direction follows the sweep. */
+	.fc-chip { animation: fc-chip-in 0.22s ease-out both; }
+	@keyframes fc-chip-in {
+		from { opacity: 0; transform: translateX(calc(var(--fc-dir, 0) * 12px)); }
+		to { opacity: 1; transform: none; }
+	}
+	.fc-chip-btn {
+		pointer-events: auto;
+		font: inherit;
+		color: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.fc-chip-btn:hover { border-color: var(--border-light, var(--border)); }
+	.fc-chip-code {
+		border-radius: 6px;
+		flex: none;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font: 700 9px var(--font-mono, monospace);
+		color: #0a0a0f;
+		width: 22px;
+		height: 22px;
+		filter: saturate(.72);
+	}
+	.fc-chip-txt {
+		min-width: 0;
+		font-size: 11px;
+		line-height: 1.25;
+		color: var(--text-primary);
+		text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85), 0 0 6px rgba(0, 0, 0, 0.6);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	/* Density tiers by measured free side space (rev2): compact caps chip
+	   width and keeps the substrate opaque (readable over bright thumbs);
+	   mini drops text entirely — icon/code squares only, full prompt one
+	   click away in the modal. */
+	.fc-strip.fc-chips-compact .fc-chip {
+		max-width: 150px;
+		background-size: 5px 5px, var(--fc-side-w, 248px) 100%;
+		background-position: -10px 0, -10px 0;
+		background-image:
+			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			linear-gradient(90deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.86));
+	}
+	.fc-strip.fc-chips-compact .fc-side-right .fc-chip {
+		background-size: 5px 5px, var(--fc-side-w, 248px) 100%;
+		background-position: 0 0, calc(100% + 10px) 0;
+		background-image:
+			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			linear-gradient(270deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.86));
+	}
+	/* Mini: NO fade at all — tiny icon chips stay fully opaque (a per-chip
+	   gradient clips half the button at this size). */
+	.fc-strip.fc-chips-mini .fc-chip {
+		padding: 4px 6px;
+		background-size: 5px 5px, var(--fc-side-w, 248px) 100%;
+		background-position: -10px 0, -10px 0;
+		background-image:
+			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			linear-gradient(90deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.9));
+	}
+	.fc-strip.fc-chips-mini .fc-side-right .fc-chip {
+		background-position: 0 0, calc(100% + 10px) 0;
+		background-image:
+			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			linear-gradient(270deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.9));
+	}
+	.fc-strip.fc-chips-mini .fc-chip-txt { display: none; }
+	.fc-chip-more {
+		font: 700 10px var(--font-mono, monospace);
+		color: var(--text-secondary);
+	}
+	/* Width tiers are dynamic now (--fc-side-w from the measured strip);
+	   the 248px fallback only applies before the first measurement. */
+
 	.fc-strip {
 		position: relative;
 		width: 100%;
@@ -1436,18 +1723,24 @@
 		top: 50%;
 		transform: translateY(-50%);
 		width: 30px;
-		height: 54px;
-		border-radius: 8px;
+		height: 30px;
+		border-radius: 6px;
 		border: 1px solid var(--border);
 		background: var(--bg-tertiary);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		color: var(--text-primary);
-		font-size: 1.3rem;
+		font-size: 1.05rem;
 		cursor: pointer;
 		z-index: 20;
 	}
 
 	.fc-prev { left: 8px; }
 	.fc-next { right: 8px; }
+
+	/* Composition (rev3): with tag chips visible, the side zones belong to
+	   the chips — nav chevrons step aside (card click / drag / arrow keys
+	   still step). Strip controls live on the bottom edge instead. */
+	.fc-strip.fc-has-side .fc-nav { display: none; }
 
 	.fc-nav:disabled {
 		opacity: 0.35;
@@ -1470,6 +1763,7 @@
 		border-radius: 6px;
 		border: 1px solid var(--border);
 		background: var(--bg-tertiary);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		color: var(--text-secondary);
 		font-size: 0.8rem;
 		line-height: 1;
@@ -1494,12 +1788,55 @@
 		50%      { opacity: calc(var(--fc-wave-op, 0) * 1.0); }
 	}
 
+	/* Chip collapse toggle (rev3): mini square on the bottom control row,
+	   right after the immersive cluster; stays reachable while chips hidden. */
+	.fc-collapse {
+		position: absolute;
+		left: 104px;
+		bottom: 42px;
+		z-index: 21;
+		width: 26px;
+		height: 26px;
+		border-radius: 6px;
+		border: 1px solid var(--border);
+		background: linear-gradient(180deg, #2e2e42, #1e1e2e 60%);
+		box-shadow: inset 0 -3px 0 #101018;
+		color: var(--text-secondary);
+		cursor: pointer;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.fc-collapse:hover { background: var(--bg-hover); color: var(--text-primary); }
+	/* C2 keycap+dot (limited mini cases): chips shown (ON) = key pressed
+	   (travel sunk, face 1px) + white dot; collapsed = raised face + dim dot. */
+	.fc-collapse {
+		transform: translateY(1px);
+		box-shadow: inset 0 -1px 0 #101018, inset 0 2px 4px rgba(0, 0, 0, 0.5);
+	}
+	.fc-collapse::after {
+		content: '';
+		position: absolute;
+		top: 3px;
+		right: 3px;
+		width: 4px;
+		height: 4px;
+		border-radius: 50%;
+		background: #fff;
+	}
+	.fc-collapse.fc-collapsed {
+		transform: none;
+		box-shadow: inset 0 -3px 0 #101018;
+		opacity: 0.85;
+	}
+	.fc-collapse.fc-collapsed::after { background: #4a4a58; }
+
 	/* Immersive cluster (top-left): [i] toggle + [>]/[>>] auto-scroll radios.
 	   Gray when off/active-none, accent when on — analog to the playback ctl.
 	*/
 	.fc-immersive {
 		position: absolute;
-		top: 8px;
+		bottom: 42px;
 		left: 8px;
 		display: flex;
 		align-items: center;
@@ -1508,11 +1845,13 @@
 	}
 
 	.fc-imm-btn {
+		position: relative;
 		width: 26px;
 		height: 26px;
 		border-radius: 6px;
 		border: 1px solid var(--border);
 		background: var(--bg-tertiary);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		color: var(--text-secondary);
 		font-size: 0.95rem;
 		line-height: 1;
@@ -1531,12 +1870,24 @@
 		font-size: 1.05rem;
 	}
 
-	/* Enabled / active: accent color + glow (analog to ctl-btn.active). */
+	/* Enabled / active: H3 bevel swap — inverted bevel + darker fill +
+	   primary glyph, NO accent/glow (ui-fundamentals §1). G2 level ticks
+	   are the secondary ON marker on toggles. */
 	.fc-imm-btn.fc-imm-on {
-		color: var(--accent-color, #ff3e00);
-		border-color: var(--accent-color, #ff3e00);
-		background: color-mix(in srgb, var(--accent-color, #ff3e00) 14%, var(--bg-tertiary));
-		box-shadow: 0 0 10px var(--accent-glow, rgba(255, 62, 0, 0.25));
+		color: var(--text-primary);
+		border-color: var(--border);
+		background: #171724;
+		box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
+	}
+	.fc-imm-btn.fc-imm-on::after {
+		content: '';
+		position: absolute;
+		bottom: 2px;
+		left: 5px;
+		right: 5px;
+		height: 3px;
+		background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
+		pointer-events: none;
 	}
 
 	.fc-imm-btn:hover {
