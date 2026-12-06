@@ -562,8 +562,8 @@
 
 	.theme-select:focus {
 		outline: none;
-		border-color: var(--accent);
-		box-shadow: 0 0 0 2px var(--accent-glow);
+		border-color: var(--border-light);
+		box-shadow: 0 0 0 1px var(--border-light);
 	}
 
 	.main {
@@ -583,7 +583,10 @@
 		width: 100%;
 		padding: 40px;
 		background: var(--bg-secondary);
-		border-radius: 14px;
+		/* Logo stipple motif (ui-fundamentals §10): quiet dither field. */
+		background-image: radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1.4px);
+		background-size: 5px 5px;
+		border-radius: 8px;
 		border: 1px solid var(--border);
 		box-shadow: var(--shadow-md);
 	}
@@ -617,8 +620,8 @@
 
 	.input:focus {
 		outline: none;
-		border-color: var(--accent);
-		box-shadow: 0 0 0 3px var(--accent-glow);
+		border-color: var(--border-light);
+		box-shadow: 0 0 0 1px var(--border-light);
 	}
 
 	.btn {
@@ -633,14 +636,13 @@
 	}
 
 	.btn-primary {
-		background: var(--gradient-accent);
+		background: var(--accent);
 		color: #fff;
-		box-shadow: 0 4px 16px var(--accent-glow);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.22), inset -1px -1px 0 rgba(0, 0, 0, 0.35);
 	}
 
 	.btn-primary:hover:not(:disabled) {
-		box-shadow: 0 6px 24px var(--accent-glow);
-		transform: translateY(-1px);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.3), inset -1px -1px 0 rgba(0, 0, 0, 0.35);
 	}
 
 	.btn-primary:active:not(:disabled) {

@@ -272,9 +272,7 @@
 
 	.tpm-icon:hover,
 	.tpm-icon:focus-visible {
-		transform: translateY(-3px);
 		border-color: var(--tag-color, var(--accent-color));
-		box-shadow: 0 0 0 4px color-mix(in srgb, var(--tag-color, var(--accent-color)) 25%, transparent);
 	}
 	.tpm-icon:hover::before,
 	.tpm-icon:focus-visible::before {

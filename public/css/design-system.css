@@ -301,4 +301,42 @@ body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
   background: var(--border-light);
   border-radius: 3px;
 }
-::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+::-webkit-scrollbar-thumb:hover { background: var(--border-light); }
+
+/* Warm axis from the logo mark (gold V / ember M vs blue play):
+   attention/warning only, never chrome state. Desaturated from source. */
+:root {
+	--gold: #d9a05b;
+	--gold-ink: #e8b84b;
+	--ember: #cf7a45;
+	--warm-bg: rgba(217, 160, 91, 0.14);
+}
+
+/* ── VM button language (docs/design/ui-fundamentals.md §1/§4) ──────────
+   H3 bevel swap: raised bevel at rest, inverted bevel + G2 level ticks
+   when on. Toggles never signal state with saturated accent alone. */
+.vm-btn {
+	position: relative;
+	background: var(--bg-tertiary);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+	color: var(--text-secondary);
+	cursor: pointer;
+}
+.vm-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+.vm-btn.is-on {
+	background: #171724;
+	color: var(--text-primary);
+	box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
+}
+.vm-btn.is-on::after {
+	content: '';
+	position: absolute;
+	bottom: 2px;
+	left: 5px;
+	right: 5px;
+	height: 3px;
+	background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
+	pointer-events: none;
+}

@@ -341,7 +341,8 @@
 		padding: 3px 10px;
 		border-radius: 5px;
 		border: 1px solid var(--border-color, #3f3f46);
-		background: transparent;
+		background: var(--bg-tertiary);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		color: var(--text-secondary, #a1a1aa);
 		cursor: pointer;
 	}

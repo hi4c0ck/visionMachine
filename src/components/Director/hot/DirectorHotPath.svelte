@@ -564,7 +564,7 @@
 		width: 3px;
 		height: 12px;
 		border-radius: 2px;
-		background: var(--gradient-accent, var(--accent-color));
+		background: var(--accent-color);
 	}
 	.block-heading .muted {
 		font-weight: 400;
@@ -1152,15 +1152,15 @@
 		cursor: not-allowed;
 	}
 	.btn.primary {
-		background: var(--gradient-btn, var(--accent-color));
+		background: var(--accent-color);
 		color: var(--text-inverse);
 		border-color: transparent;
-		box-shadow: 0 2px 10px var(--accent-glow, var(--shadow-sm, none));
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.22), inset -1px -1px 0 rgba(0, 0, 0, 0.35);
 	}
 	.btn.primary:hover:not(:disabled) {
-		background: var(--gradient-btn-hover, var(--accent-hover, var(--accent-color)));
+		background: var(--accent-hover, var(--accent-color));
 		border-color: transparent;
-		box-shadow: 0 3px 14px var(--accent-glow, var(--shadow-sm, none));
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.3), inset -1px -1px 0 rgba(0, 0, 0, 0.35);
 	}
 	.btn.danger {
 		color: var(--danger-color);

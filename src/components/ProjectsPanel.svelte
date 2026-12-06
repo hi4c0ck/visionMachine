@@ -779,6 +779,7 @@
     color: var(--text-secondary);
     border: 1px solid var(--border);
     border-radius: 6px;
+    box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
     cursor: pointer;
     font-size: 13px;
     font-family: inherit;
@@ -792,10 +793,11 @@
 
   .btn-confirm {
     padding: 8px 16px;
-    background: var(--gradient-accent);
+    background: var(--accent);
     color: #fff;
     border: none;
     border-radius: 6px;
+    box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
     cursor: pointer;
     font-size: 13px;
     font-weight: 600;
@@ -804,8 +806,7 @@
   }
 
   .btn-confirm:hover:not(:disabled) {
-    box-shadow: var(--shadow-glow);
-    transform: translateY(-1px);
+    box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.22), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
   }
 
   .btn-confirm:disabled {
@@ -895,7 +896,8 @@
     padding: 3px 9px;
     border-radius: 6px;
     border: 1px solid var(--border);
-    background: transparent;
+    background: var(--bg-tertiary);
+    box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
     color: var(--text-secondary);
     font-size: 11px;
     font-weight: 600;

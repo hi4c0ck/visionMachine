@@ -741,10 +741,12 @@
 	}
 
 	.layout-btn {
+		position: relative;
 		padding: 6px 12px;
 		background: var(--bg-tertiary);
 		border: 1px solid var(--border);
 		border-radius: 6px;
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		color: var(--text-secondary);
 		cursor: pointer;
 		font-size: 0.8rem;
@@ -761,11 +763,22 @@
 		border-color: var(--border-light);
 	}
 
+	/* H3 bevel swap + G2 ticks (ui-fundamentals §1) — was solid accent. */
 	.layout-btn.active {
-		/* Template A: solid accent, consistent small-radius control geometry. */
-		background: var(--accent);
-		color: var(--text-inverse, #0a0a0f);
-		border-color: var(--accent);
+		background: #171724;
+		color: var(--text-primary);
+		border-color: var(--border);
+		box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
+	}
+	.layout-btn.active::after {
+		content: '';
+		position: absolute;
+		bottom: 2px;
+		left: 8px;
+		right: 8px;
+		height: 3px;
+		background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
+		pointer-events: none;
 	}
 
 	/* ── Preview section ── */
@@ -791,7 +804,7 @@
 		position: absolute;
 		inset: 0;
 		background: radial-gradient(ellipse at center, var(--accent-glow) 0%, transparent 70%);
-		opacity: 0.3;
+		opacity: 0.12;
 		pointer-events: none;
 	}
 
@@ -1002,11 +1015,13 @@
 	}
 
 	.ctl-btn {
+		position: relative;
 		width: 22px;
 		height: 22px;
 		border-radius: 5px;
-		border: none;
-		background: transparent;
+		border: 1px solid var(--border);
+		background: var(--bg-tertiary);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		color: rgba(255, 255, 255, 0.7);
 		cursor: pointer;
 		display: flex;
@@ -1016,11 +1031,24 @@
 		transition: background-color 120ms ease, color 120ms ease;
 	}
 	.ctl-btn:hover {
-		background: rgba(255, 255, 255, 0.1);
+		background: var(--bg-hover);
 		color: #fff;
 	}
+	/* H3 bevel swap + G2 ticks (ui-fundamentals §1) — was accent color only. */
 	.ctl-btn.active {
-		color: var(--accent-color, #ff3e00);
+		background: #171724;
+		color: var(--text-primary);
+		box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
+	}
+	.ctl-btn.active::after {
+		content: '';
+		position: absolute;
+		bottom: 2px;
+		left: 4px;
+		right: 4px;
+		height: 3px;
+		background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
+		pointer-events: none;
 	}
 	.ctl-play {
 		font-size: 0.66rem;
@@ -1029,9 +1057,10 @@
 	.ctl-speed {
 		height: 22px;
 		padding: 0 3px;
-		background: transparent;
+		background: var(--bg-tertiary);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		color: rgba(255, 255, 255, 0.7);
-		border: none;
+		border: 1px solid var(--border);
 		border-radius: 5px;
 		font-size: 0.62rem;
 		font-family: 'JetBrains Mono', monospace;
@@ -1057,8 +1086,9 @@
 		font-size: 0.55rem;
 		font-weight: 700;
 		letter-spacing: 0.06em;
-		color: #fff;
-		background: var(--accent-color, #ff3e00);
+		color: var(--accent-color, #59b5ff);
+		background: var(--bg-tertiary);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		padding: 1px 5px;
 		border-radius: 3px;
 		margin-right: 6px;
@@ -1254,6 +1284,10 @@
 		align-items: center;
 		gap: 12px;
 		color: var(--text-muted);
+		/* Logo stipple boundary motif: quiet dither field behind the
+		   empty state (never a glow). */
+		background-image: radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1.4px);
+		background-size: 5px 5px;
 		transition: all var(--transition-fast);
 		z-index: 1;
 	}
@@ -1265,7 +1299,6 @@
 	.preview-icon {
 		font-size: 2rem;
 		opacity: 0.4;
-		filter: drop-shadow(0 0 12px var(--accent-glow));
 	}
 
 	.preview-label {
@@ -1363,8 +1396,8 @@
 
 	.theme-selector select:focus {
 		outline: none;
-		border-color: var(--accent);
-		box-shadow: 0 0 0 2px var(--accent-glow);
+		border-color: var(--border-light);
+		box-shadow: 0 0 0 1px var(--border-light);
 	}
 
 	/* The status cluster + layout controls shrink before the row ever has to

@@ -188,6 +188,10 @@
 	.pipe-ops .btn-icon {
 		min-width: 24px;
 		height: 24px;
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 	}
 
 	.pipe-ops .btn-icon:disabled {

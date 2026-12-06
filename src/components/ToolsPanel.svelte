@@ -1289,7 +1289,7 @@
 	.unsynced-badge {
 		display: inline-block;
 		padding: 2px 8px;
-		background: #fbbf24;
+		background: var(--gold, #d9a05b);
 		color: #000;
 		font-size: 10px;
 		font-weight: 700;
@@ -1474,6 +1474,7 @@
 		color: var(--text-secondary);
 		border: 1px solid var(--border, #2a2a33);
 		border-radius: 6px;
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		cursor: pointer;
 		font-size: 13px;
 		font-family: inherit;
@@ -1490,6 +1491,7 @@
 		color: var(--text-inverse, #0a0a0f);
 		border: 1px solid var(--accent);
 		border-radius: 3px;
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		cursor: pointer;
 		font-size: 13px;
 		font-weight: 600;

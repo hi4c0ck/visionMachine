@@ -169,18 +169,32 @@
 	}
 
 	.tab-btn {
+		position: relative;
 		font-size: 0.78rem;
 		padding: 6px 14px;
 		border-radius: 6px;
 		border: 1px solid var(--border-color, #3f3f46);
-		background: transparent;
+		background: var(--bg-tertiary);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		color: var(--text-secondary, #a1a1aa);
 		cursor: pointer;
 	}
 
 	.tab-btn.active {
-		border-color: var(--accent-color, #ff3e00);
+		background: #171724;
+		border-color: var(--border-color, #3f3f46);
 		color: var(--text-primary, #fff);
+		box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
+	}
+	.tab-btn.active::after {
+		content: '';
+		position: absolute;
+		bottom: 2px;
+		left: 8px;
+		right: 8px;
+		height: 3px;
+		background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
+		pointer-events: none;
 	}
 
 	.provider-list {

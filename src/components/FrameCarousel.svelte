@@ -968,7 +968,7 @@ import PromptIcon from './PromptIcon.svelte';
 		const accent = immersive ? carouselDissolveOpacity(d, moveDir) : 0;
 		// The mask opens from the center-facing edge of the receding card.
 		const dissolveDir = carouselDissolveDirF(d, moveDir);
-		return "left:calc(50% + " + x + "px - " + (CARD_W / 2) + "px);width:" + CARD_W + "px;transform:scale(" + scale.toFixed(4) + ");transform-origin:50% 100%;opacity:" + opacity.toFixed(3) + ";z-index:" + z + ";--fc-tint-bg:" + cardTintBg(d) + ";--fc-dissolve-op:" + reveal.toFixed(3) + ";--fc-wave-op:" + accent.toFixed(3) + ";--fc-dissolve-dir:" + dissolveDir + ";filter:blur(" + blur.toFixed(2) + "px);box-shadow:0 0 " + (22 * glow).toFixed(1) + "px " + (5 * glow).toFixed(1) + "px var(--accent-glow, rgba(255, 62, 0, 0.25));";  
+		return "left:calc(50% + " + x + "px - " + (CARD_W / 2) + "px);width:" + CARD_W + "px;transform:scale(" + scale.toFixed(4) + ");transform-origin:50% 100%;opacity:" + opacity.toFixed(3) + ";z-index:" + z + ";--fc-tint-bg:" + cardTintBg(d) + ";--fc-dissolve-op:" + reveal.toFixed(3) + ";--fc-wave-op:" + accent.toFixed(3) + ";--fc-dissolve-dir:" + dissolveDir + ";filter:blur(" + blur.toFixed(2) + "px);box-shadow:0 0 " + (10 * glow).toFixed(1) + "px " + (2 * glow).toFixed(1) + "px var(--accent-glow, rgba(255, 62, 0, 0.25));";  
 	}
 </script>
 
@@ -1454,8 +1454,8 @@ import PromptIcon from './PromptIcon.svelte';
 		 layer (the settled front) and to the thumbnail center card fallback.
 		 A soft ambient spotlight lifts the strip's mood from flat-dark. */
 	@keyframes fc-breathe {
-		0%, 100% { box-shadow: 0 0 18px 2px var(--accent-glow, rgba(255, 62, 0, 0.25)); }
-		50%      { box-shadow: 0 0 30px 7px var(--accent-glow, rgba(255, 62, 0, 0.25)); }
+		0%, 100% { box-shadow: 0 0 8px 1px var(--accent-glow, rgba(255, 62, 0, 0.25)); }
+		50%      { box-shadow: 0 0 12px 2px var(--accent-glow, rgba(255, 62, 0, 0.25)); }
 	}
 	.fc-strip.fc-settled .fc-video-layer:not(.fc-video-hidden),
 	.fc-strip.fc-settled .fc-card.fc-center {
@@ -1487,7 +1487,7 @@ import PromptIcon from './PromptIcon.svelte';
 
 	.fc-video-layer:not(.fc-video-hidden) {
 		border: 1px solid var(--accent-color, #ff3e00);
-		box-shadow: 0 0 18px var(--accent-glow, rgba(255, 62, 0, 0.25));
+		box-shadow: 0 0 8px var(--accent-glow, rgba(255, 62, 0, 0.25));
 	}
 
 	.fc-video-layer.fc-video-hidden {

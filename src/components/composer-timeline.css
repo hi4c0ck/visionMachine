@@ -557,7 +557,7 @@
 .btn-add-zone:focus-visible {
 	outline: none;
 	border-color: var(--accent-color);
-	box-shadow: 0 0 0 2px var(--accent-glow);
+	box-shadow: 0 0 0 1px var(--border-light);
 }
 
 /* ── Add-track [+], buttons, empty state ─────────────────────────────── */
@@ -596,7 +596,7 @@
 .timeline-actions .btn-add-track:focus-visible {
 	outline: none;
 	border-color: var(--accent-color);
-	box-shadow: 0 0 0 2px var(--accent-glow);
+	box-shadow: 0 0 0 1px var(--border-light);
 }
 
 
@@ -651,7 +651,7 @@
 .seg-empty:focus-visible {
 	outline: none;
 	border-color: var(--accent-color);
-	box-shadow: 0 0 0 2px var(--accent-glow);
+	box-shadow: 0 0 0 1px var(--border-light);
 }
 /* Ghost preview: the shapes that WILL appear, drawn dashed and muted so
    they read as "not real yet" — but recognizably the same pills. */

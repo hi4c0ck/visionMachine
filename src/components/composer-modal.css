@@ -143,6 +143,7 @@
 	background: var(--bg-tertiary);
 	border: 1px solid var(--border-color);
 	border-radius: 6px;
+	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 	color: var(--text-secondary);
 	font-size: 15px;
 	line-height: 1;
@@ -184,6 +185,7 @@
 	.modal-footer .btn-confirm {
 		background: var(--accent-color);
 		color: var(--text-inverse, #fff);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 	}
 
 .modal-footer .btn-confirm:disabled {
@@ -195,6 +197,7 @@
 	background: var(--bg-tertiary);
 	color: var(--text-primary);
 	border: 1px solid var(--border-color);
+	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 }
 
 /* Destructive confirm button variant (used for account / data deletes).
@@ -237,11 +240,13 @@
 }
 
 .mode-btn {
+	position: relative;
 	flex: 1;
 	padding: 10px;
 	background: var(--bg-tertiary);
 	border: 1px solid var(--border-color);
 	border-radius: 6px;
+	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 	color: var(--text-secondary);
 	cursor: pointer;
 	font-size: 13px;
@@ -249,14 +254,26 @@
 }
 
 .mode-btn:hover {
-	border-color: var(--accent-color);
+	border-color: var(--border-light);
 	color: var(--text-primary);
 }
 
+/* H3 bevel swap + G2 ticks — toggles never use accent alone. */
 .mode-btn.active {
-	background: var(--accent-bg);
-	border-color: var(--accent-color);
-	color: var(--accent-color);
+	background: #171724;
+	border-color: var(--border-color);
+	color: var(--text-primary);
+	box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
+}
+.mode-btn.active::after {
+	content: '';
+	position: absolute;
+	bottom: 3px;
+	left: 8px;
+	right: 8px;
+	height: 3px;
+	background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
+	pointer-events: none;
 }
 
 /* ── Shared generation-modal anatomy (Generate / SessionGenerate) ──
@@ -431,9 +448,9 @@
 }
 .btn-minimize:hover {
 	color: var(--text-primary, #fff);
-	border-color: var(--accent-color, #59b5ff);
-	background: var(--accent-bg, rgba(89, 181, 255, 0.12));
-	box-shadow: 0 2px 12px var(--accent-glow, rgba(89, 181, 255, 0.35));
+	border-color: var(--border-light);
+	background: var(--bg-hover);
+	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 }
 .btn-minimize:active {
 	transform: translateY(0);

@@ -264,7 +264,7 @@
 		width: 3px;
 		height: 12px;
 		border-radius: 2px;
-		background: var(--gradient-accent, var(--accent-color));
+		background: var(--accent-color);
 	}
 	.block-heading .muted {
 		font-weight: 400;

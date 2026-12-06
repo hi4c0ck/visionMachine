@@ -362,6 +362,7 @@
 		padding: 3px 9px;
 		font-size: 12px;
 		background: var(--bg-tertiary, rgba(255, 255, 255, 0.04));
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		color: var(--text-secondary, #a1a1aa);
 		border: 1px solid var(--border-color, #3f3f46);
 		border-radius: 5px;
@@ -374,7 +375,7 @@
 	}
 
 	.gen-mini-btn:hover {
-		border-color: var(--accent-color, #ff3e00);
+		border-color: var(--border-light);
 		color: var(--text-primary, #fff);
 	}
 

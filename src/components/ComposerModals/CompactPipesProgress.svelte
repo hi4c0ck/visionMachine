@@ -324,7 +324,7 @@
   /* ── Compact pipe row: idx · name · meta chips · status · chevron ── */
   .compact-pipe { border: 1px solid var(--border-color, #3f3f46); border-radius: 8px; margin-bottom: 6px; overflow: hidden; background: var(--bg-tertiary, #27272a); transition: border-color 0.15s ease; }
   .compact-pipe:last-child { margin-bottom: 0; }
-  .compact-pipe.current { border-color: var(--accent-color, #59B5FF); box-shadow: 0 0 0 1px var(--accent-glow, rgba(89, 181, 255, 0.35)); }
+  .compact-pipe.current { border-color: var(--accent-color, #59B5FF); box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5); }
   .compact-pipe-header { width: 100%; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto 16px; align-items: center; gap: 8px; padding: 9px 12px; border: 0; background: transparent; color: var(--text-primary, #fff); text-align: left; cursor: pointer; transition: background 0.15s ease; }
   .compact-pipe-header:hover:not(:disabled) { background: var(--bg-hover, rgba(255, 255, 255, 0.04)); }
   .compact-pipe-header:focus-visible { outline: 2px solid var(--accent-color, #59B5FF); outline-offset: -2px; }
