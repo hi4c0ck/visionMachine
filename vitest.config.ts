@@ -12,7 +12,7 @@ import type { PluginOption } from 'vite';
 // re-exports the client runtime, so both internal/client and internal/server
 // specifiers resolve to working code).
 function svelteClientAlias(): PluginOption {
-  const clientEntry = resolve(__dirname, 'node_modules/svelte/src/index-client.js');
+  const clientEntry = resolve(import.meta.dirname, 'node_modules/svelte/src/index-client.js');
   return {
     name: 'svelte-client',
     enforce: 'pre',
@@ -23,25 +23,79 @@ function svelteClientAlias(): PluginOption {
   };
 }
 
-export default defineConfig({
-  plugins: [
-    svelteClientAlias() as PluginOption,
+// Two-tier test projects (measured 2026-12-05):
+//  - `logic`: pure-logic suites in the node environment — no jsdom creation,
+//    no Testing Library setup. 48 files run in ~15 s.
+//  - `dom`: suites that touch DOM APIs (document/window/localStorage/DOMRect
+//    or render Svelte components) — jsdom + tests/setup.ts cleanup.
+// Both use the vmThreads pool: measured 139s (forks+jsdom-everywhere) →
+// 51s (vmThreads, jsdom everywhere) → two-tier split on top of that.
+// A suite belongs in `dom` if it (transitively) touches window/document/
+// localStorage — e.g. settings/store.ts window timers, refCheck.ts
+// window.setTimeout, frameGeometry.test.ts DOMRect. Revisit when those
+// modules move to globalThis (see docs/product-quality-guide.md, step T3).
+const DOM_TEST_FILES = [
+  'App.test.ts',
+  'data-persistence.test.ts',
+  'extractTab.test.ts',
+  'frameCarouselPortraitGeometry.test.ts',
+  'keyframeModalUrlPrompt.test.ts',
+  'pieceGenPanelRepro.test.ts',
+  'settings.test.ts',
+  'settingsPersistence.test.ts',
+  'freeFormSpec.test.ts',
+  'wan2gpMcp.test.ts',
+  'frameGeometry.test.ts',
+  'refCheck.test.ts',
+  'confirmDeleteModal.test.ts',
+  'flashToast.test.ts',
+  'projectsPanelTrash.test.ts',
+];
+
+function sharedProjectConfig() {
+  return {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    svelte({ compilerOptions: { dev: false } }) as any,
-  ],
-  test: {
-    environment: 'jsdom',
-    setupFiles: ['./tests/setup.ts'],
-    include: ['tests/unit/**/*.test.ts', 'src/**/__tests__/**/*.test.ts'],
-    exclude: ['**/node_modules/**', '**/.git/**'],
-    globals: true,
-  },
-  resolve: {
-    alias: {
-      '$types': resolve(__dirname, 'src/types'),
-      '$constants': resolve(__dirname, 'src/constants'),
-      '$lib': resolve(__dirname, 'src/lib'),
-      '$components': resolve(__dirname, 'src/components'),
+    plugins: [svelteClientAlias() as PluginOption, svelte({ compilerOptions: { dev: false } }) as any],
+    resolve: {
+      alias: {
+        '$types': resolve(import.meta.dirname, 'src/types'),
+        '$constants': resolve(import.meta.dirname, 'src/constants'),
+        '$lib': resolve(import.meta.dirname, 'src/lib'),
+        '$components': resolve(import.meta.dirname, 'src/components'),
+      },
     },
+  };
+}
+
+export default defineConfig({
+  test: {
+    projects: [
+      {
+        ...sharedProjectConfig(),
+        test: {
+          name: 'logic',
+          environment: 'node',
+          pool: 'vmThreads',
+          include: ['tests/unit/**/*.test.ts', 'src/**/__tests__/**/*.test.ts'],
+          exclude: [
+            '**/node_modules/**',
+            '**/.git/**',
+            ...DOM_TEST_FILES.map((f) => `**/${f}`),
+          ],
+          globals: true,
+        },
+      },
+      {
+        ...sharedProjectConfig(),
+        test: {
+          name: 'dom',
+          environment: 'jsdom',
+          pool: 'vmThreads',
+          setupFiles: ['./tests/setup.ts'],
+          include: DOM_TEST_FILES.map((f) => `tests/unit/${f}`),
+          globals: true,
+        },
+      },
+    ],
   },
 });
