@@ -1049,12 +1049,12 @@ import PromptIcon from './PromptIcon.svelte';
 			{/if}
 		{/snippet}
 
-		{#if sideStops && sideStops.rows.length > 0}
-			{@const visibleRows = chipTier === 'mini' ? sideStops.rows.slice(0, 4) : sideStops.rows}
-			{@const overflow = sideStops.rows.length - visibleRows.length}
+		{#if sideStops}
 			<div class="fc-ribbon" role="group" aria-label="Current frame tags">
 				<span class="fc-rfnum">f{sideStops.frame}</span>
-				{#if !chipsHidden}
+				{#if !chipsHidden && sideStops.rows.length > 0}
+					{@const visibleRows = chipTier === 'mini' ? sideStops.rows.slice(0, 4) : sideStops.rows}
+					{@const overflow = sideStops.rows.length - visibleRows.length}
 					{#key sideStops.rows.map((r: SideStopRow) => r.code + ' ' + r.prompt).join('|')}
 						<span class="fc-rchips">
 							{#each visibleRows as r (r.code + r.prompt)}

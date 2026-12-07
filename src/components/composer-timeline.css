@@ -404,8 +404,11 @@
 	   model). Tracks, segment lane and ruler share the same gutter offset
 	   so the JS px geometry (measured from the ruler) stays aligned;
 	   lane labels live in the gutter instead of floating over pills. */
-	.segment-lane { margin-left: 104px; }
-	.tag-lane-track { margin-left: 104px; }
+	.segment-lane { margin-left: 104px; width: calc(100% - 104px); }
+	.tag-lane-track { margin-left: 104px; width: calc(100% - 104px); }
+	/* The label lives inside the (shifted) track — pull it back into the
+	   gutter so it never overlays pills again. */
+	.tag-lane-label { left: -98px; }
 
 /* Tag pill (colored per type via --tag-color). Body-drag only: pills in a
    lane keep their frame range; overlap is allowed and painted in DOM order. */
