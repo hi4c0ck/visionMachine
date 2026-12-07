@@ -1606,9 +1606,16 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		} else if (prePortraitSize) {
 			const saved = prePortraitSize;
 			prePortraitSize = null;
-			await getCurrentWindow()
-				.setSize(new LogicalSize(saved.width, saved.height))
-				.catch((e) => console.warn('[Workspace] portrait size restore failed:', e));
+			try {
+				const win = getCurrentWindow();
+				await win.setSize(new LogicalSize(saved.width, saved.height));
+				// Symmetric with portrait entry: grow back from the center,
+				// not from the top-left anchor setSize keeps by default.
+				await win.center();
+			} catch (e) {
+				console.warn('[Workspace] portrait window restore failed:', e);
+				flashToast('Portrait window restore failed', 'error');
+			}
 		}
 	}
 	$effect(() => {
