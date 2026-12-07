@@ -1732,10 +1732,17 @@ import PromptIcon from './PromptIcon.svelte';
 		font-size: 1.05rem;
 		cursor: pointer;
 		z-index: 20;
+		transition: box-shadow 160ms ease-out, background-color 140ms ease-out, transform 120ms ease-out;
 	}
 
-	.fc-prev { left: 8px; }
-	.fc-next { right: 8px; }
+	/* Hydraulic directional bevel: popped keycap at rest throws its
+	   extrusion shadow toward scene center (prev=right, next=left);
+	   pressing sinks the face 1px into the base — shadow space is
+	   reserved by the shadow itself, layout never moves. */
+	.fc-prev { left: 8px; box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), 2px 3px 0 rgba(0, 0, 0, 0.42); }
+	.fc-next { right: 8px; box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), -2px 3px 0 rgba(0, 0, 0, 0.42); }
+	.fc-prev:active { transform: translate(1px, calc(-50% + 1px)); }
+	.fc-next:active { transform: translate(-1px, calc(-50% + 1px)); }
 
 	/* Composition (rev3): with tag chips visible, the side zones belong to
 	   the chips — nav chevrons step aside (card click / drag / arrow keys
@@ -1763,7 +1770,7 @@ import PromptIcon from './PromptIcon.svelte';
 		border-radius: 6px;
 		border: 1px solid var(--border);
 		background: var(--bg-tertiary);
-		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), -2px 3px 0 rgba(0, 0, 0, 0.42);
 		color: var(--text-secondary);
 		font-size: 0.8rem;
 		line-height: 1;
@@ -1772,7 +1779,10 @@ import PromptIcon from './PromptIcon.svelte';
 		display: flex;
 		align-items: center;
 		justify-content: center;
+		transition: box-shadow 160ms ease-out, background-color 140ms ease-out, transform 120ms ease-out;
 	}
+
+	.fc-exit:active { transform: translate(-1px, 1px); }
 
 	.fc-exit:hover {
 		background: var(--bg-hover);
@@ -1806,6 +1816,7 @@ import PromptIcon from './PromptIcon.svelte';
 		display: flex;
 		align-items: center;
 		justify-content: center;
+		transition: transform 160ms ease-out, box-shadow 160ms ease-out;
 	}
 	.fc-collapse:hover { background: var(--bg-hover); color: var(--text-primary); }
 	/* C2 keycap+dot (limited mini cases): chips shown (ON) = key pressed
@@ -1826,7 +1837,7 @@ import PromptIcon from './PromptIcon.svelte';
 	}
 	.fc-collapse.fc-collapsed {
 		transform: none;
-		box-shadow: inset 0 -3px 0 #101018;
+		box-shadow: inset 0 -3px 0 #101018, 2px 3px 0 rgba(0, 0, 0, 0.42);
 		opacity: 0.85;
 	}
 	.fc-collapse.fc-collapsed::after { background: #4a4a58; }
@@ -1851,7 +1862,7 @@ import PromptIcon from './PromptIcon.svelte';
 		border-radius: 6px;
 		border: 1px solid var(--border);
 		background: var(--bg-tertiary);
-		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), 2px 3px 0 rgba(0, 0, 0, 0.42);
 		color: var(--text-secondary);
 		font-size: 0.95rem;
 		line-height: 1;
@@ -1859,7 +1870,7 @@ import PromptIcon from './PromptIcon.svelte';
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+		transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 160ms ease-out, transform 160ms ease-out;
 	}
 
 	/* The bold "i" information toggle: a heavy serif italic reads as "i". */
@@ -1877,6 +1888,7 @@ import PromptIcon from './PromptIcon.svelte';
 		color: var(--text-primary);
 		border-color: var(--border);
 		background: #171724;
+		transform: translate(1px, 1px);
 		box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
 	}
 	.fc-imm-btn.fc-imm-on::after {

@@ -320,14 +320,16 @@ body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
 	background: var(--bg-tertiary);
 	border: 1px solid var(--border);
 	border-radius: 6px;
-	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), 2px 3px 0 rgba(0, 0, 0, 0.42);
 	color: var(--text-secondary);
 	cursor: pointer;
+	transition: box-shadow 160ms ease-out, transform 160ms ease-out, background-color 140ms ease-out, color 140ms ease-out;
 }
 .vm-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
 .vm-btn.is-on {
 	background: #171724;
 	color: var(--text-primary);
+	transform: translate(1px, 1px);
 	box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
 }
 .vm-btn.is-on::after {

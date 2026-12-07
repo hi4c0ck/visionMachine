@@ -772,7 +772,7 @@
 		background: var(--bg-tertiary);
 		border: 1px solid var(--border);
 		border-radius: 6px;
-		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), 2px 3px 0 rgba(0, 0, 0, 0.42);
 		color: var(--text-secondary);
 		cursor: pointer;
 		font-size: 0.8rem;
@@ -794,6 +794,7 @@
 		background: #171724;
 		color: var(--text-primary);
 		border-color: var(--border);
+		transform: translate(1px, 1px);
 		box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
 	}
 	.layout-btn.active::after {
@@ -1061,26 +1062,29 @@
 		border-radius: 5px;
 		border: 1px solid var(--border);
 		background: var(--bg-tertiary);
-		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), 2px 3px 0 rgba(0, 0, 0, 0.42);
 		color: rgba(255, 255, 255, 0.7);
 		cursor: pointer;
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		flex-shrink: 0;
-		transition: background-color 120ms ease-out, color 120ms ease-out, transform 80ms ease-out;
+		transition: background-color 120ms ease-out, color 120ms ease-out, transform 120ms ease-out, box-shadow 160ms ease-out;
 	}
 	.ctl-btn:hover {
 		background: var(--bg-hover);
 		color: #fff;
 	}
+	/* Hydraulic sink: momentary press drives the face down-right into
+	   the base (cluster is left of scene center). */
 	.ctl-btn:active {
-		transform: scale(0.94);
+		transform: translate(1px, 1px);
 	}
 	/* H3 bevel swap + G2 ticks (ui-fundamentals §1) — was accent color only. */
 	.ctl-btn.active {
 		background: #171724;
 		color: var(--text-primary);
+		transform: translate(1px, 1px);
 		box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
 	}
 	.ctl-btn.active::after {
@@ -1101,7 +1105,7 @@
 		height: 22px;
 		padding: 0 3px;
 		background: var(--bg-tertiary);
-		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), -2px 3px 0 rgba(0, 0, 0, 0.42);
 		color: rgba(255, 255, 255, 0.7);
 		border: 1px solid var(--border);
 		border-radius: 5px;
