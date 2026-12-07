@@ -446,7 +446,7 @@
 	</div>
 
 	<!-- Middle section: frame/video preview container -->
-	<div class="frame-preview" style={`height:${stripH}px`}>
+	<div class="frame-preview" style={`height:${stripH + (mode === 'carousel' && sideStops ? 42 : 0)}px`}>
 		{#if video}
 			{#if mode === 'carousel' && carouselReady}
 				<!-- Carousel mode: the SAME <video> element is parked in the
@@ -677,12 +677,24 @@
 	   element, so the empty strip + row padding drag at any width while every
 	   button/select stays interactive. */
 	.frame-top {
+		position: relative;
 		display: flex;
 		align-items: center;
 		gap: 12px;
 		padding: 6px 10px;
 		min-height: 44px;
 		border-bottom: 1px solid var(--border);
+	}
+	/* B2 grouped topbar: brand hairline from the logo, dissolving right. */
+	.frame-top::after {
+		content: '';
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: -1px;
+		height: 2px;
+		background: linear-gradient(90deg, var(--gold, #d9a05b), color-mix(in srgb, var(--accent-color, #59b5ff) 55%, transparent) 30%, transparent 55%);
+		pointer-events: none;
 	}
 
 	/* Guaranteed empty drag space: always present (min-width), stretches with
@@ -701,6 +713,10 @@
 		gap: 10px;
 		min-width: 0;
 		overflow: hidden;
+		background: var(--bg-secondary);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 4px 8px;
 	}
 	.topbar-status :global(.provider-chip) {
 		min-width: 0;
@@ -789,6 +805,20 @@
 		height: 3px;
 		background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
 		pointer-events: none;
+	}
+
+	/* B2 grouped topbar: the layout/step cluster sits in one well;
+	   inactive buttons inside go ghost, active keeps the bevel swap. */
+	.layout-controls {
+		background: var(--bg-secondary);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 3px;
+	}
+	.layout-controls .layout-btn:not(.active) {
+		background: transparent;
+		border-color: transparent;
+		box-shadow: none;
 	}
 
 	/* ── Preview section ── */

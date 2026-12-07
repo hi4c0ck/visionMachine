@@ -369,9 +369,8 @@
 	/* Thumbnail sized to the scene aspect ratio (width fixed, height from
 	   aspect-ratio) — no longer a square, so portrait scenes read correctly. */
 	.kf-img {
-		width: 48px;
-		height: auto;
-		max-height: 40px;
+		width: 72px;
+		height: 40px;
 		object-fit: cover;
 		border-radius: 4px;
 		flex: 0 0 auto;
@@ -379,7 +378,7 @@
 
 	/* Empty thumbnail placeholder — a dashed frame of the same shape. */
 	.kf-placeholder {
-		width: 48px;
+		width: 72px;
 		height: 40px;
 		border-radius: 4px;
 		border: 1px dashed var(--border-color);
