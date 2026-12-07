@@ -342,10 +342,28 @@ body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
 }
 /* Press feedback (Emil Kowalski: buttons must acknowledge the press). */
 .vm-btn:active { transform: scale(0.97); }
+.layout-btn:active,
+.btn-confirm:active,
+.btn-cancel:active,
+.tab-btn:active,
+.mini-btn:active,
+.gen-mini-btn:active,
+.mode-btn:active { transform: scale(0.97); }
+/* Empty-state dither field (logo stipple motif, canon §10): quiet dot
+   texture behind empty surfaces instead of a glow. */
+.vm-dither-empty {
+	background-image: radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1.4px);
+	background-size: 5px 5px;
+}
+.composer-empty,
+.empty-state {
+	background-image: radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1.4px);
+	background-size: 5px 5px;
+}
 /* B2: a running pipe carries the warm brand bar on its left edge —
    status as geometry (canon §10), not a hue wash across the card.
    Global because .kind-work lives in the PipeHeader child component. */
-.pipe:has(.kind-work) { border-left: 3px solid var(--gold, #d9a05b); }
+body .composer-panel .pipe:has(.kind-work) { border-left: 3px solid var(--gold, #d9a05b); }
 /* Floor (Hallmark): honor reduced-motion globally — chip entrances,
    breathe loops and transitions go still for users who ask for it. */
 @media (prefers-reduced-motion: reduce) {

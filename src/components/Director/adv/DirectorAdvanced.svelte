@@ -354,15 +354,15 @@
 	}
 	.gate-id {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-secondary);
 	}
 	.gate-glyph {
-		font-size: 10px;
+		font-size: 11px;
 	}
 	.gate-note {
 		font-family: var(--font-mono);
-		font-size: 9px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 	.gate.tone-ok .gate-glyph {
@@ -420,7 +420,7 @@
 	}
 	.nc-meta {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 	.nc-prose {
@@ -445,7 +445,7 @@
 	}
 	.nc-shotno {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 		flex-shrink: 0;
 	}
@@ -455,7 +455,7 @@
 	}
 	.nc-beats {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 
@@ -489,7 +489,7 @@
 	}
 	.sr-fx {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--warning-color);
 	}
 
@@ -501,7 +501,7 @@
 	}
 	.ss-scene {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 		padding: 2px 0;
 	}
@@ -582,7 +582,7 @@
 	}
 	.slice-range {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--accent-color);
 	}
 	.slice-note {
@@ -599,7 +599,7 @@
 	}
 	.slice-deltas li code {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 
@@ -641,7 +641,7 @@
 	}
 	.pb-kind {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--accent-color);
 		min-width: 44px;
 	}
@@ -669,11 +669,11 @@
 	}
 	.tl-cell code {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-primary);
 	}
 	.tl-subject {
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-primary);
 		max-width: 140px;
 		overflow: hidden;
@@ -681,7 +681,7 @@
 		white-space: nowrap;
 	}
 	.tl-concern {
-		font-size: 9px;
+		font-size: 11px;
 		color: var(--text-muted);
 		max-width: 140px;
 		overflow: hidden;
@@ -690,7 +690,7 @@
 	}
 	.tl-frames {
 		font-family: var(--font-mono);
-		font-size: 9px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 
@@ -714,7 +714,7 @@
 		gap: 2px;
 	}
 	.verify.issues li code {
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--danger-color);
 	}
 

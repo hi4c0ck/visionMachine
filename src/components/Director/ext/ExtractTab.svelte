@@ -625,7 +625,7 @@
 	}
 	.extract-pipe {
 		font-family: var(--font-mono, monospace);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted, var(--text-secondary));
 	}
 
@@ -669,7 +669,7 @@
 		background: var(--danger-bg, var(--bg-hover));
 	}
 	.btn-note {
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 400;
 		color: var(--text-muted);
 		font-family: var(--font-mono);
@@ -868,7 +868,7 @@
 	}
 	.provenance {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 	.provenance.active {
@@ -944,7 +944,7 @@
 	}
 	.chip .chip-count {
 		font-family: var(--font-mono, monospace);
-		font-size: 10px;
+		font-size: 11px;
 		opacity: 0.75;
 	}
 	.chip:hover {
@@ -1007,14 +1007,14 @@
 		border: none;
 		background: transparent;
 		color: var(--text-muted);
-		font-size: 10px;
+		font-size: 11px;
 		cursor: pointer;
 	}
 	.tz-zone-head:hover .tz-zone-label {
 		color: var(--text-primary);
 	}
 	.tz-zone-head .chev {
-		font-size: 10px;
+		font-size: 11px;
 	}
 	.tz-zone-label {
 		font-family: var(--font-mono, monospace);
@@ -1041,7 +1041,7 @@
 	}
 	.filter-note {
 		margin: 8px 0 0;
-		font-size: 10px;
+		font-size: 11px;
 		font-family: var(--font-mono, monospace);
 		color: var(--text-muted);
 	}
@@ -1075,7 +1075,7 @@
 		align-items: center;
 		gap: 5px;
 		font-family: var(--font-mono, monospace);
-		font-size: 9px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--text-secondary);
 		border: 1px solid var(--border-color);
@@ -1094,7 +1094,7 @@
 	.gel-dot.gel-cool { background: var(--text-muted); }
 	.lens-chip {
 		font-family: var(--font-mono, monospace);
-		font-size: 9px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--accent-color);
 		border: 1px solid color-mix(in srgb, var(--accent-color) 40%, transparent);
@@ -1107,7 +1107,7 @@
 		align-items: center;
 		gap: 5px;
 		font-family: var(--font-mono, monospace);
-		font-size: 9px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--text-secondary);
 	}

@@ -30,6 +30,10 @@ body {
    numbers carry meaning (meta lines, clocks, frame counters). */
 .meta,
 .pipe-meta,
+.pipe-len,
+.seg-label,
+.tl-summary,
+.ram-val,
 .ctl-time,
 .fnum,
 .tnum {

@@ -112,7 +112,7 @@
 		justify-content: center;
 		font-weight: 700;
 		font-size: 0.9rem;
-		background: var(--accent-glow);
+		background: color-mix(in srgb, var(--accent) 18%, transparent);
 		color: var(--accent);
 	}
 

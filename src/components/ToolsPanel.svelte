@@ -757,7 +757,7 @@
 	.crumb-link:focus-visible {
 		outline: none;
 		border-color: var(--accent, #ff3e00);
-		box-shadow: 0 0 0 3px var(--accent-glow);
+		box-shadow: 0 0 0 1px var(--border-light);
 	}
 	/* The little up-arrow: signals "this is a level you can jump back to".
 	   Absolutely positioned so it NEVER changes the chip's box/size. */
@@ -770,7 +770,7 @@
 		left: 100%;
 		top: 50%;
 		transform: translate(4px, -50%);
-		font-size: 9px;
+		font-size: 11px;
 		color: var(--accent, #ff3e00);
 	}
 	.crumb-link:hover .crumb-up,
@@ -986,7 +986,7 @@
 	.hero-scopes span {
 		flex: 1 1 0;
 		min-width: 0;
-		font-size: 9px;
+		font-size: 11px;
 		font-family: var(--font-mono, monospace);
 		letter-spacing: 0.02em;
 		color: var(--text-muted);
@@ -1026,7 +1026,7 @@
 		right: 5px;
 		bottom: 5px;
 		padding: 3px 9px;
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 600;
 		background: rgba(0, 0, 0, 0.75);
 		/* Fixed light text: the pill rides a dark scrim over black video in
@@ -1045,7 +1045,7 @@
 		display: block;
 		padding: 16px;
 		text-align: center;
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 	/* session-level context lines fit comfortably inside the 84px card */
@@ -1104,7 +1104,7 @@
 	.error-indicator {
 		margin-left: auto;
 		padding: 2px 8px;
-		font-size: 10px;
+		font-size: 11px;
 		background: rgba(239, 68, 68, 0.15);
 		color: #ef4444;
 		border: 1px solid rgba(239, 68, 68, 0.3);
@@ -1122,7 +1122,7 @@
 		color: var(--text-secondary);
 	}
 	.out-meta {
-		font-size: 10px;
+		font-size: 11px;
 		font-family: var(--font-mono, monospace);
 		color: var(--text-muted);
 		letter-spacing: 0.02em;
@@ -1151,14 +1151,14 @@
 	}
 	.set-lab {
 		/* Template A: natural-case control labels; quiet, not shouty. */
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--text-muted);
 	}
 	/* The "sends 16:9" echo — one line, value in the accent mono. */
 	.set-size-hint {
 		margin-top: -3px;
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 	.set-size-hint b {
@@ -1195,7 +1195,7 @@
 	.set-select:focus {
 		outline: none;
 		border-color: var(--accent, #ff3e00);
-		box-shadow: 0 0 0 3px var(--accent-glow);
+		box-shadow: 0 0 0 1px var(--border-light);
 	}
 
 	.set-empty {
@@ -1229,7 +1229,7 @@
 		right: 5px;
 		bottom: 5px;
 		padding: 3px 10px;
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 600;
 		background: rgba(0, 0, 0, 0.75);
 		/* Fixed light text — dark scrim over black video in both themes (see
@@ -1270,7 +1270,7 @@
 		border: 1px solid var(--accent, #ff3e00);
 		border-radius: 8px;
 		background: color-mix(in srgb, var(--accent, #ff3e00) 9%, var(--bg-tertiary, #27272a));
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--accent, #ff3e00);
 	}
@@ -1291,7 +1291,7 @@
 		padding: 2px 8px;
 		background: var(--gold, #d9a05b);
 		color: #000;
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 700;
 		border-radius: 5px;
 		text-transform: uppercase;
@@ -1330,7 +1330,7 @@
 	}
 	.prompt-output {
 		font-family: 'JetBrains Mono', 'Fira Code', monospace;
-		font-size: 10px;
+		font-size: 11px;
 		line-height: 1.5;
 		color: var(--text-secondary);
 		white-space: pre-wrap;
@@ -1374,7 +1374,7 @@
 	}
 	.stat span {
 		/* Template A: quiet secondary metadata, natural case. */
-		font-size: 9px;
+		font-size: 11px;
 		font-weight: 500;
 		color: var(--text-muted);
 	}
@@ -1459,7 +1459,7 @@
 	.modal-input:focus {
 		outline: none;
 		border-color: var(--accent, #ff3e00);
-		box-shadow: 0 0 0 3px var(--accent-glow);
+		box-shadow: 0 0 0 1px var(--border-light);
 	}
 	.modal-footer {
 		padding: 12px 16px;

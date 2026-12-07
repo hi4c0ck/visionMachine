@@ -4263,7 +4263,6 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	.empty-icon {
 		font-size: 64px;
 		opacity: 0.4;
-		filter: drop-shadow(0 0 20px var(--accent-glow, rgba(89, 181, 255, 0.35)));
 	}
 
 	.empty-icon h2 {

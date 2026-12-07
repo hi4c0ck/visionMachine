@@ -676,7 +676,7 @@
 		margin: 0;
 		padding: 4px 8px;
 		font-family: var(--font-mono, monospace);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 		border: 1px solid var(--border-color);
 		border-radius: 4px;
@@ -715,7 +715,7 @@
 	}
 	.scene-row-id {
 		font-family: var(--font-mono, monospace);
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--accent-color, var(--text-secondary));
 		min-width: 18px;
@@ -732,7 +732,7 @@
 	}
 	.scene-row-shots {
 		font-family: var(--font-mono, monospace);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 		white-space: nowrap;
 	}
@@ -760,7 +760,7 @@
 	}
 	.scene-beat-num {
 		font-family: var(--font-mono, monospace);
-		font-size: 9px;
+		font-size: 11px;
 		min-width: 12px;
 		text-align: right;
 		color: var(--text-muted);
@@ -833,7 +833,7 @@
 		height: 14px;
 		display: grid;
 		place-items: center;
-		font-size: 9px;
+		font-size: 11px;
 		line-height: 1;
 		color: var(--text-secondary);
 		background: transparent;
@@ -864,7 +864,7 @@
 	}
 	.slate-take {
 		font-family: var(--font-mono, monospace);
-		font-size: 9px;
+		font-size: 11px;
 		font-weight: 600;
 		letter-spacing: 0.14em;
 		color: var(--text-muted);
@@ -886,7 +886,7 @@
 	}
 	.slate-doc {
 		font-family: var(--font-mono, monospace);
-		font-size: 9px;
+		font-size: 11px;
 		color: var(--text-muted);
 		border: 1px solid var(--border-color);
 		border-radius: 4px;
@@ -939,7 +939,7 @@
 		position: relative;
 	}
 	.action-row-hint {
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 	.act-group {
@@ -1049,7 +1049,7 @@
 	}
 	.regen-item-k {
 		font-family: var(--font-mono, monospace);
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 600;
 		min-width: 52px;
 	}
@@ -1096,7 +1096,7 @@
 	}
 	.extracted-head .k {
 		color: var(--text-muted);
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 600;
 		letter-spacing: 0.05em;
 		text-transform: uppercase;
@@ -1221,7 +1221,7 @@
 	}
 	.g0-summary-label {
 		font-family: var(--font-mono, monospace);
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 600;
 		letter-spacing: 0.05em;
 		text-transform: uppercase;
@@ -1307,7 +1307,7 @@
 	}
 	.scene-card-id {
 		font-family: var(--font-mono, monospace);
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--accent-color, var(--text-secondary));
 		flex: none;
@@ -1338,7 +1338,7 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 4px 10px;
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 		font-family: var(--font-mono, monospace);
 	}
@@ -1386,13 +1386,13 @@
 	.step-pip .tally { width: 7px; height: 7px; }
 	.step-pip-name {
 		font-family: var(--font-mono, monospace);
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--text-primary);
 	}
 	.step-pip-state {
 		font-family: var(--font-mono, monospace);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 	.step-pip.step-fail .step-pip-state { color: var(--danger-color, #ef4444); }

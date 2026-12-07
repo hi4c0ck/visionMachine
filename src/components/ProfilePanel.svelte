@@ -166,8 +166,8 @@
 		background: color-mix(in srgb, var(--accent, #59b5ff) 10%, transparent);
 	}
 	.profile-icon.settings:hover {
-		border-color: var(--accent, #59b5ff);
-		box-shadow: 0 0 10px var(--accent-glow, rgba(89, 181, 255, 0.35));
+		border-color: var(--border-light);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 	}
 
 	/* Logout = destructive-ish, but quiet: plain, only warms on hover. */

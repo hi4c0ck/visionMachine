@@ -766,7 +766,7 @@
 	}
 	.run-chip {
 		font-family: var(--font-mono);
-		font-size: 9px;
+		font-size: 11px;
 		padding: 1px 6px;
 		border: 1px solid var(--border-color);
 	}
@@ -817,7 +817,7 @@
 
 	.mini {
 		font: inherit;
-		font-size: 10px;
+		font-size: 11px;
 		font-family: var(--font-mono);
 		color: var(--text-secondary);
 		background: var(--bg-tertiary);
@@ -863,14 +863,14 @@
 	}
 	.ab-label {
 		font-family: var(--font-mono);
-		font-size: 9px;
+		font-size: 11px;
 		font-weight: 700;
 		letter-spacing: 0.12em;
 		color: var(--text-muted);
 	}
 	.ab-select {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-primary);
 		background: var(--bg-tertiary);
 		border: 1px solid var(--border-color);
@@ -880,7 +880,7 @@
 	.ab-select:disabled { opacity: 0.5; }
 	.ab-vs {
 		font-family: var(--font-mono);
-		font-size: 9px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 	.ab-diff:disabled { opacity: 0.4; cursor: default; }
@@ -967,12 +967,12 @@
 	}
 	.golden-critic {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 	.golden-drift {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--accent-color);
 	}
 	.block-heading .muted {
@@ -996,7 +996,7 @@
 	}
 	.cmp-no-engine {
 		font-style: normal;
-		font-size: 9px;
+		font-size: 11px;
 		color: var(--text-muted);
 		white-space: nowrap;
 	}
@@ -1036,19 +1036,19 @@
 		text-align: left;
 	}
 	.cmp-table thead th {
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-muted);
 	}
 	.cmp-shot-col {
 		width: 64px;
 		white-space: nowrap;
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-secondary);
 	}
 	.cmp-cell {
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 11px;
 		color: var(--text-secondary);
 	}
 	/* Changed cell: a subtle 2px accent left border (readable in the dense

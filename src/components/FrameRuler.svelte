@@ -92,6 +92,10 @@
 			{/each}
 
 			<div
+				class="playhead-shadow"
+				style={`left:${frameToPx(Math.max(0, selectedFrame - 5), geometry)}px;width:${Math.max(0, frameToPx(Math.min(totalFrames - 1, selectedFrame + 5), geometry) - frameToPx(Math.max(0, selectedFrame - 5), geometry))}px`}
+			></div>
+			<div
 				class="playhead"
 				style={`left: ${frameToPx(selectedFrame, geometry)}px`}></div>
 
@@ -127,7 +131,7 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		font-size: 9px;
+		font-size: 11px;
 		color: var(--text-muted, #888);
 		white-space: nowrap;
 		overflow: hidden;
@@ -202,11 +206,22 @@
 		bottom: 14px;
 		left: 50%;
 		transform: translateX(-50%);
-		font-size: 9px;
+		font-size: 11px;
 		font-family: var(--font-mono, monospace);
 		white-space: nowrap;
 		color: var(--text-muted, #6b6b80);
 		pointer-events: none;
+	}
+
+	/* DaVinci playhead shadow: ±5 frames band so position reads without
+	   squinting at the 1px line. */
+	.playhead-shadow {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		background: color-mix(in srgb, var(--accent-color, #59B5FF) 12%, transparent);
+		pointer-events: none;
+		z-index: 19;
 	}
 
 	.playhead {
@@ -240,7 +255,7 @@
 		position: absolute;
 		top: 1px;
 		transform: translateX(-50%);
-		font-size: 9px;
+		font-size: 11px;
 		line-height: 1.5;
 		padding: 0 4px;
 		border-radius: 3px;
