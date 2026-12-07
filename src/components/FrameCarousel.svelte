@@ -1271,7 +1271,7 @@ import PromptIcon from './PromptIcon.svelte';
 		flex-direction: row-reverse;
 		box-shadow: inset -3px 0 0 var(--fc-chip-color, var(--accent-color));
 		background-image:
-			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			radial-gradient(rgba(255, 255, 255, 0.16) 1px, transparent 1.6px),
 			linear-gradient(270deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.8) 65%, rgba(10, 10, 15, 0.55));
 		background-size: 5px 5px, var(--fc-side-w, 248px) 100%;
 		background-position: 0 0, calc(100% + 10px) 0;
@@ -1290,7 +1290,7 @@ import PromptIcon from './PromptIcon.svelte';
 		   the zone's outer padding so the origin sits at the zone edge. Never
 		   fully transparent under chip text (min alpha .55 in-zone). */
 		background-image:
-			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			radial-gradient(rgba(255, 255, 255, 0.16) 1px, transparent 1.6px),
 			linear-gradient(90deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.8) 65%, rgba(10, 10, 15, 0.55));
 		background-size: 5px 5px, var(--fc-side-w, 248px) 100%;
 		background-position: -10px 0, -10px 0;
@@ -1346,14 +1346,14 @@ import PromptIcon from './PromptIcon.svelte';
 		background-size: 5px 5px, var(--fc-side-w, 248px) 100%;
 		background-position: -10px 0, -10px 0;
 		background-image:
-			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			radial-gradient(rgba(255, 255, 255, 0.16) 1px, transparent 1.6px),
 			linear-gradient(90deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.86));
 	}
 	.fc-strip.fc-chips-compact .fc-side-right .fc-chip {
 		background-size: 5px 5px, var(--fc-side-w, 248px) 100%;
 		background-position: 0 0, calc(100% + 10px) 0;
 		background-image:
-			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			radial-gradient(rgba(255, 255, 255, 0.16) 1px, transparent 1.6px),
 			linear-gradient(270deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.86));
 	}
 	/* Mini: NO fade at all — tiny icon chips stay fully opaque (a per-chip
@@ -1363,13 +1363,13 @@ import PromptIcon from './PromptIcon.svelte';
 		background-size: 5px 5px, var(--fc-side-w, 248px) 100%;
 		background-position: -10px 0, -10px 0;
 		background-image:
-			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			radial-gradient(rgba(255, 255, 255, 0.16) 1px, transparent 1.6px),
 			linear-gradient(90deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.9));
 	}
 	.fc-strip.fc-chips-mini .fc-side-right .fc-chip {
 		background-position: 0 0, calc(100% + 10px) 0;
 		background-image:
-			radial-gradient(rgba(10, 10, 15, 0.55) 1px, transparent 1.6px),
+			radial-gradient(rgba(255, 255, 255, 0.16) 1px, transparent 1.6px),
 			linear-gradient(270deg, rgba(10, 10, 15, 0.92), rgba(10, 10, 15, 0.9));
 	}
 	.fc-strip.fc-chips-mini .fc-chip-txt { display: none; }
