@@ -446,7 +446,7 @@
 	</div>
 
 	<!-- Middle section: frame/video preview container -->
-	<div class="frame-preview" style={`height:${stripH + (mode === 'carousel' && sideStops ? 42 : 0)}px`}>
+	<div class="frame-preview" style={`height:${stripH}px`}>
 		{#if video}
 			{#if mode === 'carousel' && carouselReady}
 				<!-- Carousel mode: the SAME <video> element is parked in the

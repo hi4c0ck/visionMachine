@@ -369,29 +369,22 @@
 	/* Thumbnail sized to the scene aspect ratio (width fixed, height from
 	   aspect-ratio) — no longer a square, so portrait scenes read correctly. */
 	.kf-img {
-		flex: 1 1 0;
-		min-width: 0;
-		width: 100%;
-		display: block;
-		height: 40px;
+		width: 48px;
+		height: auto;
+		max-height: 40px;
 		object-fit: cover;
 		border-radius: 4px;
-		flex: 1 1 0;
-		min-width: 0;
+		flex: 0 0 auto;
 	}
 
 	/* Empty thumbnail placeholder — a dashed frame of the same shape. */
 	.kf-placeholder {
-		flex: 1 1 0;
-		min-width: 0;
-		max-width: 96px;
-		width: 100%;
+		width: 48px;
 		height: 40px;
 		border-radius: 4px;
 		border: 1px dashed var(--border-color);
 		background: var(--bg-tertiary);
-		flex: 1 1 0;
-		min-width: 0;
+		flex: 0 0 auto;
 	}
 
 	/* Media box: thumbnail or dashed placeholder + the persistent status-dot
@@ -400,9 +393,7 @@
 	   regenerates the piece. */
 	.kf-media {
 		position: relative;
-		flex: 1 1 0;
-		min-width: 0;
-		max-width: 96px;
+		flex: 0 0 auto;
 	}
 
 	/* Status badge — small dot overlaid on the media box corner, always
@@ -523,8 +514,8 @@
 		align-items: center;
 	}
 	@media (max-width: 900px) {
-		.kf-img { width: 100%; }
-		.kf-placeholder { width: 100%; height: 28px; }
+		.kf-img { width: 34px; }
+		.kf-placeholder { width: 34px; height: 28px; }
 	}
 
 </style>

@@ -1049,39 +1049,63 @@ import PromptIcon from './PromptIcon.svelte';
 			{/if}
 		{/snippet}
 
-		{#if sideStops}
-			<div class="fc-ribbon" role="group" aria-label="Current frame tags">
-				<span class="fc-rfnum">f{sideStops.frame}</span>
-				{#if !chipsHidden && sideStops.rows.length > 0}
-					{@const visibleRows = chipTier === 'mini' ? sideStops.rows.slice(0, 4) : sideStops.rows}
-					{@const overflow = sideStops.rows.length - visibleRows.length}
-					{#key sideStops.rows.map((r: SideStopRow) => r.code + ' ' + r.prompt).join('|')}
-						<span class="fc-rchips">
-							{#each visibleRows as r (r.code + r.prompt)}
-								{#if r.tagKey}
-									<button
-										type="button"
-										class="fc-chip fc-chip-btn"
-										style="--fc-chip-color:{r.color}"
-										title="{r.label}: {r.prompt}"
-										onclick={(e) => { e.stopPropagation(); onchipclick?.(r); }}
-										onpointerdown={(e) => e.stopPropagation()}
-									>
-										{@render chipContent(r)}
-									</button>
-								{:else}
-									<div class="fc-chip" style="--fc-chip-color:{r.color}" title="{r.label}: {r.prompt}">
-										{@render chipContent(r)}
-									</div>
-								{/if}
-							{/each}
-							{#if overflow > 0}
-								<div class="fc-chip fc-chip-more" title="{overflow} more tags at this frame">+{overflow}</div>
+		{#if sideStops && sideStops.rows.length > 0 && !chipsHidden}
+			{@const visibleRows = chipTier === 'mini' ? sideStops.rows.slice(0, 4) : sideStops.rows}
+			{@const overflow = sideStops.rows.length - visibleRows.length}
+			{@const mid = Math.ceil(visibleRows.length / 2)}
+			{@const leftRows = visibleRows.slice(0, mid)}
+			{@const rightRows = visibleRows.slice(mid)}
+			{#if leftRows.length > 0}
+				{#key sideStops.rows.map((r: SideStopRow) => r.code + ' ' + r.prompt).join('|')}
+					<div class="fc-side fc-side-left">
+						{#each leftRows as r (r.code + r.prompt)}
+							{#if r.tagKey}
+								<button
+									type="button"
+									class="fc-chip fc-chip-btn"
+									style="--fc-chip-color:{r.color}"
+									title="{r.label}: {r.prompt}"
+									onclick={(e) => { e.stopPropagation(); onchipclick?.(r); }}
+									onpointerdown={(e) => e.stopPropagation()}
+								>
+									{@render chipContent(r)}
+								</button>
+							{:else}
+								<div class="fc-chip" style="--fc-chip-color:{r.color}" title="{r.label}: {r.prompt}">
+									{@render chipContent(r)}
+								</div>
 							{/if}
-						</span>
-					{/key}
-				{/if}
-			</div>
+						{/each}
+					</div>
+				{/key}
+			{/if}
+			{#if rightRows.length > 0}
+				{#key sideStops.rows.map((r: SideStopRow) => r.code + ' ' + r.prompt).join('|')}
+					<div class="fc-side fc-side-right">
+						{#each rightRows as r (r.code + r.prompt)}
+							{#if r.tagKey}
+								<button
+									type="button"
+									class="fc-chip fc-chip-btn"
+									style="--fc-chip-color:{r.color}"
+									title="{r.label}: {r.prompt}"
+									onclick={(e) => { e.stopPropagation(); onchipclick?.(r); }}
+									onpointerdown={(e) => e.stopPropagation()}
+								>
+									{@render chipContent(r)}
+								</button>
+							{:else}
+								<div class="fc-chip" style="--fc-chip-color:{r.color}" title="{r.label}: {r.prompt}">
+									{@render chipContent(r)}
+								</div>
+							{/if}
+						{/each}
+						{#if overflow > 0}
+							<div class="fc-chip fc-chip-more" title="{overflow} more tags at this frame">+{overflow}</div>
+						{/if}
+					</div>
+				{/key}
+			{/if}
 		{/if}
 
 		<!-- The live <video>, pinned at the strip's center (CARD_W × full
@@ -1227,45 +1251,6 @@ import PromptIcon from './PromptIcon.svelte';
 		flex-direction: column;
 		gap: 6px;
 	}
-	/* B2 ribbon (board2-strip): current-frame chips on a full-width band
-	   under the cards — stable anchor, never printed on a frame, never
-	   clipped by the deck. Controls occupy the reserved right zone. */
-	.fc-ribbon {
-		position: absolute;
-		left: 0;
-		right: 0;
-		bottom: 0;
-		height: 42px;
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		padding: 0 12px 0 14px;
-		background: var(--bg-secondary);
-		border-top: 1px solid var(--border);
-		z-index: 15;
-	}
-	.fc-rfnum {
-		font-family: var(--font-mono, monospace);
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--gold, #d9a05b);
-		font-variant-numeric: tabular-nums;
-		flex: none;
-	}
-	.fc-rchips {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		min-width: 0;
-		overflow: hidden;
-		padding-right: 218px;
-	}
-	.fc-strip.fc-has-side .fc-ribbon .fc-chip {
-		background-color: #14141f;
-		background-image: radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1.5px);
-		background-size: 5px 5px;
-	}
-
 	.fc-side-left {
 		left: 0;
 		padding: 10px 14px 10px 10px;
@@ -1446,17 +1431,6 @@ import PromptIcon from './PromptIcon.svelte';
 	   geometry (transform/opacity/box-shadow) stays rAF-driven. */
 	.fc-card {
 		transition: border-color 220ms ease;
-	}
-
-	/* B2 ribbon: when current-frame chips show, cards + video layer yield
-	   the bottom 42px band to the ribbon (Frame grows the wrap by 42px). */
-	.fc-strip.fc-has-side .fc-card {
-		bottom: 42px;
-		height: calc(100% - 42px);
-	}
-	.fc-strip.fc-has-side .fc-video-layer {
-		bottom: 42px;
-		height: calc(100% - 42px);
 	}
 
 	.fc-card.fc-center {
@@ -1766,19 +1740,7 @@ import PromptIcon from './PromptIcon.svelte';
 	/* Composition (rev3): with tag chips visible, the side zones belong to
 	   the chips — nav chevrons step aside (card click / drag / arrow keys
 	   still step). Strip controls live on the bottom edge instead. */
-	/* B2: with chips, stepping + immersive + collapse live in the ribbon
-	   band at the right (one well row), not on the card edges. */
-	.fc-strip.fc-has-side .fc-nav {
-		display: grid;
-		top: auto;
-		bottom: 7px;
-		width: 28px;
-		height: 28px;
-	}
-	.fc-strip.fc-has-side .fc-prev { left: auto; right: 150px; }
-	.fc-strip.fc-has-side .fc-next { left: auto; right: 182px; }
-	.fc-strip.fc-has-side .fc-immersive { top: auto; bottom: 7px; left: auto; right: 8px; }
-	.fc-strip.fc-has-side .fc-collapse { top: auto; bottom: 8px; left: auto; right: 122px; }
+	.fc-strip.fc-has-side .fc-nav { display: none; }
 
 	.fc-nav:disabled {
 		opacity: 0.35;

@@ -19,8 +19,7 @@
 .timeline-coordinate {
 	position: relative;
 	min-width: 0;
-	width: calc(100% - 104px);
-	margin-left: 104px;
+	width: 100%;
 }
 .timeline-ruler {
 	position: relative;
@@ -375,7 +374,7 @@
 		white-space: nowrap;
 		overflow: hidden;
 		pointer-events: none;
-		max-width: 92px;
+		max-width: 110px;
 		transition: max-width 0.18s ease, opacity 0.18s ease;
 	}
 	/* FOLDED: a pill starts under the label, so it collapses to just its
@@ -399,16 +398,6 @@
 		background: var(--lane-color, var(--accent-color));
 		flex-shrink: 0;
 	}
-
-	/* B2 compact lanes: fixed 104px header gutter (DaVinci track-header
-	   model). Tracks, segment lane and ruler share the same gutter offset
-	   so the JS px geometry (measured from the ruler) stays aligned;
-	   lane labels live in the gutter instead of floating over pills. */
-	.segment-lane { margin-left: 104px; width: calc(100% - 104px); }
-	.tag-lane-track { margin-left: 104px; width: calc(100% - 104px); }
-	/* The label lives inside the (shifted) track — pull it back into the
-	   gutter so it never overlays pills again. */
-	.tag-lane-label { left: -98px; }
 
 /* Tag pill (colored per type via --tag-color). Body-drag only: pills in a
    lane keep their frame range; overlap is allowed and painted in DOM order. */

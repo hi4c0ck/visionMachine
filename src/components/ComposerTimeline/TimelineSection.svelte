@@ -427,11 +427,7 @@
 	}
 	/** Is a lane's first pill under the floating legend (startPx < chip width)? */
 	function laneStartsUnderLegend(startPx: number, id: string): boolean {
-		// B2 gutter: the label sits in the fixed 104px gutter (offset -98px
-		// from the track edge), so a pill only reaches it when the pill
-		// starts before the label's right edge in track coordinates.
-		const w = legendWidths[id] ?? 0;
-		return w > 0 && startPx < w - 98;
+		return (legendWidths[id] ?? 0) > 0 && startPx < (legendWidths[id] ?? 0);
 	}
 	// Does a tag lane's first pill start under that lane's floating legend?
 	function tagLaneFolded(lane: { type: string; entries: Array<{ tag: any }> }): boolean {
