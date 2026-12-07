@@ -340,3 +340,14 @@ body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
 	background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
 	pointer-events: none;
 }
+/* Press feedback (Emil Kowalski: buttons must acknowledge the press). */
+.vm-btn:active { transform: scale(0.97); }
+/* Floor (Hallmark): honor reduced-motion globally — chip entrances,
+   breathe loops and transitions go still for users who ask for it. */
+@media (prefers-reduced-motion: reduce) {
+	*, *::before, *::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+	}
+}

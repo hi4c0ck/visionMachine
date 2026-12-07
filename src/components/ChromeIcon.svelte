@@ -47,7 +47,13 @@
 					.join('stroke="currentColor"')
 					// filled gold dots → themeable
 					.split('fill="#CBB27F"')
-					.join('fill="currentColor"');
+					.join('fill="currentColor"')
+					// Optical compensation: the atlas grid is 28px but chrome renders at
+					// 12–18px, so the authored 1.6 stroke lands at ≈0.9px and goes faint.
+					// 2.6 units ⇒ ≈1.5px at 16px display, matching adjacent text weight
+					// (Apple HIG: match icon weight to text; GitLab Pajamas: 1.5px @ 16 grid).
+					.split('stroke-width="1.6"')
+					.join('stroke-width="2.6"');
 				// Prefix all symbol ids with "chrome-" to avoid collisions
 				// with the video-prompt atlas (prompt-sprite.svg).
 				svg = svg.replace(/<symbol id="([^"]+)"/g, '<symbol id="chrome-$1"');

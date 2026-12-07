@@ -60,7 +60,7 @@
 	/* Zone-style badge at the pill's left edge (type name, clipped like
 		 tag pills reserve label space). */
 	.pill-label {
-		font-size: 9px;
+		font-size: 11px;
 		font-weight: 700;
 		color: var(--text-primary);
 		margin: 0 4px;
@@ -73,7 +73,7 @@
 
 	/* The prompt text, ellipsized — same shape as .tag-pill-prompt. */
 	.pill-text {
-		font-size: 9px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--text-secondary);
 		white-space: nowrap;
@@ -97,7 +97,7 @@
 		color: var(--text-secondary);
 		cursor: pointer;
 		padding: 0 2px;
-		font-size: 10px;
+		font-size: 11px;
 		line-height: 1;
 		opacity: 0;
 		transition: opacity 0.12s ease;
@@ -202,7 +202,7 @@
 .tl-summary {
 	/* Template A: technical metadata in monospace (zone/tag counts). */
 	margin-left: auto;
-	font-size: 10px;
+	font-size: 11px;
 	font-family: var(--font-mono, monospace);
 	color: var(--text-secondary);
 }
@@ -255,7 +255,7 @@
 .seg-label {
 	margin-left: auto;
 	padding-left: 8px;
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 600;
 	font-family: var(--font-mono, monospace);
 	color: var(--text-primary);
@@ -295,7 +295,7 @@
 	min-width: 12px;
 	padding: 0 3px;
 	margin-left: 3px;
-	font-size: 9px;
+	font-size: 11px;
 	font-weight: 700;
 	color: var(--danger-color, #ef4444);
 	background: var(--danger-bg, rgba(239, 68, 68, 0.15));
@@ -365,7 +365,7 @@
 		align-items: center;
 		gap: 5px;
 		padding: 1px 7px;
-		font-size: 10px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--text-secondary);
 		background: var(--bg-secondary);
@@ -382,7 +382,7 @@
 	   lane-persistence tests, but is visually clipped). pointer-events stays
 	   none so the folded chip never blocks the pill/grip beneath it. */
 	@media (max-width: 900px) {
-		.tag-lane-label { max-width: 72px; font-size: 9px; }
+		.tag-lane-label { max-width: 72px; font-size: 11px; }
 	}
 
 	.tag-lane-label.folded {
@@ -428,7 +428,7 @@
 	   (The old Z-n origin badge was removed — the lane label + ruler already
 	   say which zone; the pill tooltip still carries the zone number.) */
 	.tag-pill-prompt {
-		font-size: 9px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--text-primary);
 		white-space: nowrap;
@@ -442,7 +442,7 @@
 	/* Tag name inside the pill — reserved space so the × never overlaps it,
 	   even when the pill is narrow. */
 	.tag-pill-label {
-		font-size: 9px;
+		font-size: 11px;
 		font-weight: 600;
 		color: var(--text-primary);
 		white-space: nowrap;
@@ -681,13 +681,13 @@
 	box-sizing: border-box;
 }
 .zone-empty-badge {
-	font-size: 9px;
+	font-size: 11px;
 	font-weight: 700;
 	color: var(--accent-color);
 	letter-spacing: 0.3px;
 }
 .zone-empty-range {
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 600;
 	font-family: var(--font-mono, 'JetBrains Mono', monospace);
 	color: var(--text-secondary);

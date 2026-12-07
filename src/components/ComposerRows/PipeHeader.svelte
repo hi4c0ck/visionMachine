@@ -130,8 +130,8 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 5px;
-		font-size: 10px;
-		color: var(--text-muted);
+		font-size: 12px;
+		color: var(--text-secondary);
 		white-space: nowrap;
 	}
 
@@ -150,8 +150,9 @@
 	/* 0012: session target-size chip (W×H · ratio), shown at the pipe header
 	   so the composer always surfaces the size every video normalizes to. */
 	.pipe-size-chip {
-		font-size: 10px;
-		color: var(--text-muted);
+		font-size: 11px;
+		font-variant-numeric: tabular-nums;
+		color: var(--text-secondary);
 		background: var(--bg-tertiary);
 		border: 1px solid var(--border);
 		border-radius: 999px;
@@ -174,7 +175,7 @@
 		cursor: pointer;
 		padding: 4px 8px;
 		border-radius: 4px;
-		transition: all 0.2s;
+		transition: background-color 160ms ease-out, color 160ms ease-out, transform 80ms ease-out;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -183,6 +184,10 @@
 	.btn-icon:hover {
 		background: var(--bg-tertiary);
 		color: var(--text-primary);
+	}
+
+	.btn-icon:active {
+		transform: scale(0.95);
 	}
 
 	.pipe-ops .btn-icon {
@@ -203,7 +208,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		font-size: 11px;
+		font-size: 12px;
 		color: var(--text-secondary);
 	}
 

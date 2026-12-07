@@ -169,7 +169,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 5px;
-		font-size: 10px;
+		font-size: 11px;
 		letter-spacing: 0.02em;
 		color: var(--text-muted);
 		padding: 2px 7px;
@@ -222,6 +222,12 @@
 	.ram-leak {
 		color: var(--error-color, #ef4444);
 		font-weight: 600;
+	}
+
+	/* Narrow desktop: collapse to the status dot (full figures stay in the
+	   tooltip) instead of pushing the topbar clusters off-screen. */
+	@media (max-width: 1500px) {
+		.ram-val { display: none; }
 	}
 
 	/* Reduced motion: the chip is static anyway; this just guards a future

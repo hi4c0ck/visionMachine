@@ -700,6 +700,16 @@
 		align-items: center;
 		gap: 10px;
 		min-width: 0;
+		overflow: hidden;
+	}
+	.topbar-status :global(.provider-chip) {
+		min-width: 0;
+		max-width: 190px;
+	}
+	.topbar-status :global(.chip-label) {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.logo {
@@ -1028,11 +1038,14 @@
 		align-items: center;
 		justify-content: center;
 		flex-shrink: 0;
-		transition: background-color 120ms ease, color 120ms ease;
+		transition: background-color 120ms ease-out, color 120ms ease-out, transform 80ms ease-out;
 	}
 	.ctl-btn:hover {
 		background: var(--bg-hover);
 		color: #fff;
+	}
+	.ctl-btn:active {
+		transform: scale(0.94);
 	}
 	/* H3 bevel swap + G2 ticks (ui-fundamentals §1) — was accent color only. */
 	.ctl-btn.active {
@@ -1446,6 +1459,13 @@
 		.theme-selector select {
 			max-width: 96px;
 		}
+	}
+
+	/* Narrow desktop: the status cluster shrinks (theme label drops, select
+	   caps) instead of clipping under the window controls. */
+	@media (max-width: 1500px) {
+		.theme-selector label { display: none; }
+		.theme-selector select { max-width: 110px; }
 	}
 
 	/* Phone widths (incl. the 9:16 Portrait window): the chrome row must

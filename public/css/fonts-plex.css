@@ -1,0 +1,37 @@
+/* Permanent typeface: IBM Plex Sans variable (wdth + wght) + IBM Plex Mono,
+   registered under the family names the app already uses ('Inter',
+   'JetBrains Mono') so no component code changes. Local files only. */
+@font-face {
+	font-family: 'Inter';
+	src: url('/fonts/vm-plex-sans.ttf') format('truetype');
+	font-weight: 100 700;
+	font-stretch: 75% 100%;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'JetBrains Mono';
+	src: url('/fonts/vm-plex-mono-regular.ttf') format('truetype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'JetBrains Mono';
+	src: url('/fonts/vm-plex-mono-semibold.ttf') format('truetype');
+	font-weight: 600 700;
+	font-style: normal;
+	font-display: swap;
+}
+body {
+	font-optical-sizing: none;
+}
+/* Correct numeric settings for this candidate: tabular figures wherever
+   numbers carry meaning (meta lines, clocks, frame counters). */
+.meta,
+.pipe-meta,
+.ctl-time,
+.fnum,
+.tnum {
+	font-variant-numeric: tabular-nums;
+}
