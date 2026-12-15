@@ -1787,7 +1787,7 @@ import PromptIcon from './PromptIcon.svelte';
 	.fc-exit:hover {
 		background: var(--bg-hover);
 		color: var(--text-primary);
-		border-color: var(--accent-color, #ff3e00);
+		border-color: var(--border-light);
 	}
 
 	/* v9b: subtle accent breathing - a ~1.4s opacity pulse gives the wave

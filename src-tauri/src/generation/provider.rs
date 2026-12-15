@@ -231,10 +231,20 @@ const MCP_POLL_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 /// the real escape hatch for a genuinely hung render. Scaled up with the
 /// shorter poll window so the stall warning keeps its old ~10 min cadence.
 const MCP_STALL_ROUNDS: u32 = 300;
+fn is_unknown_mcp_job_error(e: &str) -> bool {
+    e.contains("Unknown WanGP job_id")
+        || e.contains("Jobs are not kept across a WanGP restart")
+}
+
 /// Consecutive `get_job` transport failures tolerated before giving up. A
 /// WanGP restart drops its job store (the server reports "Unknown job_id"),
 /// so an endless retry would pin a task to a job that can never finish.
-const MCP_POLL_MAX_FAILURES: u32 = 5;
+/// A busy WanGP server can drop several long-poll requests back-to-back while
+/// a 2-step H3 job is still rendering. Five failures used to declare a live
+/// job "lost" after ~3 min and hid the server's real terminal error. Keep
+/// retrying for ~20 min at 10 s timeout + 30 s backoff; a successful get_job
+/// resets the counter, and cancellation still wins immediately.
+const MCP_POLL_MAX_FAILURES: u32 = 30;
 
 /// Whether a 503 body describes a TRANSIENT provider-side condition that the
 /// backoff should absorb (retry on the steady 15 s schedule).
@@ -2754,10 +2764,15 @@ impl ProviderEngine {
                     s
                 }
                 Err(e) => {
+                    if is_unknown_mcp_job_error(&e) {
+                        return Err(EngineError::Failure(format!(
+                            "MCP job {job_id} no longer exists on WanGP (server restarted); resubmit the generation: {e}"
+                        )));
+                    }
                     poll_failures += 1;
                     if poll_failures >= MCP_POLL_MAX_FAILURES {
                         return Err(EngineError::Failure(format!(
-                            "MCP job {job_id} lost after {poll_failures} consecutive get_job failures (WanGP may have restarted): {e}"
+                            "MCP endpoint unreachable after {poll_failures} consecutive get_job failures; job {job_id} may still be running on WanGP — check its queue/gallery: {e}"
                         )));
                     }
                     log::warn!(
@@ -4064,6 +4079,19 @@ mod tests {
     use super::*;
     use crate::generation::shaper::UpstreamOutput;
     use crate::generation::specs::ModelSpecLimits;
+
+    #[test]
+    fn unknown_mcp_job_error_is_terminal() {
+        assert!(is_unknown_mcp_job_error(
+            "Error executing tool wangp_session: 'Unknown WanGP job_id: abc. Jobs are not kept across a WanGP restart'"
+        ));
+        assert!(is_unknown_mcp_job_error(
+            "Unknown WanGP job_id: abc"
+        ));
+        assert!(!is_unknown_mcp_job_error(
+            "error sending request for url (http://127.0.0.1:8765/mcp)"
+        ));
+    }
 
     /// Scripted HTTP stub. Each call pops the next queued response per method;
     /// when exhausted it falls back to a sensible default.

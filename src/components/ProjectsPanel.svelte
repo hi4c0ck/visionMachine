@@ -743,7 +743,7 @@
 
   .modal-input:focus {
     outline: none;
-    border-color: var(--accent);
+    border-color: var(--border-light);
     box-shadow: 0 0 0 1px var(--border-light);
   }
 

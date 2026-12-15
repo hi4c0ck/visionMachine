@@ -756,7 +756,7 @@
 	}
 	.crumb-link:focus-visible {
 		outline: none;
-		border-color: var(--accent, #ff3e00);
+		border-color: var(--border-light);
 		box-shadow: 0 0 0 1px var(--border-light);
 	}
 	/* The little up-arrow: signals "this is a level you can jump back to".
@@ -949,7 +949,7 @@
 		opacity: 0.85;
 	}
 	.act-secondary:hover:not(:disabled) {
-		border-color: var(--accent, #ff3e00);
+		border-color: var(--border-light);
 		background: color-mix(in srgb, var(--accent, #ff3e00) 8%, transparent);
 	}
 	.act-secondary:disabled {
@@ -1039,7 +1039,7 @@
 		transition: border-color var(--transition-fast);
 	}
 	.pipe-open:hover {
-		border-color: var(--accent, #ff3e00);
+		border-color: var(--border-light);
 	}
 	.pipe-empty {
 		display: block;
@@ -1194,7 +1194,7 @@
 	}
 	.set-select:focus {
 		outline: none;
-		border-color: var(--accent, #ff3e00);
+		border-color: var(--border-light);
 		box-shadow: 0 0 0 1px var(--border-light);
 	}
 
@@ -1241,7 +1241,7 @@
 		transition: border-color var(--transition-fast);
 	}
 	.out-open:hover {
-		border-color: var(--accent, #ff3e00);
+		border-color: var(--border-light);
 	}
 	.out-empty {
 		display: flex;
@@ -1431,7 +1431,7 @@
 	}
 	.modal-close:hover {
 		background: var(--bg-tertiary);
-		border-color: var(--accent, #ff3e00);
+		border-color: var(--border-light);
 		color: var(--accent, #ff3e00);
 	}
 	.modal-body {
@@ -1458,7 +1458,7 @@
 	}
 	.modal-input:focus {
 		outline: none;
-		border-color: var(--accent, #ff3e00);
+		border-color: var(--border-light);
 		box-shadow: 0 0 0 1px var(--border-light);
 	}
 	.modal-footer {

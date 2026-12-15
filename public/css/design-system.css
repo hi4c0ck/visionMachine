@@ -342,9 +342,9 @@ body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
 	background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
 	pointer-events: none;
 }
-/* Press feedback (Emil Kowalski: buttons must acknowledge the press). */
-.vm-btn:active { transform: scale(0.97); }
-.layout-btn:active,
+/* Press feedback: popped buttons sink 1px (hydraulic, canon §4);
+   flat micro-buttons acknowledge with a small scale (Emil). */
+.vm-btn:active { transform: translate(1px, 1px); }
 .btn-confirm:active,
 .btn-cancel:active,
 .tab-btn:active,

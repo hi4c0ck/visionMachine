@@ -556,7 +556,7 @@
 }
 .btn-add-zone:focus-visible {
 	outline: none;
-	border-color: var(--accent-color);
+	border-color: var(--border-light);
 	box-shadow: 0 0 0 1px var(--border-light);
 }
 
@@ -595,7 +595,7 @@
 }
 .timeline-actions .btn-add-track:focus-visible {
 	outline: none;
-	border-color: var(--accent-color);
+	border-color: var(--border-light);
 	box-shadow: 0 0 0 1px var(--border-light);
 }
 
@@ -645,12 +645,12 @@
 	transition: all 0.2s;
 }
 .seg-empty:hover {
-	border-color: var(--accent-color);
+	border-color: var(--border-light);
 	background: var(--accent-bg, transparent);
 }
 .seg-empty:focus-visible {
 	outline: none;
-	border-color: var(--accent-color);
+	border-color: var(--border-light);
 	box-shadow: 0 0 0 1px var(--border-light);
 }
 /* Ghost preview: the shapes that WILL appear, drawn dashed and muted so

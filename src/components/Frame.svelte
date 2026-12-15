@@ -677,24 +677,12 @@
 	   element, so the empty strip + row padding drag at any width while every
 	   button/select stays interactive. */
 	.frame-top {
-		position: relative;
 		display: flex;
 		align-items: center;
 		gap: 12px;
 		padding: 6px 10px;
 		min-height: 44px;
 		border-bottom: 1px solid var(--border);
-	}
-	/* B2 grouped topbar: brand hairline from the logo, dissolving right. */
-	.frame-top::after {
-		content: '';
-		position: absolute;
-		left: 0;
-		right: 0;
-		bottom: -1px;
-		height: 2px;
-		background: linear-gradient(90deg, var(--gold, #d9a05b), color-mix(in srgb, var(--accent-color, #59b5ff) 55%, transparent) 30%, transparent 55%);
-		pointer-events: none;
 	}
 
 	/* Guaranteed empty drag space: always present (min-width), stretches with
@@ -713,10 +701,6 @@
 		gap: 10px;
 		min-width: 0;
 		overflow: hidden;
-		background: var(--bg-secondary);
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 4px 8px;
 	}
 	.topbar-status :global(.provider-chip) {
 		min-width: 0;
@@ -772,11 +756,11 @@
 		background: var(--bg-tertiary);
 		border: 1px solid var(--border);
 		border-radius: 6px;
-		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), 2px 3px 0 rgba(0, 0, 0, 0.42);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), -2px 3px 0 rgba(0, 0, 0, 0.42);
 		color: var(--text-secondary);
 		cursor: pointer;
 		font-size: 0.8rem;
-		transition: all var(--transition-fast);
+		transition: background-color 140ms ease-out, color 140ms ease-out, border-color 140ms ease-out, box-shadow 160ms ease-out, transform 160ms ease-out;
 		display: flex;
 		align-items: center;
 		gap: 5px;
@@ -789,13 +773,18 @@
 		border-color: var(--border-light);
 	}
 
-	/* H3 bevel swap + G2 ticks (ui-fundamentals §1) — was solid accent. */
+	/* H3 bevel swap + G2 ticks (ui-fundamentals §1) — was solid accent.
+	   Topbar cluster sits right of scene center: extrusion falls left,
+	   the face sinks down-left into the base. */
 	.layout-btn.active {
 		background: #171724;
 		color: var(--text-primary);
 		border-color: var(--border);
-		transform: translate(1px, 1px);
+		transform: translate(-1px, 1px);
 		box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
+	}
+	.layout-btn:active {
+		transform: translate(-1px, 1px);
 	}
 	.layout-btn.active::after {
 		content: '';
@@ -806,20 +795,6 @@
 		height: 3px;
 		background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
 		pointer-events: none;
-	}
-
-	/* B2 grouped topbar: the layout/step cluster sits in one well;
-	   inactive buttons inside go ghost, active keeps the bevel swap. */
-	.layout-controls {
-		background: var(--bg-secondary);
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 3px;
-	}
-	.layout-controls .layout-btn:not(.active) {
-		background: transparent;
-		border-color: transparent;
-		box-shadow: none;
 	}
 
 	/* ── Preview section ── */
@@ -1062,7 +1037,7 @@
 		border-radius: 5px;
 		border: 1px solid var(--border);
 		background: var(--bg-tertiary);
-		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), 2px 3px 0 rgba(0, 0, 0, 0.42);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
 		color: rgba(255, 255, 255, 0.7);
 		cursor: pointer;
 		display: flex;
@@ -1075,16 +1050,21 @@
 		background: var(--bg-hover);
 		color: #fff;
 	}
-	/* Hydraulic sink: momentary press drives the face down-right into
-	   the base (cluster is left of scene center). */
-	.ctl-btn:active {
-		transform: translate(1px, 1px);
+	/* Hydraulic side follows the cluster anchor vs scene center (canon §4):
+	   playback cluster floats bottom-right → extrusion falls left and the
+	   face sinks down-left; the carousel cluster (bottom-left, scoped
+	   below) mirrors it. */
+	.frame-controls .ctl-btn {
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), -2px 3px 0 rgba(0, 0, 0, 0.42);
+	}
+	.frame-controls .ctl-btn:active,
+	.frame-controls .ctl-btn.active {
+		transform: translate(-1px, 1px);
 	}
 	/* H3 bevel swap + G2 ticks (ui-fundamentals §1) — was accent color only. */
 	.ctl-btn.active {
 		background: #171724;
 		color: var(--text-primary);
-		transform: translate(1px, 1px);
 		box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
 	}
 	.ctl-btn.active::after {
@@ -1156,15 +1136,20 @@
 		border-radius: 50%;
 		border: 1px solid var(--border);
 		background: var(--bg-tertiary);
-		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), -2px 3px 0 rgba(0, 0, 0, 0.42);
 		color: var(--text-primary);
 		cursor: pointer;
 		display: flex;
 		align-items: center;
 		justify-content: center;
+		transition: box-shadow 160ms ease-out, transform 160ms ease-out, background-color 140ms ease-out;
 	}
 	.outside-float:hover {
 		background: var(--bg-hover);
+	}
+	/* Bottom-right floater: right of scene center → sink down-left. */
+	.outside-float:active {
+		transform: translate(-1px, 1px);
 	}
 
 	/* Transport cluster float for carousel mode (rev2): same ctl-cluster
@@ -1194,14 +1179,16 @@
 		border-radius: 6px;
 		border: 1px solid var(--border);
 		background: var(--bg-tertiary);
-		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), 2px 3px 0 rgba(0, 0, 0, 0.42);
 		color: var(--text-secondary);
 	}
 	.carousel-ctl .ctl-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+	.carousel-ctl .ctl-btn:active { transform: translate(1px, 1px); }
 	/* H3 bevel swap + G2 ticks for toggles in the strip (loop). */
 	.carousel-ctl .ctl-btn.active {
 		background: #171724;
 		color: var(--text-primary);
+		transform: translate(1px, 1px);
 		box-shadow: inset -1px -1px 0 rgba(255, 255, 255, 0.14), inset 1px 1px 0 rgba(0, 0, 0, 0.6);
 	}
 	.carousel-ctl .ctl-btn.active::after {
@@ -1214,7 +1201,7 @@
 		background: repeating-linear-gradient(90deg, #e8e8f0 0 3px, transparent 3px 6px);
 		pointer-events: none;
 	}
-	.carousel-ctl .ctl-speed { height: 26px; border-radius: 6px; box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5); }
+	.carousel-ctl .ctl-speed { height: 26px; border-radius: 6px; box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5), 2px 3px 0 rgba(0, 0, 0, 0.42); }
 	.carousel-ctl .ctl-time { border-radius: 4px; }
 
 	/* 2e — keyboard-shortcut hint: a quiet affordance in the saturated top

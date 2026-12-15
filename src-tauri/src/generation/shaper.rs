@@ -599,15 +599,21 @@ fn shape_video_job_seconds(spec: &ModelSpecWire, ctx: &StageContext) -> Value {
     if let Some(size) = size {
         payload["size"] = json!(size);
     }
+    // Agnes keyframe contract (live 400 2026-12-10): `aspect_ratio` is
+    // REJECTED in keyframe mode — the output follows the input image.
+    // Suppress the ratio hint whenever keyframe media rides the request
+    // (keyframe wire mode, or the dual keyframe+reference family).
+    let send_keyframes = matches!(mode_wire, "keyframe") || dual;
     if let Some(ratio) = ratio {
-        payload["aspect_ratio"] = json!(ratio);
+        if !send_keyframes {
+            payload["aspect_ratio"] = json!(ratio);
+        }
     }
 
     // Mode-specific media fields (catalog mode rules): `keyframe` ->
     // first_frame/last_frame from keyframe upstream only (no
     // images/audios/videos fields — 400 if present); `reference` ->
     // images[] from subject upstream only (cap maxRefs); `text` -> none.
-    let send_keyframes = matches!(mode_wire, "keyframe") || dual;
     let send_reference = matches!(mode_wire, "reference") || dual;
     if send_keyframes {
         let cap = media_cap(spec, true);
@@ -939,7 +945,9 @@ mod tests {
         // keyframe mode forbids images/audios/videos fields.
         assert!(p.get("images").is_none());
         assert_eq!(p["size"], "720P");
-        assert_eq!(p["aspect_ratio"], "16:9");
+        // Agnes rejects aspect_ratio in keyframe mode (live 400) — the
+        // output follows the input image, so the hint is suppressed.
+        assert!(p.get("aspect_ratio").is_none());
         assert_eq!(p["n"], 1);
     }
 
@@ -957,6 +965,8 @@ mod tests {
         assert_eq!(p["images"].as_array().unwrap().len(), 2);
         assert!(p.get("first_frame").is_none());
         assert!(p.get("last_frame").is_none());
+        // aspect_ratio stays legal outside keyframe mode.
+        assert_eq!(p["aspect_ratio"], "16:9");
     }
 
     #[test]
