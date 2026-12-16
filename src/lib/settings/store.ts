@@ -24,7 +24,7 @@ let current: Settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
 let profileId: string | null = null;
 /** Which profile id `current` was last loaded from (null = still on defaults). */
 let loadedProfile: string | null = null;
-let saveTimer: number | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let saving = false;
 // Monotonic generation counter. Every entry point that REPLACES `current`
 // (loadSettings / commitSettings / updateSettings) bumps it; an async load
@@ -243,15 +243,15 @@ export function updateSettings(mutator: (draft: Settings) => void): void {
 /** Persist now (also cancels any pending debounced save). */
 export async function saveSettingsNow(): Promise<void> {
   if (saveTimer !== null) {
-    window.clearTimeout(saveTimer);
+    globalThis.clearTimeout(saveTimer);
     saveTimer = null;
   }
   return persistNow();
 }
 
 function scheduleSave(): void {
-  if (saveTimer !== null) window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => {
+  if (saveTimer !== null) globalThis.clearTimeout(saveTimer);
+  saveTimer = globalThis.setTimeout(() => {
     saveTimer = null;
     void persistNow();
   }, 800);

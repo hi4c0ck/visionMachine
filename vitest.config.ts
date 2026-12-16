@@ -31,22 +31,17 @@ function svelteClientAlias(): PluginOption {
 // Both use the vmThreads pool: measured 139s (forks+jsdom-everywhere) →
 // 51s (vmThreads, jsdom everywhere) → two-tier split on top of that.
 // A suite belongs in `dom` if it (transitively) touches window/document/
-// localStorage — e.g. settings/store.ts window timers, refCheck.ts
-// window.setTimeout, frameGeometry.test.ts DOMRect. Revisit when those
-// modules move to globalThis (see docs/product-quality-guide.md, step T3).
+// localStorage — e.g. suites rendering Svelte components or driving real
+// localStorage persistence. (T3 done 2026-12-16: refCheck/store timers
+// moved to globalThis and frameGeometry tests use plain rects, so
+// refCheck / freeFormSpec / wan2gpMcp / frameGeometry run in `logic`.)
 const DOM_TEST_FILES = [
-  'App.test.ts',
-  'data-persistence.test.ts',
   'extractTab.test.ts',
   'frameCarouselPortraitGeometry.test.ts',
   'keyframeModalUrlPrompt.test.ts',
   'pieceGenPanelRepro.test.ts',
   'settings.test.ts',
   'settingsPersistence.test.ts',
-  'freeFormSpec.test.ts',
-  'wan2gpMcp.test.ts',
-  'frameGeometry.test.ts',
-  'refCheck.test.ts',
   'confirmDeleteModal.test.ts',
   'flashToast.test.ts',
   'projectsPanelTrash.test.ts',

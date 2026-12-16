@@ -15,6 +15,12 @@ import {
 	MIN_SPAN
 } from '$lib/frameGeometry';
 
+// Plain rect stand-in (T3): the lib only reads geometry fields, so the
+// suite runs in the node tier without a DOMRect constructor.
+function plainRect(x: number, y: number, width: number, height: number): DOMRect {
+	return { x, y, width, height, top: y, left: x, right: x + width, bottom: y + height, toJSON: () => ({}) } as DOMRect;
+}
+
 describe('createFrameGeometry', () => {
 	it('creates valid geometry for 241 frames at 1200px width', () => {
 		const g = createFrameGeometry(241, 1200);
@@ -92,14 +98,14 @@ describe('clientXToFrame', () => {
 	const g = createFrameGeometry(241, 1200);
 
 	it('maps pointer boundaries correctly', () => {
-		const rect = new DOMRect(100, 0, 1200, 100);
+		const rect = plainRect(100, 0, 1200, 100);
 
 		expect(clientXToFrame(100, rect, g)).toBe(0);
 		expect(clientXToFrame(1300, rect, g)).toBe(240);
 	});
 
 	it('maps center pointer to center frame', () => {
-		const rect = new DOMRect(0, 0, 1200, 100);
+		const rect = plainRect(0, 0, 1200, 100);
 		expect(clientXToFrame(600, rect, g)).toBeCloseTo(120, 5);
 	});
 });

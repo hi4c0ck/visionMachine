@@ -74,17 +74,17 @@ export async function checkRemoteUrls(targets: RefUrlTarget[], timeoutMs = 5000)
   await Promise.all(
     remote.map(async (t) => {
       const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+      const timer = globalThis.setTimeout(() => ctrl.abort(), timeoutMs);
       let res: Response;
       try {
         res = await fetch(t.url, { method: 'GET', signal: ctrl.signal });
       } catch {
         // CORS-opaque / timeout / network error: uncheckable from the browser
         // (the engine will fetch it authoritatively) → do NOT mark broken.
-        window.clearTimeout(timer);
+        globalThis.clearTimeout(timer);
         return;
       }
-      window.clearTimeout(timer);
+      globalThis.clearTimeout(timer);
       // Only a readable, definitive HTTP error counts as "not accessible".
       if (!res.ok) broken.push(t);
     }),

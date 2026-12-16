@@ -182,21 +182,33 @@ Measured 2026-12-05, all runs 60 files / 807 tests:
       `dom` project + `__dirname` → `import.meta.dirname` (kills the Vite
       native-config-loader warning). Verified: 807/807 pass, svelte-check
       0 errors, `npm run build` ✓.
-- [ ] **T3** Move `src/lib` browser globals to `globalThis`
-      (`refCheck.ts` `window.setTimeout`, `settings/store.ts` window timers;
-      `localStorage` stays jsdom-tier or gets a storage adapter) so
-      `refCheck` / `freeFormSpec` / `wan2gpMcp` / `frameGeometry` can move to
-      the node tier. `frameGeometry.test.ts` uses `DOMRect` directly — either
-      keep in dom tier or pass plain rect objects.
-- [ ] **T4** Weak-test audit: 21/60 files don't statically import the unit
-      under test. Some are legitimate meta/source-text tests (label them).
-      Spot-checked tautologies — `Workspace.test.ts`, `ComposerPanel.test.ts`,
-      `ProjectsPanel.test.ts`, `App.test.ts` re-implement logic inline and
-      assert against themselves. For each: convert to real-import or
-      real-render test, keep as labelled architecture test, or delete.
-      Goal: every remaining test touches production code.
-- [ ] **T5** CI: shard the dom tier, add Playwright as PR-smoke/nightly gate,
-      budget svelte-check warnings 79 → 0.
+- [x] **T3 done 2026-12-16** Move `src/lib` browser globals to `globalThis`
+      (`refCheck.ts` + `settings/store.ts` timers → `globalThis.setTimeout`/
+      `clearTimeout`, `saveTimer` typed `ReturnType<typeof setTimeout>`;
+      `localStorage` stays dom-tier — no adapter needed by the moved suites;
+      `frameGeometry.test.ts` now passes plain rect objects instead of
+      `new DOMRect`) so `refCheck` / `freeFormSpec` / `wan2gpMcp` /
+      `frameGeometry` run in the node (`logic`) tier. Verified: both shards
+      green with the exact CI commands (logic 795, dom 63).
+- [x] **T4 done 2026-12-16** Weak-test audit: re-ran the static-import scan
+      (71 files now; the suite grew real-import coverage since the audit —
+      only 9 files lack a value import from production code). Deleted 7
+      tautologies that asserted against inline re-implementations/mocks of
+      themselves (`App.test.ts` localStorage self-test,
+      `data-persistence.test.ts` mock self-test, `composeSessionVideo.test.ts`
+      TS mirrors of Rust builders, `Workspace.test.ts` /
+      `ComposerPanel.test.ts` / `ProjectsPanel.test.ts` /
+      `session-selection-bug.test.ts` type-only mock-literal finds) — 36
+      tests removed (894 → 858), real coverage for those surfaces lives in
+      Playwright flows + real-import unit suites. Kept and already labelled:
+      `meta-sync.test.ts` (meta/version-sync) and `ffmpegSidecar.test.ts`
+      (loads the real shipped staging script). Every remaining suite imports
+      and exercises production code.
+- [x] **T5 done 2026-12-16** CI: vitest sharded into parallel matrix jobs
+      (`unit-tests` logic/dom shards in build.yml; verified locally with the
+      exact `--project=` commands), Playwright added as an `e2e` gate job
+      (PR/push + nightly schedule), svelte-check warnings budget pinned to
+      exactly 0 in the frontend job (S19 made it 0; any regression fails CI).
 
 ## Steps backlog (the queue — first unchecked = "what's next")
 
@@ -233,6 +245,6 @@ Measured 2026-12-05, all runs 60 files / 807 tests:
 - [x] S19. Global reduced-motion + contrast/a11y pass, warnings → 0 (§P2, §P3) — **done 2026-12-16**: svelte-check **79 warnings → 0** (verified twice). Global floors in design-system.css: reduced-motion media query completed with `scroll-behavior: auto`, one `:focus-visible` ring everywhere. Contrast: all four themes' `--text-muted` failed 4.5:1 for 10–11px meta (measured 2.27–3.80) — raised to computed ≥4.6 values (root #7e7e93, jetbrains #acacac, steel #939393, light #727272). Warning burn-down by category: modal overlays moved Escape handling to the inner dialog (the pattern SettingsModal already used — Svelte credits the dialog, not the backdrop; also gives every modal a real Esc-close), dialog tabindex ×5, label for/id pairing ×17 (gap-picker group label became role=group + span), icon-button aria-labels (12 scripted, icon-only), img-click previews moved to wrapper buttons (Svelte rejects role on <img>) in Frame/rows/PieceGenPanel, FrameRuler became a real slider (role+aria-valuenow+Arrow/Home/End keys), pipe container keyboard-selectable, untrack() for intentional initial captures (ComposerPanel latch, TimelineSection lane/collapse resets), moveDir/sessionEpoch declared $state, <slot> migrated to children snippet (DirectorHotPath), dead CSS removed (found + fixed a real S13 bug: tools-inline rule needed :global to reach ToolsPanel root). Gates: check **0 err/0 warn**, Vitest 894/894, build ✓, Playwright 75/75
 - [x] S20. Monolith splits + code-splitting (§P3) — **done 2026-12-16 (frontend scope)**: code-splitting via vite `manualChunks` (stable `svelte` 49.8kB + `tauri` 15.8kB vendor chunks; app index 616kB). First Workspace monolith seam: panel-layout state/drag/persist extracted to `src/lib/workspace/panelLayout.svelte.ts` runes factory (getters keep template reactivity; Workspace 5156→~5090 lines) — the pattern for further extractions (onboarding/save-state blocks are the next seams). NOT done: Rust monolith splits (provider.rs ~6.6k, seed.rs ~4.4k, generation.rs ~3.6k) — separate follow-up steps, no behavior change attempted there. Gates: check 0/0, Vitest 894/894, build ✓ (chunk list verified), Playwright 75/75
 - [ ] S21. Branch/release hygiene: land Wan2GP, 0.8.0, prune branches (§P3)
-- [ ] T3. `globalThis` for lib timers/storage adapter; move 4 suites to node tier (§6)
-- [ ] T4. Weak-test audit (§6)
-- [ ] T5. CI sharding + Playwright gate (§6) — suite repaired 2026-12-05 (**75/75 green** after TimelineSection stale-lane + ErrorHandler RO-loop fixes); remaining: shard dom tier, wire Playwright + warnings budget into CI
+- [x] T3. `globalThis` for lib timers/storage adapter; move 4 suites to node tier (§6) — **done 2026-12-16** (see §6)
+- [x] T4. Weak-test audit (§6) — **done 2026-12-16**: 7 tautology suites deleted (36 tests), remaining 858 all import production code (see §6)
+- [x] T5. CI sharding + Playwright gate (§6) — **done 2026-12-16**: vitest matrix shards + e2e gate job + warnings budget 0 in build.yml (see §6); suite 75/75 green

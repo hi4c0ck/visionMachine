@@ -9,6 +9,9 @@ on:
     tags: ['v*']
   pull_request:
     branches: [develop, main, master]
+  # T5: nightly Playwright gate (full e2e also runs on PRs/pushes above).
+  schedule:
+    - cron: '17 2 * * *'
 
 jobs:
   # Frontend: build + type-check + unit tests (repo-root Vite + Svelte, no SvelteKit).
@@ -30,11 +33,59 @@ jobs:
       - name: Build frontend
         run: npm run build
 
-      - name: Type-check (svelte-check)
-        run: npm run check
+      - name: Type-check (svelte-check, warnings budget 0)
+        # T5: warnings budget is EXACTLY 0 (S19 burned 79 → 0). Any new
+        # warning fails CI — raise the budget only deliberately, here.
+        run: |
+          npm run check 2>&1 | tee check.log
+          grep -q "0 errors and 0 warnings" check.log || { echo "::error::svelte-check budget exceeded (must be 0 errors / 0 warnings)"; exit 1; }
 
-      - name: Unit tests (vitest)
-        run: npm run test
+  # Unit tests, sharded by vitest project (T5): logic (node env) and dom
+  # (jsdom) run as parallel matrix jobs instead of one serial step.
+  unit-tests:
+    name: Unit tests (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [logic, dom]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests (${{ matrix.shard }} shard)
+        run: npm run test -- --project=${{ matrix.shard }}
+
+  # Playwright e2e gate (T5): PR-smoke on every PR/push + nightly schedule.
+  e2e:
+    name: Playwright e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright suite
+        run: npx playwright test
 
   # Rust: compile check (Windows — Tauri links against the MSVC toolchain).
   rust:
