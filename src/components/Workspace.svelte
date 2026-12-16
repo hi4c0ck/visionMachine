@@ -4,7 +4,8 @@
 	import ErrorModal from './ErrorModal.svelte';
 	import ProjectsPanel from './ProjectsPanel.svelte';
 	import SessionView from './SessionView.svelte';
-import { type DirectorTab } from '$lib/directorStore';
+import { applyFlow, runFlow, type DirectorTab } from '$lib/directorStore';
+import { computeOnboardingSteps, type OnboardingStepId } from '$lib/onboarding';
 import type { SideStopRow } from '$types';
 	import ProfilePanel from './ProfilePanel.svelte';
 	import ChromeIcon from './ChromeIcon.svelte';
@@ -22,6 +23,8 @@ import type { SideStopRow } from '$types';
 	import { getMaxFramesForResolution, RESOLUTION_DIMS } from '$types';
 	import { APP_CONSTANTS } from '$constants';
 	import { flashToast } from '$lib/flashToast';
+	import { formatBytes } from '$lib/formatBytes';
+	import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	import { summarizePipe } from '$lib/promptEngine';
 	import { collectRemoteUrls, checkRemoteUrls, type RefUrlTarget } from '$lib/refCheck';
@@ -756,6 +759,123 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	// false; a profile switch kicks off a new load → true), so the chip never
 	// asserts key presence off the default-seeded snapshot.
 	let providerLoading = $state(isSettingsLoading());
+
+	// ── S6 onboarding ───────────────────────────────────────────────────────
+	// The checklist derives from live workspace state (provider readiness =
+	// any slot's documented `configured` flag in ProviderStatusSnapshot:
+	// url + key + model present, keyless presets exempt). Content checks
+	// read the composer store Map — the projects tree carries INDEX shells
+	// (pipes: []), so it cannot answer "has anything been generated?".
+	let createProjectSignal = $state(0);
+	let sampleRunning = $state(false);
+	let onboardingDismissed = $state(false);
+	function onboardingKey(): string {
+		return `vm-onboarding-dismissed-${userName}`;
+	}
+	// Read the dismissal reactively on userName, not in onMount: App
+	// mounts Workspace with an empty userName and only restores the saved
+	// name in its own onMount afterwards, so a one-shot mount read would
+	// look up the wrong key ("vm-onboarding-dismissed-") and miss.
+	let dismissedFor = '';
+	$effect(() => {
+		if (!userName || dismissedFor === userName) return;
+		dismissedFor = userName;
+		try {
+			onboardingDismissed = localStorage.getItem(onboardingKey()) === '1';
+		} catch {
+			// Storage unavailable (private mode / no DOM): checklist just shows.
+		}
+	});
+	const onboardingSteps = $derived.by(() => {
+		// The store Map is plain (untracked): read the selected session's
+		// revision so content changes in it re-derive the checklist.
+		if (selectedSessionId) void sessionRevisions[selectedSessionId];
+		return computeOnboardingSteps({
+			userName,
+			providerReady: Object.values(providerStatus).some((s) => s.configured),
+			projectCount: projects.length,
+			sessionCount: projects.reduce((n, p) => n + p.sessions.length, 0),
+			hasContent: [...sessions.values()].some((s) =>
+				s.pipes.some((p) => p.keyframes.length > 0 || p.subjectReferences.length > 0 || p.lastGeneration),
+			),
+		});
+	});
+	const onboardingVisible = $derived(!onboardingDismissed && onboardingSteps.some((s) => !s.done));
+	function dismissOnboarding() {
+		onboardingDismissed = true;
+		try {
+			localStorage.setItem(onboardingKey(), '1');
+		} catch {
+			// Storage unavailable: dismissal lasts for this mount only.
+		}
+	}
+	async function handleOnboardingStep(id: OnboardingStepId) {
+		switch (id) {
+			case 'provider':
+				settingsTab = 'providers';
+				showSettings = true;
+				break;
+			case 'project':
+				createProjectSignal += 1;
+				break;
+			case 'session': {
+				const pid = selectedProjectId ?? projects[0]?.id;
+				if (pid) await handleCreateSession(pid);
+				else createProjectSignal += 1;
+				break;
+			}
+			case 'sample':
+				void handleTrySample();
+				break;
+			case 'name':
+				break;
+		}
+	}
+	const SAMPLE_IDEA =
+		'A lighthouse keeper watches a storm roll in over the sea at dawn, slow push-in as waves crash against the rocks.';
+	async function handleTrySample() {
+		if (sampleRunning) return;
+		if (!isTauri()) {
+			flashToast('The sample run needs the desktop app', 'info');
+			return;
+		}
+		sampleRunning = true;
+		try {
+			// Bootstrap: both create handlers select their new record
+			// synchronously (handleCreateProject sets selectedProjectId;
+			// handleCreateSession sets selectedSessionId), so the $state
+			// reads below are fresh once each await settles.
+			let sid = selectedSessionId;
+			if (!sid) {
+				if (projects.length === 0) await handleCreateProject({ name: 'Sample project' });
+				const pid = selectedProjectId ?? projects[0]?.id;
+				if (!pid) throw new Error('No project available for the sample');
+				await handleCreateSession(pid);
+				sid =
+					selectedSessionId ??
+					projects.find((p) => p.id === pid)?.sessions.at(-1)?.id ??
+					null;
+			}
+			if (!sid) throw new Error('Could not create a sample session');
+			const doc = await runFlow(sid, SAMPLE_IDEA);
+			await applyFlow(sid, doc.flowVersion, true);
+			if (sid === selectedSessionId) composerTab = 'pipes';
+			flashToast('Sample ready — explore the pipes, then make it yours', 'info');
+		} catch (e) {
+			flashToast(`Sample run failed: ${e}`, 'error');
+		} finally {
+			sampleRunning = false;
+		}
+	}
+	const emptyPrimaryLabel = $derived(projects.length === 0 ? 'Create a project' : 'New session');
+	async function handleEmptyPrimary() {
+		if (projects.length === 0) {
+			createProjectSignal += 1;
+		} else {
+			const pid = selectedProjectId ?? projects[0]?.id;
+			if (pid) await handleCreateSession(pid);
+		}
+	}
 	// Named + kept: setOnSettingsChange is ADDITIVE (multi-listener store), so
 	// this settings/providerStatus re-sync must coexist with the ffmpeg
 	// re-probe listener below — and onDestroy removes exactly this one.
@@ -2703,6 +2823,65 @@ let closeFlushUnlisten: (() => void) | undefined;
 		}
 	}
 
+	// ── Project export / import (S5 portability) ──────────────────────────────
+	// Rust input structs have no rename_all, so JSON keys are the snake_case
+	// field names verbatim (mirrors the create_project call above).
+
+	let exportingProjectId = $state<string | null>(null);
+	let importingProject = $state(false);
+
+	async function handleExportProject(projectId: string) {
+		if (!isTauri() || exportingProjectId) return;
+		const projectName = projects.find((p) => p.id === projectId)?.name ?? 'project';
+		const safeName = projectName.replace(/[\\/:*?"<>|]/g, '-').trim() || 'project';
+		const dest = await saveDialog({
+			defaultPath: `${safeName}.vmproject.zip`,
+			filters: [{ name: 'VisionMachine project', extensions: ['zip'] }],
+		}).catch(() => null);
+		if (!dest || Array.isArray(dest)) return;
+		exportingProjectId = projectId;
+		try {
+			const report = await invoke<{ bytes: number; files: number; sessions: number }>(
+				'export_project_zip',
+				{ input: { project_id: projectId, dest_path: dest } }
+			);
+			flashToast(`Exported project — ${report.files} files, ${formatBytes(report.bytes)}`, 'info');
+		} catch (e) {
+			flashToast(`Export failed: ${e}`, 'error');
+		} finally {
+			exportingProjectId = null;
+		}
+	}
+
+	async function handleImportProject() {
+		if (!isTauri() || importingProject) return;
+		const picked = await openDialog({
+			multiple: false,
+			filters: [{ name: 'VisionMachine project', extensions: ['zip'] }],
+		}).catch(() => null);
+		if (!picked || Array.isArray(picked)) return;
+		importingProject = true;
+		try {
+			if (!userProfileId) {
+				const profileResult = await invoke('get_user_profile', {
+					input: { userName }
+				});
+				userProfileId = profileResult as string;
+				lastLoadedProfile = userName;
+			}
+			const report = await invoke<{ project_id: string; sessions: number }>(
+				'import_project_zip',
+				{ input: { zip_path: picked, profile_id: userProfileId } }
+			);
+			await loadProjects();
+			flashToast(`Imported project — ${report.sessions} session(s)`, 'info');
+		} catch (e) {
+			flashToast(`Import failed: ${e}`, 'error');
+		} finally {
+			importingProject = false;
+		}
+	}
+
 	// ── Copy session (full duplicate, new name + id) ──────────────────────────
 
 	// Copy a session: full duplicate (new id + name) carrying the DESIGN
@@ -3826,6 +4005,10 @@ let closeFlushUnlisten: (() => void) | undefined;
 					onrenamesession={handleRenameSession}
 					ondeletesession={handleDeleteSession}
 					onopenprojectfolder={handleOpenProjectFolder}
+					onexportproject={isTauri() ? handleExportProject : undefined}
+					exportBusyId={exportingProjectId}
+					onimportproject={isTauri() ? handleImportProject : undefined}
+					importBusy={importingProject}
 					onopensessionfolder={handleOpenSessionFolder}
 					oncopysession={handleCopySession}
 					{trashedItems}
@@ -3833,6 +4016,10 @@ let closeFlushUnlisten: (() => void) | undefined;
 					onrestoresession={restoreTrashSession}
 					onpurgeproject={handlePurgeProject}
 					onpurgesession={handlePurgeSession}
+					onboardingSteps={onboardingVisible ? onboardingSteps : undefined}
+					createProjectSignal={createProjectSignal}
+					onstepaction={handleOnboardingStep}
+					ondismissonboarding={dismissOnboarding}
 				/>
 			{/if}
 
@@ -3894,6 +4081,10 @@ let closeFlushUnlisten: (() => void) | undefined;
 				onMetaChange={(meta: { extractSections: number; stale: boolean }) => (tabMeta = meta)}
 				onApplied={(id: string) => touchSession(id)}
 				onCompose={composeSessionVideo}
+				onemptyprimary={handleEmptyPrimary}
+				emptyPrimaryLabel={emptyPrimaryLabel}
+				ontrsample={handleTrySample}
+				sampleBusy={sampleRunning}
 			/>
 		</div>
 

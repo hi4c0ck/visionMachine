@@ -9,6 +9,19 @@ pub struct Database {
     db_file_path: Option<String>,
 }
 
+/// Pure prune selection for `visionmachine.db.bak-<ts>` files: given the
+/// backup filenames present in a directory, return the ones to delete so
+/// the newest 5 (by name — the `<ts>` suffix sorts chronologically) remain.
+pub(crate) fn backup_prune_candidates(names: &[String]) -> Vec<String> {
+    let mut sorted: Vec<String> = names.to_vec();
+    sorted.sort();
+    if sorted.len() <= 5 {
+        return Vec::new();
+    }
+    let excess = sorted.len() - 5;
+    sorted[..excess].to_vec()
+}
+
 impl Database {
     /// Create from an existing pool (for sync initialization)
     pub fn from_pool(pool: SqlitePool) -> Self {
@@ -48,7 +61,103 @@ impl Database {
         })
     }
 
+    /// Path of the DB file behind the pool (`None` for `from_pool`).
+    pub(crate) fn db_file_path(&self) -> Option<&str> {
+        self.db_file_path.as_deref()
+    }
+
+    /// Copy the live DB file next to itself as `visionmachine.db.bak-<ts>`
+    /// and return the backup path. Best-effort: `None` when the path is
+    /// unknown or the copy fails (callers must never block on this).
+    fn backup_db_file(&self) -> Option<std::path::PathBuf> {
+        let src = self.db_file_path.as_deref()?;
+        let parent = std::path::Path::new(src).parent()?;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let backup = parent.join(format!("visionmachine.db.bak-{ts}"));
+        // Best-effort: SQLite's main file at idle is a consistent snapshot,
+        // so a plain copy is reliable enough; a failure here must never
+        // block startup.
+        match std::fs::copy(src, &backup) {
+            Ok(_n) => Some(backup),
+            Err(e) => {
+                log::warn!("[DB] pre-migration backup failed: {e}");
+                None
+            }
+        }
+    }
+
+    /// Version-stamped pre-migration backup (S5): the first startup of a
+    /// new app version copies the DB aside (`visionmachine.db.bak-<ts>`),
+    /// prunes old backups to the newest 5, and records the stamp so later
+    /// startups of the same version skip it. Entirely best-effort — logs
+    /// and continues on any failure; `migrate()` must never fail here.
+    async fn run_backup_stamp(&self) {
+        let desired = env!("CARGO_PKG_VERSION");
+        let _ = sqlx::query(
+            "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT)",
+        )
+        .execute(&self.pool)
+        .await;
+
+        let current: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM schema_meta WHERE key = 'backup_stamp'",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        if current.as_deref() == Some(desired) {
+            return;
+        }
+        if self.db_file_path.is_none() {
+            return;
+        }
+        // Only back up when there is data worth preserving; any query
+        // error (e.g. projects table not created yet on a fresh DB) skips.
+        let has_rows: bool =
+            sqlx::query_scalar("SELECT COUNT(*) > 0 FROM projects")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap_or(false);
+        if !has_rows {
+            return;
+        }
+        let Some(backup) = self.backup_db_file() else {
+            return;
+        };
+        log::info!("[DB] version-stamp backup -> {}", backup.display());
+
+        if let Some(parent) = std::path::Path::new(self.db_file_path.as_deref().unwrap_or(""))
+            .parent()
+            .map(|d| d.to_path_buf())
+        {
+            if let Ok(entries) = std::fs::read_dir(&parent) {
+                let names: Vec<String> = entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.starts_with("visionmachine.db.bak-"))
+                    .collect();
+                for name in backup_prune_candidates(&names) {
+                    let _ = std::fs::remove_file(parent.join(&name));
+                }
+            }
+        }
+
+        let _ = sqlx::query(
+            "INSERT INTO schema_meta (key, value) VALUES ('backup_stamp', ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(desired)
+        .execute(&self.pool)
+        .await;
+    }
+
     pub async fn migrate(&self) -> Result<(), String> {
+        // S5: best-effort version-stamp backup before any migration runs.
+        self.run_backup_stamp().await;
         // Run migrations from SQL files - execute each file as a whole
         self.execute_migration_sql(include_str!("../../migrations/0001_create_schema.sql"))
             .await?;
@@ -148,23 +257,8 @@ impl Database {
                     .await
                     .unwrap_or(false);
             if has_rows {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                if let Some(parent) = self
-                    .db_file_path
-                    .as_ref()
-                    .and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf()))
-                {
-                    let backup = parent.join(format!("visionmachine.db.bak-{ts}"));
-                    // Best-effort: SQLite's main file at idle is a consistent
-                    // snapshot, so a plain copy is reliable enough; a failure
-                    // here must never block startup.
-                    match std::fs::copy(self.db_file_path.as_deref().unwrap_or(""), &backup) {
-                        Ok(_n) => log::info!("[DB] backup before 0012 migration -> {}", backup.display()),
-                        Err(e) => log::warn!("[DB] pre-migration backup failed: {e}"),
-                    }
+                if let Some(backup) = self.backup_db_file() {
+                    log::info!("[DB] backup before 0012 migration -> {}", backup.display());
                 }
             }
         }
@@ -1528,5 +1622,35 @@ mod soft_delete_tests {
             .unwrap();
         let err = db.restore_session(&live_id).await.unwrap_err();
         assert!(err.contains("not found in trash"), "unexpected: {err}");
+    }
+}
+
+#[cfg(test)]
+mod backup_prune_tests {
+    use super::backup_prune_candidates;
+
+    #[test]
+    fn prune_keeps_newest_five_deletes_oldest_three() {
+        let names: Vec<String> = (1..=8)
+            .map(|i| format!("visionmachine.db.bak-{i}"))
+            .collect();
+        let delete = backup_prune_candidates(&names);
+        assert_eq!(
+            delete,
+            vec![
+                "visionmachine.db.bak-1",
+                "visionmachine.db.bak-2",
+                "visionmachine.db.bak-3"
+            ]
+        );
+    }
+
+    #[test]
+    fn prune_noop_at_or_below_five() {
+        let names: Vec<String> = (1..=5)
+            .map(|i| format!("visionmachine.db.bak-{i}"))
+            .collect();
+        assert!(backup_prune_candidates(&names).is_empty());
+        assert!(backup_prune_candidates(&[]).is_empty());
     }
 }

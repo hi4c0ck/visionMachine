@@ -614,6 +614,11 @@ commands::generation::extract_pipe_last_frame,
             commands::artifacts::add_project_file,
             commands::artifacts::list_project_files,
             commands::artifacts::delete_project_file,
+            commands::portability::export_project_zip,
+            commands::portability::import_project_zip,
+            commands::portability::storage_usage,
+            commands::portability::delete_db_backup,
+            commands::portability::open_data_folder,
         ])
         .run(tauri::generate_context!())
         .expect("Failed to run app");

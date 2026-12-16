@@ -54,6 +54,10 @@ import CutPanel from './CutPanel.svelte';
 		onMetaChange,
 		onApplied,
 		onCompose = undefined,
+		onemptyprimary = undefined,
+		emptyPrimaryLabel = undefined,
+		ontrsample = undefined,
+		sampleBusy = false,
 	} = $props<{
 		session: SessionData | null;
 		project: ProjectData | null;
@@ -82,6 +86,11 @@ import CutPanel from './CutPanel.svelte';
 		onMetaChange: (meta: { extractSections: number; stale: boolean }) => void;
 		onApplied: (sessionId: string) => void;
 		onCompose?: () => void;
+		// S6: empty-state CTAs (create project/session, try the sample run).
+		onemptyprimary?: () => void;
+		emptyPrimaryLabel?: string;
+		ontrsample?: () => void;
+		sampleBusy?: boolean;
 	}>();
 
 	const sessionId = $derived(session?.id ?? null);
@@ -142,6 +151,10 @@ import CutPanel from './CutPanel.svelte';
 		<div class="empty-icon"><ChromeIcon id="proj-reel" size={40} /></div>
 		<h2>Select a Session</h2>
 		<p>Create a project and add a session to start editing</p>
+		<div class="empty-actions">
+			{#if onemptyprimary}<button class="empty-cta empty-cta-primary" onclick={onemptyprimary}>{emptyPrimaryLabel ?? 'Get started'}</button>{/if}
+			{#if ontrsample}<button class="empty-cta empty-cta-secondary" onclick={ontrsample} disabled={sampleBusy}>{sampleBusy ? 'Running…' : 'Try a sample'}</button>{/if}
+		</div>
 	</div>
 {/if}
 
@@ -183,5 +196,48 @@ import CutPanel from './CutPanel.svelte';
 		max-width: 280px;
 		text-align: center;
 		line-height: 1.5;
+	}
+
+	/* S6: empty-state CTAs. Local styles — the composer-modal footer button
+	   classes are scoped to .modal-footer and do not apply here. */
+	.empty-actions {
+		display: flex;
+		gap: 10px;
+		margin-top: 4px;
+	}
+	.empty-cta {
+		font: inherit;
+		font-size: 13px;
+		padding: 9px 18px;
+		border-radius: 6px;
+		cursor: pointer;
+		border: 1px solid var(--border-color, #3f3f46);
+		transition: background var(--transition-fast, 0.15s), color var(--transition-fast, 0.15s);
+	}
+	.empty-cta-primary {
+		background: var(--accent-color);
+		color: var(--text-inverse, #fff);
+		border-color: transparent;
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+	}
+	.empty-cta-primary:hover {
+		opacity: 0.92;
+	}
+	.empty-cta-secondary {
+		background: var(--bg-tertiary);
+		color: var(--text-primary);
+		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
+	}
+	.empty-cta-secondary:hover:not(:disabled) {
+		background: var(--bg-hover);
+	}
+	.empty-cta:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	.empty-cta:focus-visible {
+		outline: none;
+		border-color: var(--border-light);
+		box-shadow: 0 0 0 1px var(--border-light);
 	}
 </style>

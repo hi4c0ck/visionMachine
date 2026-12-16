@@ -5,6 +5,7 @@ pub mod auth;
 pub mod composer;
 pub mod director;
 pub mod generation;
+pub mod portability;
 pub mod profiles;
 pub mod projects;
 pub mod sessions;

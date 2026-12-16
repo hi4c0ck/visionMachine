@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ProjectData, SessionData, TrashItem } from '$types';
+  import type { OnboardingStep, OnboardingStepId } from '$lib/onboarding';
   import { APP_CONSTANTS } from '$constants';
   import ChromeIcon from './ChromeIcon.svelte';
 
@@ -17,11 +18,19 @@
     onopenprojectfolder,
     onopensessionfolder,
     oncopysession,
+    onexportproject,
+    exportBusyId = null,
+    onimportproject,
+    importBusy = false,
     trashedItems = [],
     onrestoreproject,
     onrestoresession,
     onpurgeproject,
     onpurgesession,
+    onboardingSteps = undefined,
+    createProjectSignal = 0,
+    onstepaction,
+    ondismissonboarding,
   } = $props<{
     projects: ProjectData[];
     selectedProjectId: string | null;
@@ -39,12 +48,28 @@
     onopensessionfolder?: (sessionId: string) => void;
     /** Duplicate the session (full copy, new name + id). */
     oncopysession?: (sessionId: string) => void;
+    /** S5: export this project as a .zip archive. */
+    onexportproject?: (projectId: string) => void;
+    /** S5: project id currently exporting (disables its export button). */
+    exportBusyId?: string | null;
+    /** S5: import a project from a .zip archive into the current profile. */
+    onimportproject?: () => void;
+    /** S5: an import is in flight (disables the import button). */
+    importBusy?: boolean;
     /** S1: Trash (soft-deleted) entries; the Trash section hides when empty. */
     trashedItems?: TrashItem[];
     onrestoreproject?: (projectId: string) => void;
     onrestoresession?: (sessionId: string) => void;
     onpurgeproject?: (projectId: string) => void;
     onpurgesession?: (sessionId: string) => void;
+    /** S6: getting-started steps; undefined hides the checklist card. */
+    onboardingSteps?: OnboardingStep[];
+    /** S6: bump to open the create-project modal from outside the panel. */
+    createProjectSignal?: number;
+    /** S6: checklist step action (settings / create project / sample…). */
+    onstepaction?: (id: OnboardingStepId) => void;
+    /** S6: dismiss the checklist (Workspace persists the dismissal). */
+    ondismissonboarding?: () => void;
   }>();
 
   // Modal state
@@ -59,6 +84,18 @@
     specifyPath = false;
     customPath = '';
   }
+
+  // S6: external create-project requests (onboarding / empty-state CTAs)
+  // bump a signal counter; a plain latch var (not $state) consumes each
+  // bump exactly once without re-entering the effect.
+  let lastCreateSignal = 0;
+  $effect(() => {
+    if (createProjectSignal && createProjectSignal !== lastCreateSignal) {
+      lastCreateSignal = createProjectSignal;
+      openCreateProject();
+    }
+  });
+  const onboardingDoneCount = $derived(onboardingSteps?.filter((s: OnboardingStep) => s.done).length ?? 0);
 
   function closeCreateProjectModal() {
     showCreateProjectModal = false;
@@ -138,8 +175,34 @@
 <div class="projects-panel">
   <div class="panel-header">
     <span class="panel-title">{APP_CONSTANTS.strings.project}</span>
-    <button class="add-btn" onclick={openCreateProject} title="Create Project">+</button>
+    <span class="panel-header-actions">
+      {#if onimportproject}<button class="import-btn" disabled={importBusy} onclick={onimportproject} title="Import project (.zip)">Import</button>{/if}
+      <button class="add-btn" onclick={openCreateProject} title="Create Project">+</button>
+    </span>
   </div>
+
+  {#if onboardingSteps?.length}
+    <div class="onboarding-card">
+      <div class="onboarding-head">
+        <span class="onboarding-title">Getting started</span>
+        <span class="onboarding-progress">{onboardingDoneCount} of {onboardingSteps.length}</span>
+        <button class="onboarding-dismiss" aria-label="Dismiss" onclick={() => ondismissonboarding?.()}>×</button>
+      </div>
+      {#each onboardingSteps as step (step.id)}
+        <div class="onboarding-row">
+          {#if step.done}
+            <ChromeIcon id="success" size={14} />
+          {:else}
+            <span class="onboarding-dot" aria-hidden="true"></span>
+          {/if}
+          <span class="onboarding-label" class:done={step.done}>{step.label}</span>
+          {#if !step.done && step.actionLabel && onstepaction}
+            <button class="onboarding-action" onclick={() => onstepaction(step.id)}>{step.actionLabel}</button>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
 
   {#if projects.length === 0}
     <div class="empty-state">
@@ -167,6 +230,7 @@
               onclick={(e) => { e.stopPropagation(); handleOpenProjectFolder(project.id); }}
               title="Open folder"><ChromeIcon id="open-folder" size={16} /></button>
           {/if}
+          {#if onexportproject}<button class="project-action-btn" disabled={exportBusyId === project.id} onclick={(e) => { e.stopPropagation(); onexportproject(project.id); }} title="Export project (.zip)"><ChromeIcon id="external" size={16} /></button>{/if}
           <button 
             class="delete-project-btn"
             onclick={(e) => { e.stopPropagation(); handleDeleteProject(project.id); }}
@@ -379,6 +443,141 @@
     color: var(--text-primary);
   }
 
+  .panel-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* S5: mirrors .add-btn anatomy as a small text button. */
+  .import-btn {
+    height: 22px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+  }
+
+  .import-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-light);
+    color: var(--text-primary);
+  }
+
+  .import-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  /* S6: getting-started checklist card. */
+  .onboarding-card {
+    margin: 8px 10px 4px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-secondary);
+  }
+
+  .onboarding-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  .onboarding-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .onboarding-progress {
+    font-size: 10px;
+    color: var(--text-muted);
+    margin-left: auto;
+  }
+
+  .onboarding-dismiss {
+    width: 20px;
+    height: 20px;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background var(--transition-fast), color var(--transition-fast);
+  }
+
+  .onboarding-dismiss:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .onboarding-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 0;
+    color: var(--text-secondary);
+  }
+
+  .onboarding-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    border: 1px solid var(--border-light);
+    flex-shrink: 0;
+    margin: 0 3px;
+  }
+
+  .onboarding-label {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .onboarding-label.done {
+    color: var(--text-muted);
+  }
+
+  /* Mirrors .import-btn anatomy as a small row-end action. */
+  .onboarding-action {
+    height: 22px;
+    margin-left: auto;
+    flex-shrink: 0;
+    white-space: nowrap;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+  }
+
+  .onboarding-action:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-light);
+    color: var(--text-primary);
+  }
+
   /* Projects List */
   .projects-list {
     flex: 1;
@@ -493,6 +692,12 @@
   .project-action-btn:hover {
     background: var(--bg-tertiary);
     color: var(--text-primary);
+  }
+
+  .project-action-btn:disabled,
+  .project-item:hover .project-action-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 
   /* Sessions Container */
