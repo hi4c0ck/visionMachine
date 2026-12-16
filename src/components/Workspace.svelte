@@ -321,6 +321,14 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		sessionRevisions[id] = (sessionRevisions[id] ?? 0) + 1;
 	}
 
+	// Per-session save state for the topbar chip (S4): 'unsynced' from the
+	// moment a mutation lands (setOnUpdate), 'saving' while its debounced
+	// persist runs, back to 'saved' only when that persist completes without
+	// a newer mutation having landed mid-flight (revision compare).
+	type SaveState = 'saved' | 'saving' | 'unsynced';
+	let saveStates = $state<Record<string, SaveState>>({});
+	const saveInFlight = new Map<string, Promise<void>>();
+
 	// Undo/redo availability for the preview-meta buttons (S2): the store
 	// history is plain TS, so re-derive off the session revision the store's
 	// onUpdate already bumps on every mutation (and on undo/redo publish).
@@ -329,6 +337,15 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		if (!id) return { canUndo: false, canRedo: false };
 		void sessionRevisions[id];
 		return { canUndo: canUndo(id), canRedo: canRedo(id) };
+	});
+
+	// Save-chip state for the SELECTED session (S4). Reading
+	// `saveStates[id]` on the $state record tracks that session's entry;
+	// unknown/never-mutated sessions read as 'saved'.
+	const saveChipState = $derived.by(() => {
+		const id = selectedSessionId;
+		if (!id) return null;
+		return saveStates[id] ?? 'saved';
 	});
 
 	// PHASE 1 FIX (v4, final) — single-producer bridge, PURE, no loop hazard.
@@ -1180,6 +1197,11 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	let closeBlocked = $state(false);
 	let closeBlockedCount = $state(0);
 	let closeBlockedUnlisten: (() => void) | null = null;
+// Close-flush latch (S4): once the first CloseRequested has flushed
+// pending saves, later close requests fall through untouched to the
+// backend generation guard (the close-blocked confirm flow, below).
+let closeFlushed = false;
+let closeFlushUnlisten: (() => void) | undefined;
 	// "Cancel task & close" is in progress: cancel-all was issued, but the
 	// engine hasn't reached its terminal state yet (cooperative cancel — it
 	// notices between poll ticks). The guard stays open showing this state
@@ -1530,9 +1552,92 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	// a fresh shallow shell. One copy at a time — the tree never holds a
 	// second composer copy.
 
+	// Persist one session NOW (the debounced timer body, factored out so
+	// blur/close can flush it). Concurrent calls for the same session join
+	// the in-flight promise. Completion recomputes the save state from the
+	// revision captured at start: a mutation landing mid-save bumps the
+	// revision (and re-marks 'unsynced' in setOnUpdate), so the state stays
+	// 'unsynced' instead of falsely reading 'saved'.
+	async function persistSessionNow(sessionId: string): Promise<void> {
+		const existing = saveInFlight.get(sessionId);
+		if (existing) return existing;
+		const revAtStart = sessionRevisions[sessionId] ?? 0;
+		saveStates[sessionId] = 'saving';
+		let failed = false;
+		const run = (async () => {
+			try {
+				if (!isTauri()) {
+					// Browser dev mode: no backend - keep the legacy local path.
+					// The store Map session is a different object from the
+					// projects-tree session (load-fallback hydration), so mirror
+					// the Map copy into the tree slot before serializing —
+					// otherwise composer edits (zones/tags/prompts) never reach
+					// localStorage and a reload silently loses them. Same-ref
+					// assignment only; no clone (Tauri path below is untouched).
+					const mapSession = sessions.get(sessionId);
+					if (mapSession) {
+						projects = projects.map((p) =>
+							p.sessions.some((s) => s.id === sessionId)
+								? { ...p, sessions: p.sessions.map((s) => (s.id === sessionId ? mapSession : s)) }
+								: p,
+						);
+					}
+					saveProjects();
+					return;
+				}
+				const r = await saveSession(sessionId);
+				if (r.errors.length > 0) {
+					console.error('[Workspace] saveSession:', r.errors);
+					failed = true;
+				}
+			} catch (e) {
+				console.error('[Workspace] saveSession:', e);
+				failed = true;
+			} finally {
+				saveStates[sessionId] =
+					!failed && (sessionRevisions[sessionId] ?? 0) === revAtStart ? 'saved' : 'unsynced';
+			}
+		})();
+		saveInFlight.set(sessionId, run);
+		// Cleanup runs as a microtask AFTER registration: the browser branch
+		// completes synchronously inside the IIFE, so deleting the map entry
+		// in the inner finally would race the set below and leak a resolved
+		// promise that makes every later persist a no-op (stuck 'unsynced').
+		run.finally(() => {
+			if (saveInFlight.get(sessionId) === run) saveInFlight.delete(sessionId);
+		});
+		return run;
+	}
+
+	// Flush every pending save immediately: cancel the debounce timers for
+	// affected sessions, join any persist already in flight, then persist
+	// whatever is still outstanding. Used on window blur and before a
+	// close request completes its re-issue. Early-returns when nothing is
+	// pending (blur fires often).
+	async function flushPendingSaves(): Promise<void> {
+		const targets = new Set<string>(saveTimers.keys());
+		for (const [id, state] of Object.entries(saveStates)) {
+			if (state === 'unsynced' || state === 'saving') targets.add(id);
+		}
+		if (targets.size === 0) return;
+		for (const id of targets) {
+			const pending = saveTimers.get(id);
+			if (pending !== undefined) {
+				window.clearTimeout(pending);
+				saveTimers.delete(id);
+			}
+		}
+		await Promise.all([...saveInFlight.values()]);
+		for (const id of targets) {
+			if (!saveInFlight.has(id)) await persistSessionNow(id);
+		}
+	}
+
 	setOnUpdate((sessionId) => {
 		// 1) UI re-sync: bump the revision so `selectedSession` re-reads
 		//    the store. No tree-copy — the store is the single producer.
+		//    Also mark the session unsaved until its persist completes.
+		saveStates[sessionId] = 'unsynced';
 		touchSession(sessionId);
 
 		// 2) Persistence - debounced per session
@@ -1540,28 +1645,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		if (pending !== undefined) window.clearTimeout(pending);
 		saveTimers.set(sessionId, window.setTimeout(() => {
 			saveTimers.delete(sessionId);
-			if (!isTauri()) {
-				// Browser dev mode: no backend - keep the legacy local path.
-				// The store Map session is a different object from the
-				// projects-tree session (load-fallback hydration), so mirror
-				// the Map copy into the tree slot before serializing —
-				// otherwise composer edits (zones/tags/prompts) never reach
-				// localStorage and a reload silently loses them. Same-ref
-				// assignment only; no clone (Tauri path below is untouched).
-				const mapSession = sessions.get(sessionId);
-				if (mapSession) {
-					projects = projects.map((p) =>
-						p.sessions.some((s) => s.id === sessionId)
-							? { ...p, sessions: p.sessions.map((s) => (s.id === sessionId ? mapSession : s)) }
-							: p,
-					);
-				}
-				saveProjects();
-				return;
-			}
-			saveSession(sessionId).then((r) => {
-				if (r.errors.length > 0) console.error('[Workspace] saveSession:', r.errors);
-			});
+			void persistSessionNow(sessionId);
 		}, 800));
 	});
 
@@ -2252,6 +2336,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 				window.clearTimeout(pending);
 				saveTimers.delete(sid);
 			}
+			delete saveStates[sid];
 			sessions.delete(sid);
 		}
 		projects = projects.filter(p => p.id !== projectId);
@@ -2274,6 +2359,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 			window.clearTimeout(pending);
 			saveTimers.delete(sessionId);
 		}
+		delete saveStates[sessionId];
 		sessions.delete(sessionId);
 		const updatedSessions = project.sessions.filter(s => s.id !== sessionId);
 		const updatedProject: ProjectData = {
@@ -3233,6 +3319,12 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		}
 	}
 
+	/** Window blur: flush pending debounced saves now instead of waiting
+	 *  out the 800 ms timer (which a close inside that window would lose). */
+	function onWindowBlur() {
+		void flushPendingSaves();
+	}
+
 	/** Terminal state: flip reference statuses + attach the artifact (D1/D4). */
 	async function handleTaskTerminal(view: GenerationTaskView) {
 		await updateGenerationLog(view);
@@ -3554,6 +3646,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		// the event stream may have been throttled / the webview backgrounded —
 		// pull the authoritative view so the modal catches up.
 		window.addEventListener('focus', onWindowFocus);
+		window.addEventListener('blur', onWindowBlur);
 		// Close-app guard (D10): the backend blocks a window close while a
 		// generation task is live and tells us via `close-blocked`. Show the
 		// confirm dialog so the user can cancel the task(s) and close for real.
@@ -3566,12 +3659,28 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 				closeBlockedCount = (e.payload as number) ?? 0;
 				closeBlocked = true;
 			}).then((un) => closeBlockedUnlisten = un);
+			// Close flush (S4): with no generation active the backend lets
+			// the window close instantly, inside the 800 ms debounce window.
+			// Hold the FIRST close request, flush pending saves, then
+			// re-issue close(). The latch (`closeFlushed`) makes every later
+			// CloseRequested fall through untouched to the BACKEND
+			// generation guard — the close-blocked confirm flow is
+			// unchanged, and this handler never destroys the window.
+			void getCurrentWindow().onCloseRequested(async (e) => {
+				if (closeFlushed) return;
+				e.preventDefault();
+				await flushPendingSaves();
+				closeFlushed = true;
+				void getCurrentWindow().close();
+			}).then((un) => (closeFlushUnlisten = un));
 		}
 	});
 
 	onDestroy(() => {
 		window.removeEventListener('focus', onWindowFocus);
+		window.removeEventListener('blur', onWindowBlur);
 		closeBlockedUnlisten?.();
+		closeFlushUnlisten?.();
 			groupUnlisten?.();
 			groupUnlisten = null;
 			activeGroupId = null;
@@ -3611,6 +3720,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		onlayoutChange={handleLayoutChange}
 		providers={settings.providers}
 		providerStatus={providerStatus}
+		saveState={saveChipState}
 		providerLoading={providerLoading}
 		onopenprovidersettings={() => {
 			settingsTab = 'providers';

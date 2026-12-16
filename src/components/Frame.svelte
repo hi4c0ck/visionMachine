@@ -26,6 +26,7 @@
 		providers = null,
 		providerStatus = null,
 		providerLoading = false,
+		saveState = null,
 		onopenprovidersettings,
 		videoAspect = null,
 		isSessionVideo = false,
@@ -78,6 +79,9 @@
 		 * snapshot. Defaults to false for backward compatibility.
 		 */
 		providerLoading?: boolean;
+		/** Save state of the selected session for the topbar chip (S4).
+		 *  null = chip hidden (no session selected). */
+		saveState?: 'saved' | 'saving' | 'unsynced' | null;
 		/** Open the settings modal at the Providers tab. */
 		onopenprovidersettings?: () => void;
 		/**
@@ -425,6 +429,8 @@
 				</select>
 			</div>
 
+			{#if saveState}<span class="save-chip" data-state={saveState} role="status" aria-label={`Save state: ${saveState}`}><span class="save-dot" aria-hidden="true"></span>{saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving…' : 'Unsaved'}</span>{/if}
+
 			{#if providers && providerStatus && onopenprovidersettings}
 				<ProviderStatus {providers} providerStatus={providerStatus} loading={providerLoading} onopen={onopenprovidersettings} />
 			{/if}
@@ -710,6 +716,39 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* Save-state chip (S4): quiet sibling of the provider chip — same
+	   26px height, dot carries the state (gold only when unsaved). */
+	.save-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		height: 26px;
+		padding: 0 10px;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: var(--bg-tertiary);
+		color: var(--text-secondary);
+		font-size: 0.72rem;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		white-space: nowrap;
+	}
+	.save-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--text-muted, #6b6b80);
+		flex: none;
+	}
+	.save-chip[data-state='unsynced'] {
+		color: var(--text-primary);
+	}
+	.save-chip[data-state='unsynced'] .save-dot {
+		background: var(--gold, #d9a05b);
+	}
+	.save-chip[data-state='saving'] .save-dot {
+		background: var(--text-secondary);
 	}
 
 	.logo {
