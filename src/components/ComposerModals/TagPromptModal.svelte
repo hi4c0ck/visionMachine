@@ -13,7 +13,7 @@
 	import type { SubjectReference } from '$types';
 	import '../composer-modal.css';
 
-	let {
+		let {
 		sessionId,
 		pipeId,
 		segmentId,
@@ -21,6 +21,7 @@
 		tagType = 'scene',
 		prompt,
 		refs = [] as SubjectReference[],
+		anchored = false,
 		open = $bindable(false),
 		onConfirm,
 	} = $props<{
@@ -34,6 +35,10 @@
 		 *  footer next to Cancel/Confirm; "+" inserts the `[SubjectN]`
 		 *  token into the prompt, clicking a card previews it fullscreen. */
 		refs?: SubjectReference[];
+		/** S15 (§P1.10): render as an inline popover anchored inside the
+		 *  pipe (transparent overlay, frame pinned to the pipe's top)
+		 *  instead of a centered modal over a dimmed backdrop. */
+		anchored?: boolean;
 		open: boolean;
 		onConfirm: (prompt: string) => void;
 	}>();
@@ -140,11 +145,11 @@
 </script>
 
 {#if open}
-	<div class="modal-overlay" onclick={() => open = false} role="presentation">
+	<div class="modal-overlay" class:anchored onclick={() => open = false} role="presentation">
 		<!-- Fake frame: a 3x3 grid that reserves real cells for the icon
 		     ring, with the card in the center cell. Outer bounds come from
 		     the slot columns/rows, so the card is correctly inset. -->
-		<div class="tpm-frame" onclick={(e) => e.stopPropagation()}>
+		<div class="tpm-frame" class:anchored onclick={(e) => e.stopPropagation()}>
 			{#each icons as ic (ic.id)}
 				<button
 					class="tpm-icon"
@@ -241,6 +246,30 @@
 		grid-row: 2;
 		display: flex;
 		justify-content: center;
+	}
+
+	/* S15: anchored popover mode — transparent overlay filling the pipe,
+	   frame pinned to the pipe's top (over the timeline), compact ring. */
+	.modal-overlay.anchored {
+		position: absolute;
+		inset: 0;
+		background: transparent;
+		display: block;
+		overflow: hidden;
+		z-index: 30;
+	}
+	.tpm-frame.anchored {
+		position: absolute;
+		top: 6px;
+		left: 6px;
+		right: 6px;
+		grid-template-columns: 44px minmax(0, 1fr) 44px;
+		grid-template-rows: 44px minmax(0, auto) 44px;
+		gap: 8px;
+	}
+	.tpm-frame.anchored .tpm-icon {
+		width: 36px;
+		height: 36px;
 	}
 
 	.tpm-modal {

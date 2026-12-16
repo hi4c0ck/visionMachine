@@ -122,6 +122,14 @@
 	});
 
 	// eslint-disable-next-line @typescript-eslint/no-unused-vars
+	// S15 (§P1.10): X / backdrop / Esc = close-to-pill while busy (the run
+	// continues; the pill reopens), plain close when terminal.
+	const canCloseNow = $derived(!busy || task === null || ['done', 'error', 'cancelled'].includes(task.status));
+	function requestClose() {
+		if (busy) onMinimize?.();
+		else if (canCloseNow) onClose();
+	}
+
 	function statusLabel(status: GenerationTaskView['status']): string {
 		return status === 'running' ? 'running…' : status;
 	}
@@ -195,8 +203,14 @@
 	});
 </script>
 
+<svelte:window
+	onkeydown={(e: KeyboardEvent) => {
+		if (open && e.key === 'Escape') requestClose();
+	}}
+/>
+
 {#if open}
-	<div class="modal-overlay" role="presentation">
+	<div class="modal-overlay" role="presentation" onclick={() => requestClose()}>
 		<div
 			class="modal gen-progress-modal"
 			onclick={(e) => e.stopPropagation()}
@@ -212,6 +226,14 @@
 						<span class="modal-sub gen-models-sub">{headerModels.join(' · ')}</span>
 					{/if}
 				{/if}
+				<button
+					type="button"
+					class="gen-close"
+					onclick={() => requestClose()}
+					disabled={!busy && !canCloseNow}
+					aria-label={busy ? 'Close — run continues in background' : 'Close'}
+					title={busy ? 'Close — the run continues; click the pill to come back' : 'Close'}
+				>×</button>
 			</div>
 			<div class="modal-body">
 				{#if task}
@@ -387,6 +409,32 @@
 		background: color-mix(in srgb, var(--error-color, #f87171) 12%, transparent);
 	}
 
+	.gen-progress-modal {
+		position: relative;
+	}
+	.gen-close {
+		position: absolute;
+		top: 6px;
+		right: 8px;
+		width: 24px;
+		height: 24px;
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		background: var(--bg-tertiary);
+		color: var(--text-secondary);
+		font-size: 14px;
+		line-height: 1;
+		cursor: pointer;
+		padding: 0;
+	}
+	.gen-close:hover:not(:disabled) {
+		color: var(--text-primary);
+		border-color: var(--border-light);
+	}
+	.gen-close:disabled {
+		opacity: 0.4;
+		cursor: default;
+	}
 	.gen-eta-note {
 		margin: 6px 0 0;
 		font-size: 11px;

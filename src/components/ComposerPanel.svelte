@@ -1060,6 +1060,22 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 	<div class="composer-panel">
 	{#each pipes as pipe, pipeIdx (pipe.id)}
 		<div class="pipe" class:active={activePipeIdx === pipeIdx} use:pipeEl={pipeIdx} onclick={() => handlePipeSelect(pipeIdx)}>
+			<!-- S15: tag prompt edits inline as a popover anchored to this
+			     pipe (over its timeline) instead of a centered modal. -->
+			{#if showTagPromptModal && pipeIdx === activePipeIdx}
+				<TagPromptModal
+					anchored
+					sessionId={session?.id}
+					pipeId={pipe.id}
+					segmentId={editingSegmentId}
+					tagId={editingTagId}
+					tagType={editingTagType}
+					prompt={tagPrompt}
+					refs={pipe.subjectReferences ?? []}
+					bind:open={showTagPromptModal}
+					onConfirm={(p) => confirmTagPrompt(p)}
+				/>
+			{/if}
 			<!-- ═══ PIPE HEADER ═══ -->
 			<PipeHeader
 				{pipe}
@@ -1254,20 +1270,8 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 		/>
 	{/if}
 
-	<!-- ═══ TAG PROMPT MODAL ═══ -->
-	{#if activePipe}
-		<TagPromptModal
-			sessionId={session?.id}
-			pipeId={activePipe.id}
-			segmentId={editingSegmentId}
-			tagId={editingTagId}
-			tagType={editingTagType}
-			prompt={tagPrompt}
-			refs={activePipe.subjectReferences ?? []}
-			bind:open={showTagPromptModal}
-		onConfirm={(p) => confirmTagPrompt(p)}
-	/>
-{/if}
+	<!-- ═══ TAG PROMPT POPOVER ═══ S15: mounted anchored inside its pipe
+	     (see pipe template) — no longer a centered modal here. -->
 
 	<!-- ═══ GLOBAL / SOUND PROMPT MODAL ═══ -->
 	{#if activePipe}
@@ -1452,7 +1456,7 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 	/* Narrow pipes (final-presets rev2): cards must shrink with the shell —
 	   zones canvas and rows scale from the measured width, nothing forces
 	   a minimum content width that clips under the border. */
-	.pipe { min-width: 0; }
+	.pipe { min-width: 0; position: relative; }
 	.composer-panel { min-width: 0; }
 
 	/* S12: drag-and-drop import zones (keyframes row / subjects row /
