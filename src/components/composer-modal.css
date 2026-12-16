@@ -174,7 +174,9 @@
 }
 
 .modal-footer .btn-confirm,
-.modal-footer .btn-cancel {
+.modal-footer .btn-cancel,
+.discard-actions .btn-confirm,
+.discard-actions .btn-cancel {
 	padding: 10px 20px;
 	border-radius: 6px;
 	font-size: 13px;
@@ -182,7 +184,8 @@
 	border: none;
 }
 
-	.modal-footer .btn-confirm {
+	.modal-footer .btn-confirm,
+.discard-actions .btn-confirm {
 		background: var(--accent-color);
 		color: var(--text-inverse, #fff);
 		box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.16), inset -1px -1px 0 rgba(0, 0, 0, 0.5);
@@ -193,7 +196,8 @@
 	cursor: not-allowed;
 }
 
-.modal-footer .btn-cancel {
+.modal-footer .btn-cancel,
+.discard-actions .btn-cancel {
 	background: var(--bg-tertiary);
 	color: var(--text-primary);
 	border: 1px solid var(--border-color);

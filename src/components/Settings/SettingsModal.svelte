@@ -6,6 +6,7 @@
 	// hosts the ffmpeg path override (two-variant ship: tiny = user path).
 	import type { ProviderKind, ProviderSlot, Settings } from '$types';
 	import { getSettings, commitSettings } from '$lib/settings/store';
+	import { settingsDirty } from '$lib/settings/dirty';
 	import { frameGridForModel } from '$lib/frameMath';
 	import { reflowFrameGrid } from '$lib/composerStore';
 	import { flashToast } from '$lib/flashToast';
@@ -27,6 +28,7 @@
 	let tab = $state<'defaults' | 'providers' | 'tools'>('defaults');
 	let draft = $state<Settings>(getSettings());
 	let saving = $state(false);
+	let confirmDiscard = $state(false);
 
 	// Re-seed the draft on the closed→open TRANSITION only — edits are
 	// local until Save commits them to the shared store. (Seeding on
@@ -40,12 +42,13 @@
 		}
 		if (!wasOpen) {
 			draft = JSON.parse(JSON.stringify(getSettings()));
+			confirmDiscard = false;
 			wasOpen = true;
 		}
 		tab = initialTab;
 	});
 
-	const dirty = $derived(JSON.stringify(draft) !== JSON.stringify(getSettings()));
+	const dirty = $derived(settingsDirty(draft, getSettings()));
 
 	function setSlot(kind: ProviderKind, slot: ProviderSlot) {
 		draft.providers[kind] = slot;
@@ -55,12 +58,29 @@
 		mutator(draft);
 	}
 
+	// Every close path (overlay click, Cancel button, Escape) funnels
+	// through here. With unsaved edits — a typed API key above all — we
+	// ask first instead of silently discarding them (S3).
 	function cancel() {
+		if (saving) return;
+		if (dirty) {
+			confirmDiscard = true;
+			return;
+		}
+		confirmDiscard = false;
 		open = false;
 	}
 
 	function onKeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape') cancel();
+		if (e.key !== 'Escape') return;
+		// Escape while the confirm is up just dismisses the confirm
+		// (back to editing) — it must not fall through to cancel(),
+		// which would re-open it.
+		if (confirmDiscard) {
+			confirmDiscard = false;
+			return;
+		}
+		cancel();
 	}
 
 	async function save() {
@@ -81,6 +101,7 @@
 				await reflowFrameGrid(newVideoModel);
 			}
 			flashToast('Settings saved', 'info');
+			confirmDiscard = false;
 			open = false;
 		} catch (e) {
 			console.error('[SettingsModal] save failed:', e);
@@ -147,6 +168,19 @@
 					{saving ? 'Saving…' : 'Save'}
 				</button>
 			</div>
+
+			{#if confirmDiscard}
+				<div class="discard-layer" role="presentation">
+					<div class="discard-card" role="alertdialog" aria-modal="true" aria-labelledby="discard-title">
+						<h4 id="discard-title">Discard changes?</h4>
+						<p>You have unsaved settings changes. Closing will discard them — including any API key you just entered.</p>
+						<div class="discard-actions">
+							<button class="btn-cancel" onclick={() => { confirmDiscard = false; open = false; }}>Discard changes</button>
+							<button class="btn-confirm" onclick={() => (confirmDiscard = false)}>Keep editing</button>
+						</div>
+					</div>
+				</div>
+			{/if}
 		</div>
 	</div>
 {/if}
@@ -154,6 +188,7 @@
 <style>
 	/* Wider than the 480px composer modals; body scrolls when providers stack. */
 	.settings-modal {
+		position: relative;
 		max-width: 560px;
 	}
 
@@ -211,5 +246,47 @@
 
 	.save-hint:not(.show) {
 		visibility: hidden;
+	}
+
+	/* Discard confirmation (S3): dim layer over the whole settings modal.
+	   Visual only — no click handler; dismissal is via the card buttons
+	   or Escape (handled by the modal div's bubbled keydown). */
+	.discard-layer {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: rgba(8, 8, 12, 0.62);
+		border-radius: 12px;
+		z-index: 5;
+	}
+
+	.discard-card {
+		background: var(--bg-secondary);
+		border: 1px solid var(--border-light, #3a3a4a);
+		border-radius: 8px;
+		padding: 16px 18px;
+		max-width: 340px;
+		box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+	}
+
+	.discard-card h4 {
+		margin: 0 0 8px;
+		font-size: 0.95rem;
+		color: var(--text-primary, #fff);
+	}
+
+	.discard-card p {
+		margin: 0 0 14px;
+		font-size: 0.82rem;
+		line-height: 1.45;
+		color: var(--text-secondary, #a1a1aa);
+	}
+
+	.discard-actions {
+		display: flex;
+		justify-content: flex-end;
+		gap: 8px;
 	}
 </style>
