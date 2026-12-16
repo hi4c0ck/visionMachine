@@ -1134,6 +1134,7 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 					<KeyframesRow
 					{pipe}
 					maxKeyframes={MAX_KEYFRAMES}
+					sessionId={session.id}
 					aspect={sceneAspect}
 					mediaActive={activePipeIdx === pipeIdx}
 					onEditSlot={(slotIndex) => openKeyframeModal(pipeIdx, slotIndex)}
@@ -1151,6 +1152,7 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 					<SubjectRefsRow
 					{pipe}
 					maxSubjectRefs={MAX_SUBJECT_REFS}
+					sessionId={session.id}
 					aspect={sceneAspect}
 					mediaActive={activePipeIdx === pipeIdx}
 					onRemove={(refId) => handleRemoveSubjectRef(pipeIdx, refId)}

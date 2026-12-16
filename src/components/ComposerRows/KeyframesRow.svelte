@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { PipeRow, PipeKeyframe, KeyframeType } from '$types';
 	import { getVisibleKeyframeSlots } from '$lib/keyframeSlots';
+	import { listPieceHistory } from '$lib/pieceGeneration';
 	import { toMediaUrl, isLocalPath } from '$lib/mediaUrl';
 	import { refDotState, type RefDotState } from '$lib/refReadiness';
 	import ImageLightbox from '../ComposerModals/ImageLightbox.svelte';
@@ -20,8 +21,10 @@
 		containsWorking,
 		onRegenerate,
 		mediaActive = true,
+		sessionId = undefined,
 	} = $props<{
 		pipe: PipeRow;
+		sessionId?: string;
 		maxKeyframes: number;
 		onEditSlot: (slotIndex: number) => void;
 		onRemoveKeyframe: (kfId: string) => void;
@@ -78,6 +81,26 @@
 	// the full-resolution original (user-picked / new media before the thumbnail
 	// backfill runs have no sibling).
 	let kfOriginalTried = $state<Set<string>>(new Set());
+	// S16: per-piece generation-history counts (badges on chips). Keyed by
+	// ref id + current artifact so a fresh generation re-fetches; browser
+	// dev has no backend and simply stays badge-less.
+	let histCounts = $state<Record<string, number>>({});
+	let histAttempted = $state<Set<string>>(new Set());
+	$effect(() => {
+		if (!sessionId) return;
+		const sid = sessionId;
+		for (const kf of pipe.keyframes ?? []) {
+			const key = `${kf.id}:${kf.previewLocalPath ?? ''}`;
+			if (histAttempted.has(key)) continue;
+			histAttempted = new Set([...histAttempted, key]);
+			void listPieceHistory(sid, pipe.id, kf.id, 'keyframe')
+				.then((es) => {
+					if (es.length > 0) histCounts = { ...histCounts, [kf.id]: es.length };
+				})
+				.catch(() => {});
+		}
+	});
+
 	$effect(() => {
 		if (!mediaActive) return;
 		for (const kf of pipe.keyframes ?? []) {
@@ -299,6 +322,9 @@
 						<span class="kf-meta">
 							<span class="kf-label">k{kfNum}</span>
 							<span class="kf-type">{kfTypeLabel(kf)}</span>
+							{#if (histCounts[kf.id] ?? 0) > 1}
+								<span class="hist-badge" title="{histCounts[kf.id]} generations — open to compare / revert">×{histCounts[kf.id]}</span>
+							{/if}
 						</span>
 						<button
 							class="kf-del"

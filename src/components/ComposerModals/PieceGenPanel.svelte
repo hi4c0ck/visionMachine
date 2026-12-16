@@ -20,6 +20,7 @@
 	import {
 		generatePiece,
 		listPieceHistory,
+		comparePanes,
 		type PieceHistoryEntry,
 		type PieceKind,
 	} from '$lib/pieceGeneration';
@@ -104,6 +105,27 @@
 	let sourceRemote = $state<string | null>(null);
 	let history = $state<PieceHistoryEntry[]>([]);
 	let historyThumbs = $state<(string | null)[]>([]);
+
+	// S16: A/B compare — A is frozen at the saved generation when compare
+	// is toggled on; B follows the history-strip selection. "Use B" is
+	// the explicit revert (same persist path as a thumb click).
+	let compareOn = $state(false);
+	let compareBIdx = $state<number | null>(null);
+	let compareSavedLocal = $state('');
+	let compareSavedRemote = $state('');
+	const compareAB = $derived(comparePanes(history, compareSavedLocal, compareSavedRemote, compareBIdx));
+	function toggleCompare() {
+		compareOn = !compareOn;
+		if (compareOn) {
+			compareSavedLocal = initialLocal ?? generatedPath ?? '';
+			compareSavedRemote = initialRemote ?? generatedRemote ?? '';
+			compareBIdx = null;
+		}
+	}
+	function useCompareB() {
+		const b = compareAB.b;
+		if (b !== null) selectGeneration(history[b], b);
+	}
 
 	// Fullscreen zoom + pan preview of any piece image (click a preview →
 	// lightbox; double-click a history thumb works too).
@@ -391,15 +413,47 @@
 		</figure>
 	{/if}
 
+	{#if compareOn && compareAB.a !== null && compareAB.b !== null}
+		<div class="pg-compare">
+			<figure class="pg-preview">
+				<figcaption>A · current — {history[compareAB.a].model}{history[compareAB.a].ts ? ' · ' + new Date(history[compareAB.a].ts).toLocaleString() : ''}</figcaption>
+				<div class="pg-imgwrap">
+					{#if historyThumbs[compareAB.a]}
+						<img src={historyThumbs[compareAB.a]} alt="Current generation (A)" />
+					{:else}
+						<div class="pg-empty">…</div>
+					{/if}
+				</div>
+			</figure>
+			<figure class="pg-preview">
+				<figcaption>B · {history[compareAB.b].model}{history[compareAB.b].ts ? ' · ' + new Date(history[compareAB.b].ts).toLocaleString() : ''}</figcaption>
+				<div class="pg-imgwrap">
+					{#if historyThumbs[compareAB.b]}
+						<img src={historyThumbs[compareAB.b]} alt="History generation (B)" />
+					{:else}
+						<div class="pg-empty">…</div>
+					{/if}
+				</div>
+				<button type="button" class="pg-use-b" disabled={compareAB.a === compareAB.b} onclick={useCompareB} title="Revert to generation B">Use B (revert)</button>
+			</figure>
+		</div>
+	{/if}
+
 	{#if history.length > 0}
 		<div class="pg-history">
-			<span class="pg-history-label">History ({history.length}) · double-click to zoom</span>
+			<div class="pg-history-head">
+				<span class="pg-history-label">History ({history.length}) · double-click to zoom</span>
+				{#if history.length > 1}
+					<button type="button" class="pg-ab-toggle" class:pg-ab-on={compareOn} aria-pressed={compareOn} onclick={toggleCompare} title="Compare the saved generation (A) with a history entry (B)">A/B compare</button>
+				{/if}
+			</div>
 			<div class="pg-history-thumbs">
 				{#each history as h, i (h.localPath + ':' + h.ts)}
 					<button
 						class="pg-thumb"
 						class:pg-thumb-active={generatedUrl === historyThumbs[i]}
-						onclick={() => selectGeneration(h, i)}
+						class:pg-thumb-current={!!generatedPath && h.localPath === generatedPath}
+						onclick={() => { compareBIdx = i; selectGeneration(h, i); }}
 						ondblclick={() => historyThumbs[i] && openPreview(historyThumbs[i], `Generation ${i + 1}`)}
 						title="{h.model}{h.ts ? ' · ' + new Date(h.ts).toLocaleString() : ''}"
 						aria-label="Preview generation"
@@ -621,6 +675,59 @@
 		gap: 6px;
 		overflow-x: auto;
 		padding-bottom: 4px;
+	}
+
+	.pg-history-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.pg-ab-toggle {
+		flex: none;
+		padding: 3px 10px;
+		font-size: 11px;
+		border: 1px solid var(--border-color);
+		border-radius: 4px;
+		background: var(--bg-tertiary);
+		color: var(--text-secondary);
+		cursor: pointer;
+	}
+	.pg-ab-toggle:hover {
+		color: var(--text-primary);
+		border-color: var(--border-light, var(--border-color));
+	}
+	.pg-ab-toggle.pg-ab-on {
+		background: var(--bg-primary);
+		border-color: var(--border-color);
+		box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.55);
+		color: var(--text-primary);
+	}
+	.pg-compare {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 10px;
+	}
+	.pg-use-b {
+		margin-top: 6px;
+		padding: 5px 12px;
+		font-size: 12px;
+		border: 1px solid var(--accent-color);
+		border-radius: 4px;
+		background: transparent;
+		color: var(--accent-color);
+		cursor: pointer;
+	}
+	.pg-use-b:hover:not(:disabled) {
+		background: var(--accent-color);
+		color: var(--text-inverse, #fff);
+	}
+	.pg-use-b:disabled {
+		opacity: 0.45;
+		cursor: default;
+	}
+	.pg-thumb-current {
+		box-shadow: 0 0 0 2px var(--accent-color);
 	}
 
 	.pg-thumb {

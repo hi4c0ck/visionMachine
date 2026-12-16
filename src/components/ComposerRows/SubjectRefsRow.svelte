@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { PipeRow, SubjectReference, KeyframeType } from '$types';
 	import { toMediaUrl, isLocalPath } from '$lib/mediaUrl';
+	import { listPieceHistory } from '$lib/pieceGeneration';
 	import { refDotState, type RefDotState } from '$lib/refReadiness';
 	import ImageLightbox from '../ComposerModals/ImageLightbox.svelte';
 	import ChromeIcon from '../ChromeIcon.svelte';
@@ -20,8 +21,10 @@
 		containsWorking,
 		onRegenerate,
 		mediaActive = true,
+		sessionId = undefined,
 	} = $props<{
 		pipe: PipeRow;
+		sessionId?: string;
 		maxSubjectRefs: number;
 		onRemove: (refId: string) => void;
 		onAdd: () => void;
@@ -54,6 +57,26 @@
 	// (covers add AND in-place edit). Bounded (≤5 refs/pipe); the store's
 	// shared-array invariant (and its tests) stay untouched.
 	const refs = $derived((pipe.subjectReferences ?? []).map((r: SubjectReference) => ({ ...r })));
+
+	// S16: per-piece generation-history counts (badges on chips),-keyed by
+	// ref id + current artifact — mirrors KeyframesRow. Browser dev has
+	// no backend and simply stays badge-less.
+	let histCounts = $state<Record<string, number>>({});
+	let histAttempted = $state<Set<string>>(new Set());
+	$effect(() => {
+		if (!sessionId) return;
+		const sid = sessionId;
+		for (const sr of refs) {
+			const key = `${sr.id}:${sr.previewLocalPath ?? ''}`;
+			if (histAttempted.has(key)) continue;
+			histAttempted = new Set([...histAttempted, key]);
+			void listPieceHistory(sid, pipe.id, sr.id, 'subject')
+				.then((es) => {
+					if (es.length > 0) histCounts = { ...histCounts, [sr.id]: es.length };
+				})
+				.catch(() => {});
+		}
+	});
 	// The `visible` eye-mechanic is obsolete: every ref in the pipe renders and
 	// counts. Numbering + the add-button gate key off the total count.
 	const refNumber = $derived(refs.length);
@@ -299,6 +322,9 @@
 							<span class="sr-label">full</span>
 						{/if}
 						<span class="sr-type">{srTypeLabel(sr)}</span>
+						{#if (histCounts[sr.id] ?? 0) > 1}
+							<span class="hist-badge" title="{histCounts[sr.id]} generations — open to compare / revert">×{histCounts[sr.id]}</span>
+						{/if}
 					</span>
 					<button
 						class="sr-del"

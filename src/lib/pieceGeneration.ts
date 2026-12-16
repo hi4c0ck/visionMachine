@@ -88,6 +88,29 @@ export async function listPieceHistory(
   return Array.isArray(raw) ? (raw as PieceHistoryEntry[]) : [];
 }
 
+/** Indices of the two panes in the A/B history compare (S16): A = the
+ *  generation currently saved on the record (matched by local path, else
+ *  remote URL, else newest), B = the strip selection (else newest). */
+export interface ComparePanes {
+  a: number | null;
+  b: number | null;
+}
+
+export function comparePanes(
+  entries: PieceHistoryEntry[],
+  savedLocal: string,
+  savedRemote: string,
+  bIdx: number | null,
+): ComparePanes {
+  if (entries.length === 0) return { a: null, b: null };
+  let a = entries.findIndex(
+    (e) => (savedLocal !== '' && e.localPath === savedLocal) || (savedRemote !== '' && e.remoteUrl === savedRemote),
+  );
+  if (a < 0) a = 0;
+  const b = bIdx !== null && bIdx >= 0 && bIdx < entries.length ? bIdx : 0;
+  return { a, b };
+}
+
 /** One enumerable image artifact in a session (from the browser command). */
 export interface SessionImageEntry {
   /** Absolute on-disk path (read back via the media-root guards). */
