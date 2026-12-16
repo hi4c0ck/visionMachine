@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ProjectData, SessionData, TrashItem } from '$types';
   import type { OnboardingStep, OnboardingStepId } from '$lib/onboarding';
+  import { filterPanelProjects, recentPanelSessions, pinnedPanelEntries } from '$lib/panelNav';
   import { APP_CONSTANTS } from '$constants';
   import ChromeIcon from './ChromeIcon.svelte';
 
@@ -31,6 +32,9 @@
     createProjectSignal = 0,
     onstepaction,
     ondismissonboarding,
+    pinnedProjectIds = [],
+    pinnedSessionIds = [],
+    ontogglepin,
   } = $props<{
     projects: ProjectData[];
     selectedProjectId: string | null;
@@ -70,6 +74,12 @@
     onstepaction?: (id: OnboardingStepId) => void;
     /** S6: dismiss the checklist (Workspace persists the dismissal). */
     ondismissonboarding?: () => void;
+    /** S11: pinned project ids (Workspace owns persistence). */
+    pinnedProjectIds?: string[];
+    /** S11: pinned session ids. */
+    pinnedSessionIds?: string[];
+    /** S11: toggle a pin (Workspace persists). */
+    ontogglepin?: (kind: 'project' | 'session', id: string) => void;
   }>();
 
   // Modal state
@@ -157,6 +167,19 @@
   // purge; the panel only renders rows and emits intent).
   let trashOpen = $state(false);
 
+  // S11: library navigation — search filter, Pinned + Recent sections
+  // (collapsible, panel-local open state). All list derivations are pure
+  // helpers in $lib/panelNav; the panel only renders them.
+  let searchQuery = $state('');
+  let pinnedOpen = $state(true);
+  let recentOpen = $state(true);
+  const isSearching = $derived(searchQuery.trim().length > 0);
+  const filteredProjects = $derived(filterPanelProjects(projects, searchQuery));
+  const recentSessions = $derived(isSearching ? [] : recentPanelSessions(projects, 5));
+  const pinnedEntries = $derived(pinnedPanelEntries(projects, pinnedProjectIds, pinnedSessionIds));
+  const pinnedProjectIdSet = $derived(new Set(pinnedProjectIds));
+  const pinnedSessionIdSet = $derived(new Set(pinnedSessionIds));
+
   function handleRestoreTrashItem(item: TrashItem) {
     if (item.kind === 'project') onrestoreproject?.(item.id);
     else onrestoresession?.(item.id);
@@ -180,6 +203,24 @@
       <button class="add-btn" onclick={openCreateProject} title="Create Project">+</button>
     </span>
   </div>
+
+  <!-- S11: library search over project + session names. -->
+  {#if projects.length > 0}
+    <div class="panel-search">
+      <span class="search-icon"><ChromeIcon id="search" size={14} /></span>
+      <input
+        class="search-input"
+        type="text"
+        placeholder="Search projects and sessions"
+        aria-label="Search projects and sessions"
+        value={searchQuery}
+        oninput={(e) => (searchQuery = e.currentTarget.value)}
+      />
+      {#if searchQuery}
+        <button type="button" class="search-clear" aria-label="Clear search" onclick={() => (searchQuery = '')}>×</button>
+      {/if}
+    </div>
+  {/if}
 
   {#if onboardingSteps?.length}
     <div class="onboarding-card">
@@ -212,8 +253,72 @@
       </button>
     </div>
   {:else}
+    <!-- S11: Pinned + Recent quick-nav sections (hidden while searching;
+         the filter below becomes the only list). -->
+    {#if !isSearching && (pinnedEntries.projects.length > 0 || pinnedEntries.sessions.length > 0)}
+      <div class="nav-section">
+        <button type="button" class="nav-header" onclick={() => (pinnedOpen = !pinnedOpen)} aria-expanded={pinnedOpen}>
+          <span>Pinned</span>
+          <span class="nav-chevron" aria-hidden="true">{pinnedOpen ? '▾' : '▸'}</span>
+        </button>
+        {#if pinnedOpen}
+          {#each pinnedEntries.projects as project (project.id)}
+            <div
+              class="nav-row {selectedProjectId === project.id ? 'selected' : ''}"
+              role="button"
+              tabindex="0"
+              onclick={() => handleSelectProject(project.id)}
+              onkeydown={(e) => e.key === 'Enter' && handleSelectProject(project.id)}
+            >
+              <span class="nav-icon"><ChromeIcon id="proj-folder" size={16} /></span>
+              <span class="nav-name">{project.name}</span>
+              <span class="nav-meta">{project.sessions.length}</span>
+            </div>
+          {/each}
+          {#each pinnedEntries.sessions as entry (entry.session.id)}
+            <div
+              class="nav-row {selectedSessionId === entry.session.id ? 'selected' : ''}"
+              role="button"
+              tabindex="0"
+              onclick={() => handleSelectSession(entry.session.id)}
+              onkeydown={(e) => e.key === 'Enter' && handleSelectSession(entry.session.id)}
+            >
+              <span class="nav-icon"><ChromeIcon id="proj-reel" size={16} /></span>
+              <span class="nav-name">{entry.session.name}</span>
+              <span class="nav-meta">{entry.project.name}</span>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    {/if}
+
+    {#if !isSearching && recentSessions.length > 0}
+      <div class="nav-section">
+        <button type="button" class="nav-header" onclick={() => (recentOpen = !recentOpen)} aria-expanded={recentOpen}>
+          <span>Recent</span>
+          <span class="nav-chevron" aria-hidden="true">{recentOpen ? '▾' : '▸'}</span>
+        </button>
+        {#if recentOpen}
+          {#each recentSessions as entry (entry.session.id)}
+            <div
+              class="nav-row {selectedSessionId === entry.session.id ? 'selected' : ''}"
+              role="button"
+              tabindex="0"
+              title={entry.session.updatedAt ? `Updated ${new Date(entry.session.updatedAt).toLocaleString()}` : entry.session.name}
+              onclick={() => handleSelectSession(entry.session.id)}
+              onkeydown={(e) => e.key === 'Enter' && handleSelectSession(entry.session.id)}
+            >
+              <span class="nav-icon"><ChromeIcon id="proj-reel" size={16} /></span>
+              <span class="nav-name">{entry.session.name}</span>
+              <span class="nav-meta">{entry.project.name}</span>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    {/if}
+
     <div class="projects-list">
-      {#each projects as project (project.id)}
+      {#each filteredProjects as { project, sessions } (project.id)}
         <div
           class="project-item {selectedProjectId === project.id ? 'selected' : ''}"
           onclick={() => handleSelectProject(project.id)}
@@ -231,16 +336,18 @@
               title="Open folder"><ChromeIcon id="open-folder" size={16} /></button>
           {/if}
           {#if onexportproject}<button class="project-action-btn" disabled={exportBusyId === project.id} onclick={(e) => { e.stopPropagation(); onexportproject(project.id); }} title="Export project (.zip)"><ChromeIcon id="external" size={16} /></button>{/if}
+          {#if ontogglepin}<button class="project-action-btn pin-btn {pinnedProjectIdSet.has(project.id) ? 'pinned' : ''}" onclick={(e) => { e.stopPropagation(); ontogglepin('project', project.id); }} title={pinnedProjectIdSet.has(project.id) ? 'Unpin project' : 'Pin project'} aria-label={pinnedProjectIdSet.has(project.id) ? 'Unpin project' : 'Pin project'}><ChromeIcon id="pin" size={14} /></button>{/if}
           <button 
             class="delete-project-btn"
             onclick={(e) => { e.stopPropagation(); handleDeleteProject(project.id); }}
             title="Move to Trash"><ChromeIcon id="trash" size={14} /></button>
         </div>
         
-        <!-- Sessions for this project -->
-        {#if selectedProjectId === project.id}
+        <!-- Sessions for this project (forced open while searching so
+             session matches are reachable without selecting the project) -->
+        {#if isSearching || selectedProjectId === project.id}
           <div class="sessions-container">
-            {#each project.sessions as session (session.id)}
+            {#each sessions as session (session.id)}
               <div
                 class="session-item {selectedSessionId === session.id ? 'selected' : ''}"
                 onclick={() => handleSelectSession(session.id)}
@@ -272,6 +379,13 @@
                   placeholder="Session name"
                 />
                 <span class="session-action-cluster">
+                  {#if ontogglepin}
+                    <button
+                      class="session-action-btn pin-btn {pinnedSessionIdSet.has(session.id) ? 'pinned' : ''}"
+                      onclick={(e) => { e.stopPropagation(); ontogglepin('session', session.id); }}
+                      title={pinnedSessionIdSet.has(session.id) ? 'Unpin session' : 'Pin session'}
+                      aria-label={pinnedSessionIdSet.has(session.id) ? 'Unpin session' : 'Pin session'}><ChromeIcon id="pin" size={14} /></button>
+                  {/if}
                   {#if onopensessionfolder}
                     <button 
                       class="session-action-btn"
@@ -292,13 +406,18 @@
               </div>
             {/each}
             
+            {#if !isSearching}
             <button class="add-session-btn" onclick={() => handleAddSession(project.id)}>
               + Add Session
             </button>
+            {/if}
           </div>
         {/if}
       {/each}
     </div>
+    {#if isSearching && filteredProjects.length === 0}
+      <p class="search-empty">No matches for “{searchQuery.trim()}”</p>
+    {/if}
   {/if}
 
   <!-- S1 Trash: soft-deleted projects/sessions (restore or purge). -->
@@ -1114,5 +1233,139 @@
   .trash-restore-btn:hover {
     color: var(--text-primary);
     border-color: var(--accent);
+  }
+
+  /* S11: library search + Pinned/Recent quick-nav sections. */
+  .panel-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 10px 2px;
+    padding: 0 8px;
+    height: 28px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-tertiary);
+  }
+  .panel-search:focus-within {
+    border-color: var(--border-light);
+  }
+  .search-icon {
+    display: inline-flex;
+    color: var(--text-muted);
+    flex: none;
+  }
+  .search-input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text-primary);
+    font-size: 12px;
+    font-family: inherit;
+  }
+  .search-input::placeholder {
+    color: var(--text-muted);
+  }
+  .search-clear {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0;
+  }
+  .search-clear:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .search-empty {
+    margin: 10px 12px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .nav-section {
+    margin: 8px 10px 2px;
+  }
+  .nav-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 3px 2px;
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .nav-header:hover {
+    color: var(--text-secondary);
+  }
+  .nav-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+    border: 1px solid transparent;
+  }
+  .nav-row:hover {
+    background: var(--bg-hover);
+  }
+  .nav-row.selected {
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg-secondary));
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .nav-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--text-muted);
+    flex: none;
+  }
+  .nav-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nav-row.selected .nav-name {
+    color: var(--text-primary);
+  }
+  .nav-meta {
+    flex: none;
+    font-size: 10px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 72px;
+  }
+  /* Pinned = pressed-in well + full-opacity glyph (chrome-on canon);
+     unpinned sits quiet at reduced opacity. */
+  .pin-btn {
+    opacity: 0.45;
+  }
+  .pin-btn:hover {
+    opacity: 0.85;
+  }
+  .pin-btn.pinned {
+    opacity: 1;
+    background: var(--bg-primary);
+    box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.55);
   }
 </style>

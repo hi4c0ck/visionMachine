@@ -810,6 +810,45 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 			// Storage unavailable: dismissal lasts for this mount only.
 		}
 	}
+	// S11: pinned projects/sessions for the panel's Pinned section.
+	// Persisted per user in localStorage (same reactive-read pattern as
+	// the onboarding dismissal above); stale ids simply match nothing.
+	let pinnedProjectIds = $state<string[]>([]);
+	let pinnedSessionIds = $state<string[]>([]);
+	let pinnedFor = '';
+	$effect(() => {
+		if (!userName || pinnedFor === userName) return;
+		pinnedFor = userName;
+		try {
+			const raw = localStorage.getItem(`vm-pinned-${userName}`);
+			if (raw) {
+				const parsed = JSON.parse(raw);
+				pinnedProjectIds = Array.isArray(parsed?.projects) ? parsed.projects : [];
+				pinnedSessionIds = Array.isArray(parsed?.sessions) ? parsed.sessions : [];
+			}
+		} catch {
+			// Storage unavailable / corrupt: pins start empty this mount.
+		}
+	});
+	function togglePin(kind: 'project' | 'session', id: string) {
+		if (kind === 'project') {
+			pinnedProjectIds = pinnedProjectIds.includes(id)
+				? pinnedProjectIds.filter((x) => x !== id)
+				: [...pinnedProjectIds, id];
+		} else {
+			pinnedSessionIds = pinnedSessionIds.includes(id)
+				? pinnedSessionIds.filter((x) => x !== id)
+				: [...pinnedSessionIds, id];
+		}
+		try {
+			localStorage.setItem(
+				`vm-pinned-${userName}`,
+				JSON.stringify({ projects: pinnedProjectIds, sessions: pinnedSessionIds }),
+			);
+		} catch {
+			// Storage unavailable: pins last for this mount only.
+		}
+	}
 	async function handleOnboardingStep(id: OnboardingStepId) {
 		switch (id) {
 			case 'provider':
@@ -4162,6 +4201,9 @@ let closeFlushUnlisten: (() => void) | undefined;
 					onpurgeproject={handlePurgeProject}
 					onpurgesession={handlePurgeSession}
 					onboardingSteps={onboardingVisible ? onboardingSteps : undefined}
+				pinnedProjectIds={pinnedProjectIds}
+				pinnedSessionIds={pinnedSessionIds}
+				ontogglepin={togglePin}
 					createProjectSignal={createProjectSignal}
 					onstepaction={handleOnboardingStep}
 					ondismissonboarding={dismissOnboarding}
