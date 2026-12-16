@@ -110,11 +110,11 @@ test.describe('Settings', () => {
   test('provider status chip opens the modal at the Providers tab', async ({ page }) => {
     // The chip lives in the top bar; with the default (keyless) settings it
     // reports the unconfigured state. The key is the only missing field, so
-    // the label leads with "Key needed" (survives the chip's max-width
+    // the label leads with "Needs setup" (survives the chip's max-width
     // truncation) rather than the "Video: … missing" form.
     const chip = page.locator('.provider-chip');
     await expect(chip).toBeVisible();
-    await expect(chip).toContainText('Key needed');
+    await expect(chip).toContainText('Needs setup');
     await chip.click();
     const modal = page.locator('.settings-modal');
     await expect(modal).toBeVisible();

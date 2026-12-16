@@ -533,6 +533,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app::close_dismissed,
+            commands::app::open_url,
             commands::app::ui_heartbeat,
             commands::app::js_error_log,
             commands::app::memory_probe,

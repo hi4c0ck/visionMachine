@@ -6,6 +6,7 @@
 //! when the user explicitly chose "Keep working", and (b) ping renderer
 //! liveness so a dead webview is logged instead of misdiagnosed.
 
+use std::process::Command;
 use std::sync::atomic::Ordering;
 
 use tauri::State;
@@ -187,4 +188,100 @@ pub fn log_dashboard_line(state: State<'_, AppState>, message: String) {
     let line = message.chars().take(4000).collect::<String>();
     log::info!("[UI] RENDER: {}", line);
     state.dashboard.record_log_line(&format!("[UI] RENDER: {}", line));
+}
+
+/// Prefix of the only URL tree the help popover may open in the system
+/// browser: this project's own GitHub repo (guide / releases / issues).
+const OPEN_URL_PREFIX: &str = "https://github.com/hi4c0ck/visionMachine";
+
+/// Pure allowlist check for [`open_url`]: the URL must be exactly the repo
+/// root or continue past it at a path/query/fragment boundary (`/`, `#`,
+/// `?`). A bare `starts_with` would also accept a lookalike such as
+/// `…/visionMachine.evil.com`, so the boundary character is required.
+pub fn open_url_valid(url: &str) -> bool {
+    url == OPEN_URL_PREFIX
+        || url
+            .strip_prefix(OPEN_URL_PREFIX)
+            .is_some_and(|rest| rest.starts_with(['/', '#', '?']))
+}
+
+#[derive(serde::Deserialize)]
+pub struct OpenUrlInput {
+    pub url: String,
+}
+
+/// Open an allowlisted URL (help popover links) in the system browser via
+/// the platform opener. No opener plugin is registered, so this spawns the
+/// OS handler directly — the same pattern `open_data_folder` uses. Anything
+/// off the allowlist is refused, so a compromised renderer cannot turn this
+/// into an arbitrary-URL launcher.
+#[tauri::command]
+pub fn open_url(input: OpenUrlInput) -> Result<(), String> {
+    if !open_url_valid(&input.url) {
+        return Err(format!(
+            "Refusing to open non-allowlisted URL: {}",
+            input.url
+        ));
+    }
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", &input.url]);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(&input.url);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(&input.url);
+        c
+    };
+    cmd.spawn()
+        .map_err(|e| format!("Failed to open URL {}: {e}", input.url))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_url_valid_accepts_repo_tree() {
+        assert!(open_url_valid("https://github.com/hi4c0ck/visionMachine"));
+        assert!(open_url_valid(
+            "https://github.com/hi4c0ck/visionMachine#readme"
+        ));
+        assert!(open_url_valid(
+            "https://github.com/hi4c0ck/visionMachine/releases"
+        ));
+        assert!(open_url_valid(
+            "https://github.com/hi4c0ck/visionMachine/issues"
+        ));
+        assert!(open_url_valid(
+            "https://github.com/hi4c0ck/visionMachine?tab=readme"
+        ));
+    }
+
+    #[test]
+    fn open_url_valid_rejects_lookalikes() {
+        // Suffix glued onto the repo name is a different path segment.
+        assert!(!open_url_valid(
+            "https://github.com/hi4c0ck/visionMachine.evil.com"
+        ));
+        assert!(!open_url_valid(
+            "https://github.com/hi4c0ck/visionMachineX"
+        ));
+        // Plain http and other hosts are off-allowlist.
+        assert!(!open_url_valid(
+            "http://github.com/hi4c0ck/visionMachine"
+        ));
+        assert!(!open_url_valid("https://github.com/hi4c0ck/otherRepo"));
+        assert!(!open_url_valid("https://evil.example/phish"));
+        assert!(!open_url_valid(""));
+    }
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { APP_CONSTANTS } from '$constants';
+	import { invoke, isTauri } from '@tauri-apps/api/core';
 	import type { ProviderKind, Settings, SideStopRow, SideStops } from '$types';
 	import type { ProviderStatusSnapshot } from '$lib/settings/guards';
 	import ProviderStatus from './Settings/ProviderStatus.svelte';
@@ -121,6 +122,26 @@
 	];
 
 	let previewImage = $state<string | null>(null);
+
+	// Help popover (S7): links into this project's own GitHub repo. The
+	// Tauri `open_url` command allowlists exactly this tree; the browser
+	// fallback (dev / plain-web) uses window.open below.
+	const HELP_GUIDE_URL = 'https://github.com/hi4c0ck/visionMachine#readme';
+	const HELP_RELEASES_URL = 'https://github.com/hi4c0ck/visionMachine/releases';
+	const HELP_ISSUES_URL = 'https://github.com/hi4c0ck/visionMachine/issues';
+	let helpOpen = $state(false);
+	async function openHelpLink(url: string) {
+		helpOpen = false;
+		if (isTauri()) {
+			try {
+				await invoke('open_url', { input: { url } });
+				return;
+			} catch {
+				/* fall through to window.open */
+			}
+		}
+		window.open(url, '_blank', 'noopener,noreferrer');
+	}
 
 	// Top-panel video (D9): native <video> + a play/pause toggle. ffmpeg
 	// (poster extraction etc.) is explicitly deferred.
@@ -302,6 +323,12 @@
 		const videoPresent = video !== null;
 		if (!videoPresent) return;
 		function onKey(e: KeyboardEvent) {
+			// Help popover (S7) owns Escape first — before the form-control
+			// guard below, since focus may sit on the help/menu buttons.
+			if (e.key === 'Escape' && helpOpen) {
+				helpOpen = false;
+				return;
+			}
 			const t = e.target as HTMLElement | null;
 			if (
 				t &&
@@ -322,6 +349,28 @@
 		}
 		window.addEventListener('keydown', onKey);
 		return () => window.removeEventListener('keydown', onKey);
+	});
+
+	// Help popover (S7) dismissal — registered unconditionally (unlike the
+	// playback keydown above, which only exists while a video is loaded):
+	// Escape closes it, and a pointerdown anywhere outside .help-wrap
+	// closes it. The toggle button lives inside .help-wrap, so its own
+	// click is never treated as an outside click.
+	$effect(() => {
+		function onHelpKey(e: KeyboardEvent) {
+			if (e.key === 'Escape' && helpOpen) helpOpen = false;
+		}
+		function onHelpOutside(e: PointerEvent) {
+			if (helpOpen && !(e.target as HTMLElement).closest('.help-wrap')) {
+				helpOpen = false;
+			}
+		}
+		window.addEventListener('keydown', onHelpKey);
+		document.addEventListener('pointerdown', onHelpOutside);
+		return () => {
+			window.removeEventListener('keydown', onHelpKey);
+			document.removeEventListener('pointerdown', onHelpOutside);
+		};
 	});
 
 	// `videoLoading` tracks whether the <video> element has finished its first
@@ -446,6 +495,29 @@
 					<span class="kb-row"><b>Esc</b> {APP_CONSTANTS.strings.kbEsc}</span>
 				</span>
 			</button>
+
+			<!-- S7: help popover — guide / releases / issues links (via the
+			     allowlisted Tauri open_url command, window.open fallback)
+			     plus the keyboard layer and the app version. Dismissed by
+			     Escape, outside pointerdown, or choosing a link. -->
+			<span class="help-wrap">
+				<button type="button" class="help-btn" aria-label="Help" aria-haspopup="menu" aria-expanded={helpOpen} onclick={() => (helpOpen = !helpOpen)}><ChromeIcon id="info" size={14} /></button>
+				{#if helpOpen}
+					<div class="help-pop">
+						<button type="button" class="help-row" onclick={() => openHelpLink(HELP_GUIDE_URL)}>User guide</button>
+						<button type="button" class="help-row" onclick={() => openHelpLink(HELP_RELEASES_URL)}>What's new (releases)</button>
+						<button type="button" class="help-row" onclick={() => openHelpLink(HELP_ISSUES_URL)}>Report an issue</button>
+						<div class="help-divider" role="separator"></div>
+						<div class="help-kb">
+							<span class="kb-row"><b>← / →</b> {APP_CONSTANTS.strings.kbStep}</span>
+							<span class="kb-row"><b>Space</b> {APP_CONSTANTS.strings.kbPlay}</span>
+							<span class="kb-row"><b>Esc</b> {APP_CONSTANTS.strings.kbEsc}</span>
+						</div>
+						<div class="help-divider" role="separator"></div>
+						<div class="help-about">VisionMachine {APP_CONSTANTS.strings.version}</div>
+					</div>
+				{/if}
+			</span>
 		</div>
 
 		<WindowControls />
@@ -706,7 +778,9 @@
 		align-items: center;
 		gap: 10px;
 		min-width: 0;
-		overflow: hidden;
+		/* Visible (was hidden): the kb-hint and help popovers position
+		   absolutely below this row and would be clipped to its 26px box. */
+		overflow: visible;
 	}
 	.topbar-status :global(.provider-chip) {
 		min-width: 0;
@@ -1301,6 +1375,90 @@
 		color: var(--text-primary);
 		font-weight: 700;
 		margin-right: 6px;
+	}
+
+	/* S7 — help popover: mirrors the kb-hint icon button anatomy so the
+	   two topbar icon buttons match; the panel opens downward (top edge
+	   of the window) like .kb-pop. */
+	.help-wrap {
+		position: relative;
+		display: inline-flex;
+		flex: none;
+	}
+	.help-btn {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 26px;
+		height: 26px;
+		border-radius: 5px;
+		border: 1px solid var(--border);
+		background: transparent;
+		color: var(--text-muted);
+		font-size: 0.8rem;
+		cursor: pointer;
+		outline: none;
+		padding: 0;
+	}
+	.help-btn:hover,
+	.help-btn:focus {
+		color: var(--text-primary);
+		border-color: var(--border-light, var(--border));
+	}
+	.help-pop {
+		position: absolute;
+		top: calc(100% + 8px);
+		right: 0;
+		width: 248px;
+		padding: 6px;
+		background: var(--bg-elevated, var(--bg-secondary));
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+		z-index: 30;
+		display: flex;
+		flex-direction: column;
+	}
+	.help-row {
+		font: inherit;
+		text-align: left;
+		font-size: 12.5px;
+		padding: 7px 10px;
+		border: none;
+		border-radius: 5px;
+		background: transparent;
+		color: var(--text-primary);
+		cursor: pointer;
+	}
+	.help-row:hover {
+		background: var(--bg-hover);
+	}
+	.help-divider {
+		height: 1px;
+		background: var(--border);
+		margin: 5px 4px;
+	}
+	.help-kb {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		padding: 4px 10px;
+	}
+	.help-kb .kb-row {
+		font-size: 11px;
+		color: var(--text-secondary);
+		font-family: 'JetBrains Mono', monospace;
+	}
+	.help-kb .kb-row b {
+		color: var(--text-primary);
+		font-weight: 700;
+		margin-right: 6px;
+	}
+	.help-about {
+		padding: 4px 10px 6px;
+		font-size: 11px;
+		color: var(--text-muted);
 	}
 
 	/* Frame position readout (playback mode): top-right of the preview strip,

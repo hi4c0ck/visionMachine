@@ -402,12 +402,14 @@
 <style>
 	* { margin: 0; padding: 0; box-sizing: border-box; }
 
-	/* The RAM/leak/stall chip lives in the top-right corner of the workspace:
+	/* The RAM/leak/stall chip lives just below the top-right corner of the
+	   workspace (the 44px frame-top strip stays clear of it — the host
+	   previously sat on top of the kb-hint/help/window-control cluster):
 	   diagnostic, never in the layout flow (position:fixed so it can't
 	   reflow the composer or steal a click). */
 	.ram-chip-host {
 		position: fixed;
-		top: 6px;
+		top: 50px;
 		right: 10px;
 		z-index: 50;
 		opacity: 0.92;

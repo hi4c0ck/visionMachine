@@ -10,8 +10,8 @@
  *
  * 2. The provider status chip in the top bar reflects per-profile key state:
  *    - video key set (url + key + model all present) → green "ok" dot +
- *      "Agnes · <model>"
- *    - video key missing → red "error" dot + "Key needed · Agnes · <model>"
+ *      "Ready · Agnes · <model>"
+ *    - video key missing → red "error" dot + "Needs setup · Agnes · <model>"
  *
  *    The chip drives the primary generation gate: it mirrors the VIDEO provider
  *    (the one the engine requires). The tooltip lists the exact per-kind gaps
@@ -74,14 +74,14 @@ async function waitForChipSettled(page: Page) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 test.describe('Provider status chip', () => {
-  test('a fresh profile with no key shows "Key needed" (error dot)', async ({ page }) => {
+  test('a fresh profile with no key shows "Needs setup" (error dot)', async ({ page }) => {
     // Like the "Vlad" profile in the DB: no keys set anywhere.
     await login(page, 'vlad-e2e');
     await waitForChipSettled(page);
 
     const chip = page.locator('.provider-chip');
     await expect(chip).toHaveClass(/error/);
-    await expect(chip).toContainText('Key needed');
+    await expect(chip).toContainText('Needs setup');
     // All three kinds report their gap in the tooltip.
     const title = await chip.getAttribute('title') ?? '';
     expect(title).toContain('text');
@@ -100,7 +100,7 @@ test.describe('Provider status chip', () => {
     // default) all present → configured → green ok dot, "Agnes · <model>".
     await expect(chip).toHaveClass(/ok/);
     await expect(chip).toContainText('Agnes');
-    await expect(chip).not.toContainText('Key needed');
+    await expect(chip).not.toContainText('Needs setup');
     // The tooltip still names the image + text gaps (they have no keys) but
     // the video line is gone from the missing set.
     const title = await chip.getAttribute('title') ?? '';
@@ -127,7 +127,7 @@ test.describe('Provider status chip', () => {
     await expect(chip).toHaveClass(/ok/);
   });
 
-  test('clearing the video key flips the chip back to "Key needed"', async ({ page }) => {
+  test('clearing the video key flips the chip back to "Needs setup"', async ({ page }) => {
     await login(page, 'clear-e2e');
     await saveVideoKey(page, 'sk-will-clear');
     await waitForChipSettled(page);
@@ -138,7 +138,7 @@ test.describe('Provider status chip', () => {
     await saveVideoKey(page, '');
     await waitForChipSettled(page);
     await expect(chip).toHaveClass(/error/);
-    await expect(chip).toContainText('Key needed');
+    await expect(chip).toContainText('Needs setup');
   });
 });
 

@@ -106,13 +106,14 @@
 	);
 	const presetLabel = $derived(getPreset(video.preset)?.label ?? video.preset);
 
-	// Label: settled state → `Preset · Model`. When NOT, lead with the gap so
-	// the critical part survives the chip's max-width truncation (a
-	// "model-name … key needed" label got cut to just the model name, which a
-	// fresh user read as "ready"). The dot color carries the severity below.
+	// Label: lead with the readiness state so the critical part survives
+	// the chip's max-width truncation — a "Needs setup · …" prefix stays
+	// readable where a trailing "… key needed" got cut to just the model
+	// name, which a fresh user read as "ready". Settled state leads with
+	// "Ready · Preset · Model". The dot color carries the severity below.
 	// While the active profile's settings are still loading, the snapshot is
 	// the default-seeded one — asserting key presence off it would flash a
-	// false "Key needed" on startup for a fully configured profile. Render
+	// false "Needs setup" on startup for a fully configured profile. Render
 	// a neutral state instead (P6b). The load settles via notifyChanges,
 	// which re-runs this whole block with the real snapshot.
 	const videoGaps = $derived(gapsFor('video'));
@@ -124,10 +125,10 @@
 		loading
 			? 'Loading…'
 			: videoOk
-				? `${presetLabel} · ${videoModelName}`
+				? `Ready · ${presetLabel} · ${videoModelName}`
 				: videoKeyGap
-					? `Key needed · ${presetLabel} · ${videoModelName}`
-					: `Video: ${videoGaps.join(' + ')} missing`,
+					? `Needs setup · ${presetLabel} · ${videoModelName}`
+					: `Needs setup · video ${videoGaps.join(' + ')} missing`,
 	);
 
 	// Severity for the dot: a keyless video provider is a HARD block on any
@@ -186,7 +187,7 @@
 		font-size: 0.72rem;
 		font-family: inherit;
 		cursor: pointer;
-		transition: all var(--transition-fast);
+		transition: color var(--transition-fast), border-color var(--transition-fast);
 		max-width: 240px;
 	}
 
