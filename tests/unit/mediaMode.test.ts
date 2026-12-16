@@ -5,7 +5,7 @@
  * precheck.
  */
 import { describe, it, expect } from 'vitest';
-import { effectiveMediaMode, mediaLockMismatch, pipeMediaContent, videoRatiosForOrientation, effectiveVideoAspect } from '../../src/lib/settings/mediaMode';
+import { effectiveMediaMode, mediaLockMismatch, pipeMediaContent, videoRatiosForOrientation, effectiveVideoAspect, cropScopeState } from '../../src/lib/settings/mediaMode';
 import { pipePrechecks } from '../../src/lib/settings/prechecks';
 import type { ModelSpec, PipeKeyframe, PipeRow, SessionData, SubjectReference } from '../../src/types';
 
@@ -102,6 +102,27 @@ describe('effectiveMediaMode — mirror of Rust seconds_mode_wire', () => {
     expect(effectiveMediaMode(pipeWith({ mediaMode: 'reference' }), undefined)).toBe('reference');
     expect(effectiveMediaMode(pipeWith({ mediaMode: 'keyframes' }), { modes: [] })).toBe('keyframe');
   });
+
+  it('text lock wins even with content when the model supports text (S9)', () => {
+    const texty = { modes: ['text', 'keyframes'] };
+    expect(
+      effectiveMediaMode(
+        pipeWith({ mediaMode: 'text', keyframes: [kf(1)], subjectReferences: [subj(1)] }),
+        texty,
+      ),
+    ).toBe('text');
+  });
+
+  it('text lock gates to keyframe then reference when text is unsupported (S9)', () => {
+    expect(
+      effectiveMediaMode(pipeWith({ mediaMode: 'text', keyframes: [kf(1)] }), { modes: ['keyframes', 'reference'] }),
+    ).toBe('keyframe');
+    expect(
+      effectiveMediaMode(pipeWith({ mediaMode: 'text', subjectReferences: [subj(1)] }), { modes: ['reference'] }),
+    ).toBe('reference');
+    // No rules: the stored text lock is the whole story.
+    expect(effectiveMediaMode(pipeWith({ mediaMode: 'text' }), undefined)).toBe('text');
+  });
 });
 
 describe('mediaLockMismatch', () => {
@@ -110,6 +131,26 @@ describe('mediaLockMismatch', () => {
     expect(mediaLockMismatch(pipeWith({ mediaMode: 'keyframes', subjectReferences: [subj(1)] }), { modes: ['keyframes', 'reference'] })).toBe(true);
     // No rules → no mismatch possible.
     expect(mediaLockMismatch(pipeWith({ mediaMode: 'keyframes' }), undefined)).toBe(false);
+    // S9: an honoured text lock matches; a gated-away text lock mismatches.
+    expect(mediaLockMismatch(pipeWith({ mediaMode: 'text' }), { modes: ['text'] })).toBe(false);
+    expect(mediaLockMismatch(pipeWith({ mediaMode: 'text', keyframes: [kf(1)] }), { modes: ['keyframes'] })).toBe(true);
+  });
+});
+
+describe('cropScopeState — per-pipe crop override vs session (S10)', () => {
+  it('inherits the session value when there is no override', () => {
+    expect(cropScopeState(null, 'fit')).toEqual({ effective: 'fit', hasOverride: false, diverged: false });
+    expect(cropScopeState(undefined, 'top')).toEqual({ effective: 'top', hasOverride: false, diverged: false });
+  });
+
+  it('diverged only when an override exists AND differs from the session', () => {
+    expect(cropScopeState('fit', 'center')).toEqual({ effective: 'fit', hasOverride: true, diverged: true });
+    expect(cropScopeState('center', 'center')).toEqual({ effective: 'center', hasOverride: true, diverged: false });
+  });
+
+  it('defaults a missing session crop to center', () => {
+    expect(cropScopeState(null, null)).toEqual({ effective: 'center', hasOverride: false, diverged: false });
+    expect(cropScopeState('exact', undefined).diverged).toBe(true);
   });
 });
 

@@ -19,7 +19,7 @@ import type { SideStopRow } from '$types';
 	import ComposeSelectModal from './ComposerModals/ComposeSelectModal.svelte';
 	import SettingsModal from './Settings/SettingsModal.svelte';
 	import ConfirmDeleteModal from './ConfirmDeleteModal.svelte';
-	import type { ProjectData, SessionData, PipeRow, ComposerFocus, ProjectFile, GenerationTaskView, Settings, GenerationLogEntry, GenerationLogPiece, ResolutionPreset, Orientation, MediaMode, TrashItem, TagType } from '$types';
+	import type { ProjectData, SessionData, PipeRow, ComposerFocus, ProjectFile, GenerationTaskView, Settings, GenerationLogEntry, GenerationLogPiece, ResolutionPreset, Orientation, MediaMode, TrashItem, TagType, CropMode } from '$types';
 	import { getMaxFramesForResolution, RESOLUTION_DIMS } from '$types';
 	import { APP_CONSTANTS } from '$constants';
 	import { flashToast } from '$lib/flashToast';
@@ -41,7 +41,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	import { pipeEvent, tripEffect, logComponentEndpoint } from '$lib/pipelineDiag';
 	import { setDashExtra } from '$lib/dashStore';
 	import { migratePipe, attachLastGeneration, markRefStatus, attachGeneratedImage } from '$lib/composerStore';
-	import { hydrateSessions, setOnUpdate, loadSession, saveSession, sessions, composerStore, undo, redo, canUndo, canRedo, updateFPS, updateResolution, updateOrientation, updateCropMode, updateVideoRatio, setMediaMode } from '$lib/composerStore';
+	import { hydrateSessions, setOnUpdate, loadSession, saveSession, sessions, composerStore, undo, redo, canUndo, canRedo, updateFPS, updateResolution, updateOrientation, updateCropMode, updateVideoRatio, setMediaMode, takeMediaModeCoercions, setPipeCropOverride } from '$lib/composerStore';
 		import { getSettings, loadSettings, setOnSettingsChange, unregisterSettingsChange, knownResolution, knownOrientation, logGeneration, getGenerationLog, getPreset, getModel, resolveSpecs, pipePrechecks, getProfileId, getProviderStatus, isSettingsLoading } from '$lib/settings';
 		import { generationFailureMessage, stageErrorLines } from '$lib/generationErrors';
 	import { computeSessionVideoLayout, localFrameForPipe as localFrameForPipeLib, pipeStartForPipe as pipeStartForPipeLib } from '$lib/sessionVideoLayout';
@@ -1758,6 +1758,9 @@ let closeFlushUnlisten: (() => void) | undefined;
 					}));
 				projects = parsed;
 				hydrateSessions(parsed.flatMap((p: any) => p.sessions));
+				// S9: boot-time browser hydrate also normalizes (and may
+				// coerce media modes) — surface those coercions here too.
+				reportMediaCoercions();
 				
 				const savedProject = localStorage.getItem(`vm-selected-project-${userName}`);
 				const savedSession = localStorage.getItem(`vm-selected-session-${userName}`);
@@ -2332,6 +2335,16 @@ let closeFlushUnlisten: (() => void) | undefined;
 		}
 	});
 
+	// S9: surface media-mode coercions collected during load normalization
+	// (unknown stored mode -> 'keyframes') instead of swallowing them
+	// silently. Drains the store collector, so repeat calls are no-ops.
+	function reportMediaCoercions() {
+		const coerced = takeMediaModeCoercions();
+		if (coerced.length > 0) {
+			flashToast(`Unsupported media mode on ${coerced.join(', ')} — switched to Keyframes`, 'info');
+		}
+	}
+
 	async function handleSessionSelect(sessionId: string) {
 		const foundProject = projects.find(p =>
 			p.sessions.some(s => s.id === sessionId)
@@ -2372,6 +2385,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 					touchSession(sessionId);
 					markSessionLoaded(sessionId);
 					saveProjects();
+					reportMediaCoercions();
 				} else {
 					// Backend load failed (no Tauri backend in browser/E2E mode, or
 					// the composer row doesn't exist yet). Fall back to the local
@@ -2383,6 +2397,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 							hydrateSessions([local as any]);
 							touchSession(sessionId);
 							markSessionLoaded(sessionId);
+							reportMediaCoercions();
 						}
 					}
 				}
@@ -4204,7 +4219,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 				{workingRefs}
 				onRefSaved={recheckRef}
 				videoModel={videoModelSpec}
-				onmediamodechange={(pipeId: string, mode: 'keyframes' | 'reference') => {
+				onmediamodechange={(pipeId: string, mode: MediaMode) => {
 					if (selectedSession) void setMediaMode(selectedSession.id, pipeId, mode);
 				}}
 				onRunningChange={(b: boolean) => (directorRunning = b)}
@@ -4244,6 +4259,9 @@ let closeFlushUnlisten: (() => void) | undefined;
 				onresolutionchange={handleResolutionChange}
 				onorientationchange={handleOrientationChange}
 				oncropmodechange={handleCropModeChange}
+				oncropoverridechange={(pipeId: string, mode: CropMode | null) => {
+					if (selectedSession) void setPipeCropOverride(selectedSession.id, pipeId, mode);
+				}}
 				onvideoratiochange={handleVideoRatioChange}
 				sessionVideo={toolsSessionVideo}
 				sessionVideoStale={sessionVideoStale}

@@ -2,7 +2,7 @@
 // Handles pipe CRUD operations
 
 import type { PipeService, ServiceResult } from './interfaces';
-import type { SessionData, PipeRow, CropMode } from '$types';
+import type { SessionData, PipeRow, CropMode, MediaMode } from '$types';
 import {
   validatePipeLength,
   validateQValue,
@@ -140,7 +140,7 @@ export class PipeServiceImpl implements PipeService {
     return { errors: [] };
   }
 
-  async setMediaMode(_sessionId: string, pipeId: string, mode: 'keyframes' | 'reference'): Promise<ServiceResult> {
+  async setMediaMode(_sessionId: string, pipeId: string, mode: MediaMode): Promise<ServiceResult> {
     const pipe = this.getPipe(this.session, pipeId);
     if (pipe) {
       pipe.mediaMode = mode;

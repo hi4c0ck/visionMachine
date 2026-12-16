@@ -80,7 +80,7 @@ import CutPanel from './CutPanel.svelte';
 		workingRefs: Set<string>;
 		onRefSaved: (pipeId: string, refId: string) => void;
 		videoModel: ModelSpec | null;
-		onmediamodechange: (pipeId: string, mode: 'keyframes' | 'reference') => void;
+		onmediamodechange: (pipeId: string, mode: 'keyframes' | 'reference' | 'text') => void;
 		// child → parent events
 		onRunningChange: (running: boolean) => void;
 		onMetaChange: (meta: { extractSections: number; stale: boolean }) => void;

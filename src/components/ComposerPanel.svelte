@@ -123,14 +123,30 @@ import { flashToast } from '$lib/flashToast';
 		showToggle: boolean;
 		effMode: 'keyframes' | 'reference' | 'text';
 		/** The stored lock, independent of model capabilities — the toggle's source of truth. */
-		locked: 'keyframes' | 'reference';
+		locked: 'keyframes' | 'reference' | 'text';
 		/** Effective wire mode will cross-fall away from the lock (deploy runs the other kind or text). */
 		downgraded: boolean;
 	} {
 		const media = videoModel?.media;
-		const locked: 'keyframes' | 'reference' = pipe.mediaMode === 'reference' ? 'reference' : 'keyframes';
+		const locked: 'keyframes' | 'reference' | 'text' =
+			pipe.mediaMode === 'reference'
+				? 'reference'
+				: pipe.mediaMode === 'text'
+					? 'text'
+					: 'keyframes';
 		if (!media || media.modes.length === 0 || media.dual || media.sharedArray) {
-			return { showKf: true, showSubjects: true, showToggle: false, effMode: locked, locked, downgraded: false };
+			// S9: a text lock hides both media rows on any model class
+			// (dynamic row visibility); the toggle appears as the escape
+			// hatch back to a media kind.
+			const textLocked = locked === 'text';
+			return {
+				showKf: !textLocked,
+				showSubjects: !textLocked,
+				showToggle: textLocked,
+				effMode: locked,
+				locked,
+				downgraded: false,
+			};
 		}
 		const eff = effectiveMediaMode(pipe, media);
 		const effMode: 'keyframes' | 'reference' | 'text' =
@@ -143,7 +159,9 @@ import { flashToast } from '$lib/flashToast';
 		return {
 			showKf: locked === 'keyframes',
 			showSubjects: locked === 'reference',
-			showToggle: media.modes.length > 1,
+			// Text-locked pipes always get the toggle (escape hatch) even on
+			// single-mode models whose modes list has one entry.
+			showToggle: media.modes.length > 1 || locked === 'text',
 			effMode,
 			locked,
 			downgraded: effMode !== locked,
@@ -151,7 +169,7 @@ import { flashToast } from '$lib/flashToast';
 	}
 
 
-	async function handleMediaModeChange(pipe: PipeRow, mode: 'keyframes' | 'reference') {
+	async function handleMediaModeChange(pipe: PipeRow, mode: 'keyframes' | 'reference' | 'text') {
 		if (!session?.id) return;
 		const result = await setMediaModeAction(session.id, pipe.id, mode);
 		if (result.errors.length > 0) flashToast(`Failed to set media mode: ${result.errors.join(', ')}`);
@@ -963,7 +981,7 @@ import { flashToast } from '$lib/flashToast';
 			{#if mediaState(pipe).downgraded}
 				<div class="media-downgrade-note" role="note"
 					title="This pipe has no media in the locked kind — deploy sends the other kind (or text) instead. Add media of the locked kind or switch the mode.">
-					<span class="media-downgrade-mark" aria-hidden="true">·</span> {mediaState(pipe).locked === 'keyframes' ? 'Keyframes' : 'Subjects'} locked but empty here → ships as {mediaState(pipe).effMode === 'text' ? 'text-only' : mediaState(pipe).effMode === 'keyframes' ? 'keyframes' : 'reference'}
+					<span class="media-downgrade-mark" aria-hidden="true">·</span> {mediaState(pipe).locked === 'text' ? `Text locked → ships as ${mediaState(pipe).effMode === 'keyframes' ? 'keyframes' : 'reference'} (this model has no text mode)` : `${mediaState(pipe).locked === 'keyframes' ? 'Keyframes' : 'Subjects'} locked but empty here → ships as ${mediaState(pipe).effMode === 'text' ? 'text-only' : mediaState(pipe).effMode === 'keyframes' ? 'keyframes' : 'reference'}`}
 				</div>
 			{/if}
 			{#if mediaState(pipe).showToggle}
@@ -983,6 +1001,16 @@ import { flashToast } from '$lib/flashToast';
 						class:active={mediaState(pipe).locked === 'reference'}
 						onclick={() => handleMediaModeChange(pipe, 'reference')}>
 						Reference
+					</button>
+					<!-- S9: Text segment — always offered in the toggle (the
+					     engine resolves text content-aware; the downgrade note
+					     above explains when the model can't send it). -->
+					<button
+						type="button"
+						class="media-opt"
+						class:active={mediaState(pipe).locked === 'text'}
+						onclick={() => handleMediaModeChange(pipe, 'text')}>
+						Text
 					</button>
 				</div>
 			{/if}

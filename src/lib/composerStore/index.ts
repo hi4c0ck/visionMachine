@@ -14,7 +14,7 @@ import type {
   MigrationService,
   SubjectReferenceService,
 } from './interfaces';
-import type { SessionData, PipeRow, PipeLastGeneration, GenerationStatus, KeyframeType, CropMode } from '$types';
+import type { SessionData, PipeRow, PipeLastGeneration, GenerationStatus, KeyframeType, CropMode, MediaMode } from '$types';
 
 // ── Service Implementations ──────────────────────────────────────────────────
 
@@ -67,6 +67,11 @@ let onUpdateCallback: ((sessionId: string) => void) | null = null;
 class ComposerStoreImpl implements ComposerStore {
   sessions = sessions;
   unsynced = unsynced;
+
+  /** Pipe names whose stored mediaMode was unknown and got coerced to
+   *  'keyframes' during a load/hydrate normalization (guide §P1.9).
+   *  Drained by the UI via takeMediaModeCoercions() to toast once. */
+  private mediaModeCoercions: string[] = [];
 
   private services: {
     pipes: PipeService;
@@ -267,11 +272,17 @@ class ComposerStoreImpl implements ComposerStore {
     return { errors: [] };
   }
 
-  async setMediaMode(sessionId: string, pipeId: string, mode: 'keyframes' | 'reference'): Promise<ServiceResult> {
+  async setMediaMode(sessionId: string, pipeId: string, mode: MediaMode): Promise<ServiceResult> {
     const s = this.getService(sessionId);
     const result = await s.pipes.setMediaMode(sessionId, pipeId, mode);
     if (result.errors.length === 0) this.notifyUpdate(sessionId);
     return result;
+  }
+
+  takeMediaModeCoercions(): string[] {
+    const drained = this.mediaModeCoercions;
+    this.mediaModeCoercions = [];
+    return drained;
   }
 
   async setTrimBoundary(sessionId: string, pipeId: string, on: boolean): Promise<ServiceResult> {
@@ -743,7 +754,7 @@ class ComposerStoreImpl implements ComposerStore {
       if (result.session) {
         // Session-level fields + every pipe, so the store copy is always
         // render-safe regardless of the on-disk shape.
-        normalizeSession(result.session);
+        normalizeSession(result.session, (name) => this.mediaModeCoercions.push(name));
         // One-time: link already-generated image artifacts back onto their
         // keyframes/subjects from the media-tree log (runs before the first
         // render so the chips show thumbnails on the next app run).
@@ -759,7 +770,7 @@ class ComposerStoreImpl implements ComposerStore {
           // preview + `last_generation` flip to the recovered local clip.
           const reloaded = await this.services.session.load(sessionId);
           if (reloaded.session) {
-            normalizeSession(reloaded.session);
+            normalizeSession(reloaded.session, (name) => this.mediaModeCoercions.push(name));
             Object.assign(result.session, reloaded.session);
           }
         }
@@ -902,7 +913,7 @@ class ComposerStoreImpl implements ComposerStore {
 
   async hydrateSessions(sessionList: any[]): Promise<void> {
     for (const session of sessionList) {
-      normalizeSession(session as SessionData);
+      normalizeSession(session as SessionData, (name) => this.mediaModeCoercions.push(name));
       // PHASE 1: only insert sessions NOT already in the store — prevents
       // tree index shells (pipes: []) from clobbering real composer data
       // that loadSession / update* / attach* already populated.
@@ -939,6 +950,7 @@ export const updateC = composerStore.updateC.bind(composerStore);
 export const setPipeLength = composerStore.setPipeLength.bind(composerStore);
 export const reflowFrameGrid = composerStore.reflowFrameGrid.bind(composerStore);
 export const setMediaMode = composerStore.setMediaMode.bind(composerStore);
+export const takeMediaModeCoercions = composerStore.takeMediaModeCoercions.bind(composerStore);
 export const setTrimBoundary = composerStore.setTrimBoundary.bind(composerStore);
 export const setPipeCropOverride = composerStore.setPipeCropOverride.bind(composerStore);
 export const addGlobalElement = composerStore.addGlobalElement.bind(composerStore);

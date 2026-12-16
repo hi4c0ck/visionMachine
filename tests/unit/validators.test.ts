@@ -92,3 +92,51 @@ describe('normalizePipe', () => {
     expect(pipe.cValue).toBe(7);
   });
 });
+
+describe('normalizePipe mediaMode coercion (S9)', () => {
+  it('keeps text/reference/keyframes locks without reporting', () => {
+    const reported: string[] = [];
+    const onCoerced = (name: string) => reported.push(name);
+    const text = normalizePipe({ id: 'p1', name: 'T', mediaMode: 'text' } as unknown as PipeRow, onCoerced);
+    const ref = normalizePipe({ id: 'p2', name: 'R', mediaMode: 'reference' } as unknown as PipeRow, onCoerced);
+    const kf = normalizePipe({ id: 'p3', name: 'K', mediaMode: 'keyframes' } as unknown as PipeRow, onCoerced);
+    expect(text.mediaMode).toBe('text');
+    expect(ref.mediaMode).toBe('reference');
+    expect(kf.mediaMode).toBe('keyframes');
+    expect(reported).toEqual([]);
+  });
+
+  it('coerces an unknown stored mode to keyframes and reports the pipe name', () => {
+    const reported: string[] = [];
+    const pipe = normalizePipe(
+      { id: 'p1', name: 'Hero', mediaMode: 'frames' } as unknown as PipeRow,
+      (name) => reported.push(name),
+    );
+    expect(pipe.mediaMode).toBe('keyframes');
+    expect(reported).toEqual(['Hero']);
+  });
+
+  it('does not report legacy absent modes (default is not a coercion)', () => {
+    const reported: string[] = [];
+    const pipe = normalizePipe(
+      { id: 'p1', name: 'Legacy' } as unknown as PipeRow,
+      (name) => reported.push(name),
+    );
+    expect(pipe.mediaMode).toBe('keyframes');
+    expect(reported).toEqual([]);
+  });
+
+  it('normalizeSession forwards media-mode coercions', () => {
+    const reported: string[] = [];
+    const session = makeSession({
+      pipes: [
+        { id: 'p1', name: 'Alpha', mediaMode: 'bogus' } as unknown as PipeRow,
+        { id: 'p2', name: 'Beta', mediaMode: 'text' } as unknown as PipeRow,
+      ],
+    });
+    normalizeSession(session, (name) => reported.push(name));
+    expect(session.pipes[0].mediaMode).toBe('keyframes');
+    expect(session.pipes[1].mediaMode).toBe('text');
+    expect(reported).toEqual(['Alpha']);
+  });
+});

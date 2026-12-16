@@ -432,12 +432,14 @@ fn shape_image_gen(spec: &ModelSpecWire, ctx: &StageContext) -> Value {
 ///
 /// Rule (catalog "Mode rules" + Q7):
 /// 1. Flag wins when present: `"keyframes"` -> `"keyframe"`,
-///    `"reference"` -> `"reference"`.
+///    `"reference"` -> `"reference"`, `"text"` -> `"text"` (an explicit
+///    text lock — S9 — is a first-class flag value).
 /// 2. Absent / unknown flag -> derive from content: subjects with content ->
 ///    `"reference"`; else keyframes with content -> `"keyframe"`; else
 ///    `"text"`.
 /// 3. Gate on `spec.media.modes` when it is present and non-empty: an
-///    unsupported preferred mode falls back (reference -> keyframe -> text).
+///    unsupported preferred mode falls back (reference -> keyframe -> text;
+///    text -> keyframe -> reference -> text).
 /// 4. Downgrade when the mode's media kind has no content: before dropping
 ///    to `"text"`, cross-fall to the OTHER media kind when it has content
 ///    AND the model supports it (keyframe + no frames + settled subjects ->
@@ -455,10 +457,12 @@ fn seconds_mode_wire(spec: &ModelSpecWire, ctx: &StageContext) -> &'static str {
         .iter()
         .any(|u| u.kind == "subject" && !u.primary.is_empty());
 
-    // 1. Flag wins; 2. content is the fallback.
+    // 1. Flag wins; 2. content is the fallback. An explicit "text" lock
+    // (S9) is a first-class flag value, like the media kinds.
     let preferred = match ctx.media_mode.as_deref() {
         Some("keyframes") => "keyframe",
         Some("reference") => "reference",
+        Some("text") => "text",
         _ => {
             if has_subjects {
                 "reference"
@@ -486,11 +490,13 @@ fn seconds_mode_wire(spec: &ModelSpecWire, ctx: &StageContext) -> &'static str {
     let mut mode = preferred;
     if !supported(mode) {
         // reference unsupported -> try keyframe -> text; keyframe
-        // unsupported -> text (keyframe content is not silently re-cast).
-        mode = if supported("keyframe") && preferred == "reference" {
-            "keyframe"
-        } else {
-            "text"
+        // unsupported -> text (keyframe content is not silently re-cast);
+        // text unsupported -> keyframe -> reference -> text.
+        mode = match preferred {
+            "reference" if supported("keyframe") => "keyframe",
+            "text" if supported("keyframe") => "keyframe",
+            "text" if supported("reference") => "reference",
+            _ => "text",
         };
     }
 
@@ -982,6 +988,70 @@ mod tests {
         assert_eq!(p["mode"], "text");
         assert!(p.get("first_frame").is_none());
         assert!(p.get("last_frame").is_none());
+    }
+
+    #[test]
+    fn seconds_text_lock_sends_text_even_with_content() {
+        // S9: an explicit "text" lock is a first-class flag — even with
+        // keyframe/subject content settled upstream, the wire mode stays
+        // text and no media fields are emitted.
+        let mut spec = seconds_spec();
+        spec.media.as_mut().unwrap().modes = vec!["text".into()];
+        let c = ctx(|c| {
+            c.media_mode = Some("text".into());
+            c.upstream = vec![
+                up("keyframe", "k1", "https://a.com/k1.png"),
+                up("subject", "s1", "https://a.com/s1.png"),
+            ];
+        });
+        let p = shape_request(&spec, &c).unwrap();
+        assert_eq!(p["mode"], "text");
+        assert!(p.get("first_frame").is_none());
+        assert!(p.get("images").is_none());
+    }
+
+    #[test]
+    fn seconds_text_lock_falls_back_to_keyframe_when_unsupported() {
+        // S9 gate: text lock on a keyframes/reference-only model falls
+        // back to keyframe (the seconds_spec default modes), not to an
+        // unsupported text wire.
+        let c = ctx(|c| {
+            c.media_mode = Some("text".into());
+            c.upstream = vec![
+                up("keyframe", "k1", "https://a.com/k1.png"),
+                up("keyframe", "k2", "https://a.com/k2.png"),
+            ];
+        });
+        let p = shape_request(&seconds_spec(), &c).unwrap();
+        assert_eq!(p["mode"], "keyframe");
+        assert_eq!(p["first_frame"], "https://a.com/k1.png");
+    }
+
+    #[test]
+    fn seconds_text_lock_falls_back_to_reference_when_keyframe_unsupported() {
+        let mut spec = seconds_spec();
+        spec.media.as_mut().unwrap().modes = vec!["reference".into()];
+        let c = ctx(|c| {
+            c.media_mode = Some("text".into());
+            c.upstream = vec![up("subject", "s1", "https://a.com/s1.png")];
+        });
+        let p = shape_request(&spec, &c).unwrap();
+        assert_eq!(p["mode"], "reference");
+        assert_eq!(p["images"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn seconds_text_lock_no_media_rules_sends_text() {
+        // Unknown model (no media rules): the stored flag is the whole
+        // story — a text lock sends text.
+        let mut spec = seconds_spec();
+        spec.media = None;
+        let c = ctx(|c| {
+            c.media_mode = Some("text".into());
+            c.upstream = vec![];
+        });
+        let p = shape_request(&spec, &c).unwrap();
+        assert_eq!(p["mode"], "text");
     }
 
     #[test]

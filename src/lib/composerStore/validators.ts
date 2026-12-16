@@ -160,10 +160,13 @@ export function reindexPipes(pipes: any[]): void {
  * is normalized. Composes normalizePipe — safe to run in place on any
  * session object (store hydration, localStorage legacy data, backend maps).
  */
-export function normalizeSession(session: SessionData): SessionData {
+export function normalizeSession(
+  session: SessionData,
+  onMediaModeCoerced?: (pipeName: string) => void,
+): SessionData {
   if (!session.name) session.name = 'Session';
   if (!Array.isArray(session.pipes)) session.pipes = [];
-  for (const pipe of session.pipes) normalizePipe(pipe);
+  for (const pipe of session.pipes) normalizePipe(pipe, onMediaModeCoerced);
   if (!Number.isFinite(session.fps) || (session.fps as number) <= 0) session.fps = 24;
   // Missing resolution defaults to the orientation's generation preset
   // (placeholder — provider settings will own these values later).
@@ -186,7 +189,10 @@ export function normalizeSession(session: SessionData): SessionData {
   return session;
 }
 
-export function normalizePipe(pipe: PipeRow): PipeRow {
+export function normalizePipe(
+  pipe: PipeRow,
+  onMediaModeCoerced?: (pipeName: string) => void,
+): PipeRow {
   // Ensure structural arrays exist (legacy sessions may lack them).
   if (!Array.isArray(pipe.keyframes)) pipe.keyframes = [];
   if (!Array.isArray(pipe.subjectReferences)) pipe.subjectReferences = [];
@@ -203,9 +209,18 @@ export function normalizePipe(pipe: PipeRow): PipeRow {
     pipe.id = crypto.randomUUID();
   }
   if (!pipe.name) pipe.name = 'Pipe';
-  // Media mode (docs/agnes-model-catalog.md, Q7): legacy pipes default to
-  // 'keyframes'; any unknown value coerces back.
-  if (pipe.mediaMode !== 'reference') pipe.mediaMode = 'keyframes';
+  // Media mode (docs/agnes-model-catalog.md, Q7): 'keyframes' / 'reference'
+  // / 'text' are valid locks; legacy pipes default to 'keyframes'. A present
+  // but UNKNOWN stored value coerces back to 'keyframes' and is REPORTED via
+  // onMediaModeCoerced so the UI can toast it instead of swallowing it
+  // silently (guide §P1.9). Absent values just default — not a coercion.
+  const rawMode = pipe.mediaMode as unknown;
+  if (rawMode !== 'reference' && rawMode !== 'text' && rawMode !== 'keyframes') {
+    pipe.mediaMode = 'keyframes';
+    if (rawMode !== undefined && rawMode !== null && rawMode !== '') {
+      onMediaModeCoerced?.(pipe.name || 'Pipe');
+    }
+  }
 
   // Ensure each element has a valid id so keys/stores don't get 'undefined'.
   for (const el of pipe.elements as any[]) {

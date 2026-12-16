@@ -10,7 +10,7 @@
 // is selected on deploy, and so a locked-but-empty kind is visible to the
 // user instead of silently re-sent by the engine.
 
-import type { ModelMedia, PipeRow, ModelSpec, SessionData } from '$types';
+import type { ModelMedia, PipeRow, ModelSpec, SessionData, CropMode } from '$types';
 import { effectiveTargetDims, targetDimsLabel } from '$types';
 import { knownResolution, knownOrientation } from './guards';
 import { APP_CONSTANTS } from '$constants';
@@ -33,11 +33,13 @@ export function pipeMediaContent(pipe: PipeRow): { keyframes: number; subjects: 
 /**
  * Resolve the effective wire mode for a deploy, mirroring Rust's
  * `seconds_mode_wire` rule:
- * 1. Flag (stored mode) wins when present and supported by the model.
+ * 1. Flag (stored mode) wins when present and supported by the model —
+ *    including an explicit 'text' lock (S9).
  * 2. Absent/unknown flag -> derive from content (subjects -> reference,
  *    else keyframes -> keyframe, else text).
  * 3. Gate on `media.modes` when present and non-empty: an unsupported
- *    preferred mode falls back (reference -> keyframe -> text).
+ *    preferred mode falls back (reference -> keyframe -> text;
+ *    text -> keyframe -> reference -> text).
  * 4. Downgrade when the mode's kind has no content: cross-fall to the
  *    OTHER kind when it has content AND the model supports it; else text.
  *
@@ -48,14 +50,19 @@ export function effectiveMediaMode(
   pipe: PipeRow,
   media?: ModelMedia | null,
 ): EffectiveMediaMode {
-  const stored: 'keyframes' | 'reference' = pipe.mediaMode === 'reference' ? 'reference' : 'keyframes';
+  const stored: EffectiveMediaMode =
+    pipe.mediaMode === 'reference'
+      ? 'reference'
+      : pipe.mediaMode === 'text'
+        ? 'text'
+        : 'keyframe';
   const { keyframes, subjects } = pipeMediaContent(pipe);
   const hasKf = keyframes > 0;
   const hasSubs = subjects > 0;
 
-  // 1. + 2. Preferred mode: flag wins; absent flag derives from content.
-  let preferred: EffectiveMediaMode =
-    stored === 'keyframes' ? 'keyframe' : 'reference';
+  // 1. + 2. Preferred mode: the stored lock wins (incl. an explicit 'text'
+  // lock); absent/unknown flag derives down to keyframes above.
+  let preferred: EffectiveMediaMode = stored;
 
   	const noRules = !media || !Array.isArray(media.modes) || media.modes.length === 0;
   if (noRules) return preferred;
@@ -69,9 +76,13 @@ export function effectiveMediaMode(
     );
   let mode: EffectiveMediaMode = supported(preferred)
     ? preferred
-    : supported('keyframe') && preferred === 'reference'
+    : preferred === 'reference' && supported('keyframe')
       ? 'keyframe'
-      : 'text';
+      : preferred === 'text' && supported('keyframe')
+        ? 'keyframe'
+        : preferred === 'text' && supported('reference')
+          ? 'reference'
+          : 'text';
 
   // 4. Downgrade when the mode's kind has no content.
   if (mode === 'keyframe' && !hasKf) {
@@ -93,8 +104,37 @@ export function mediaLockMismatch(
   media?: ModelMedia | null,
 ): boolean {
   const eff = effectiveMediaMode(pipe, media);
-  const stored: EffectiveMediaMode = pipe.mediaMode === 'reference' ? 'reference' : 'keyframe';
+  const stored: EffectiveMediaMode =
+    pipe.mediaMode === 'reference'
+      ? 'reference'
+      : pipe.mediaMode === 'text'
+        ? 'text'
+        : 'keyframe';
   return eff !== stored;
+}
+
+/**
+ * Per-pipe crop scope resolution (guide §P1.8): the session crop mode is
+ * the default; a pipe may carry an explicit override (`cropOverride`) for
+ * the session-video compose. `diverged` = an override exists AND differs
+ * from the session value — the inspector surfaces it with an amber dot
+ * instead of silently writing one scope while the user looks at the other.
+ */
+export interface CropScopeState {
+  /** Value the inspector select should show (override ?? session). */
+  effective: CropMode;
+  hasOverride: boolean;
+  diverged: boolean;
+}
+
+export function cropScopeState(
+  pipeCrop: CropMode | null | undefined,
+  sessionCrop: CropMode | null | undefined,
+): CropScopeState {
+  const session: CropMode = sessionCrop ?? 'center';
+  const hasOverride = pipeCrop !== null && pipeCrop !== undefined;
+  const effective: CropMode = hasOverride ? pipeCrop : session;
+  return { effective, hasOverride, diverged: hasOverride && effective !== session };
 }
 
 // ── 0012 Phase 4: per-piece image size-mode helpers ─────────────────────────

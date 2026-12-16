@@ -407,7 +407,7 @@ export interface PipeRow {
   /** Media mode for this pipe (docs/agnes-model-catalog.md, Q7). Default
    *  'keyframes'. Drives keyframes/subject-refs row visibility per the
    *  configured video model's media capabilities. */
-  mediaMode?: 'keyframes' | 'reference';
+  mediaMode?: 'keyframes' | 'reference' | 'text';
   /** Experimental "compose pipes" boundary-trim: when ON (and the master
    *  settings gate experimental.composePipes is on) the session-video compose
    *  drops one 8n+1 keyframe interval off this pipe's clip head so the

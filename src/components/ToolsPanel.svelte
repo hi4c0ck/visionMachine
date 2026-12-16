@@ -6,7 +6,7 @@
 	import { effectiveTargetDims } from '$types';
 	import { getPreset, modelsFor } from '$lib/settings/catalog';
 	import { unlockVerified } from '$lib/settings/guards';
-	import { availableResolutionsForModel, videoRatiosForOrientation, effectiveVideoAspect } from '$lib/settings/mediaMode';
+	import { availableResolutionsForModel, videoRatiosForOrientation, effectiveVideoAspect, cropScopeState } from '$lib/settings/mediaMode';
 	import { getSettings, setOnSettingsChange, unregisterSettingsChange } from '$lib/settings/store';
 	import { onMount } from 'svelte';
 	import ChromeIcon from './ChromeIcon.svelte';
@@ -30,6 +30,7 @@
 		onresolutionchange,
 		onorientationchange,
 		oncropmodechange,
+		oncropoverridechange,
 		onvideoratiochange,
 		sessionVideoStale = false,
 		unsynced = false,
@@ -66,6 +67,8 @@
 		onorientationchange?: (orientation: string) => void;
 		/** 0012: session video-normalization crop mode. */
 		oncropmodechange?: (cropMode: string) => void;
+		/** S10: per-pipe crop override (null = inherit the session value). */
+		oncropoverridechange?: (pipeId: string, mode: CropMode | null) => void;
 		/** 0012: session video aspect-ratio override (a model limits.ratios
 		 *  entry, e.g. "21:9"; null = reset to orientation-derived default). */
 		onvideoratiochange?: (ratio: string | null) => void;
@@ -225,6 +228,13 @@
 	}
 
 	const focusedPipe = $derived(findPipe(focus.level === 'project' ? undefined : (focus as any).pipeId));
+	// S10 (§P1.8): inspector write scope. The VIDEO SETTINGS fields always
+	// write the SESSION — even while the user is focused inside a pipe —
+	// which used to be silent. The section header chip + scope note make
+	// the scope explicit; crop method additionally carries a per-pipe
+	// override (cropScopeState) with an amber dot on divergence.
+	const isPipeScope = $derived(focus.level === 'pipe' || focus.level === 'segment' || focus.level === 'tag');
+	const cropScope = $derived(cropScopeState(focusedPipe?.cropOverride, session?.cropMode));
 	const focusedSegment = $derived(
 		focus.level === 'segment' ? findSegment(focusedPipe, (focus as any).segmentId) :
 		focus.level === 'tag' ? findSegment(focusedPipe, (focus as any).segmentId) : null
@@ -497,9 +507,22 @@
 
 	<!-- ═══ VIDEO SETTINGS (dense 2×2 field grid) ═══════════════════════ -->
 	<section class="tp-sec">
-		<div class="sec-head"><span class="sec-title">{APP_CONSTANTS.strings.settings}</span></div>
+		<div class="sec-head">
+			<span class="sec-title">{APP_CONSTANTS.strings.settings}</span>
+			{#if session}
+				<!-- S10 (§P1.8): explicit write scope — these fields always write
+				     the session, even while focused inside a pipe. -->
+				<span class="scope-chip" title="These settings write to the session. Crop method can be overridden per pipe.">Editing: Session</span>
+				{#if cropScope.diverged}
+					<span class="amber-dot" title="Active pipe crop override differs from the session value" aria-label="Crop override diverges from session"></span>
+				{/if}
+			{/if}
+		</div>
 
 		{#if session}
+			{#if isPipeScope && focusedPipe}
+				<p class="scope-note">Viewing {focusedPipe.name || 'pipe'} — settings below apply to the whole session. Crop method has a per-pipe override.</p>
+			{/if}
 			<div class="set-body">
 				<div class="set-grid">
 					<label class="set-field">
@@ -562,8 +585,12 @@
 					<span class="set-lab">Crop method</span>
 					<select
 						class="set-select"
-						value={session.cropMode ?? 'center'}
-						onchange={(e) => oncropmodechange?.(e.currentTarget.value as CropMode)}>
+						value={cropScope.effective}
+						onchange={(e) => {
+							const v = e.currentTarget.value as CropMode;
+							if (isPipeScope && focusedPipe) oncropoverridechange?.(focusedPipe.id, v);
+							else oncropmodechange?.(v);
+						}}>
 						<option value="center">Center crop</option>
 						<option value="fit">Fit (letterbox)</option>
 						<option value="top">Top crop</option>
@@ -572,6 +599,20 @@
 						<option value="none">Auto (center if mixed)</option>
 					</select>
 					</label>
+
+					<!-- S10: explicit per-pipe crop scope actions (only when an
+					     override exists). Apply writes the session value;
+					     Use-session-value clears the override (inherit). -->
+					{#if isPipeScope && focusedPipe && cropScope.hasOverride}
+						<div class="crop-scope-actions">
+							{#if cropScope.diverged}
+								<span class="amber-dot" aria-hidden="true"></span>
+								<span class="crop-diverged-note">Pipe override differs from session</span>
+								<button type="button" class="crop-scope-btn" onclick={() => oncropmodechange?.(cropScope.effective)}>Apply to session</button>
+							{/if}
+							<button type="button" class="crop-scope-btn" onclick={() => oncropoverridechange?.(focusedPipe.id, null)}>Use session value</button>
+						</div>
+					{/if}
 
 				</div>
 		{:else}
@@ -1154,6 +1195,55 @@
 		font-size: 11px;
 		font-weight: 600;
 		color: var(--text-muted);
+	}
+	/* S10 (§P1.8): explicit inspector write scope. */
+	.scope-chip {
+		margin-left: auto;
+		font-size: 10.5px;
+		font-weight: 600;
+		padding: 2px 8px;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--bg-tertiary);
+		color: var(--text-secondary);
+		white-space: nowrap;
+	}
+	.scope-note {
+		padding: 0 12px 8px;
+		font-size: 11px;
+		color: var(--text-muted);
+	}
+	.amber-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--warning-color, #fbbf24);
+		flex: none;
+	}
+	.crop-scope-actions {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin-top: 8px;
+	}
+	.crop-diverged-note {
+		font-size: 11px;
+		color: var(--text-secondary);
+	}
+	.crop-scope-btn {
+		height: 22px;
+		padding: 0 8px;
+		border-radius: 6px;
+		border: 1px solid var(--border);
+		background: transparent;
+		color: var(--text-secondary);
+		font-size: 11px;
+		font-weight: 500;
+		cursor: pointer;
+	}
+	.crop-scope-btn:hover {
+		background: var(--bg-hover);
+		color: var(--text-primary);
 	}
 	/* The "sends 16:9" echo — one line, value in the accent mono. */
 	.set-size-hint {

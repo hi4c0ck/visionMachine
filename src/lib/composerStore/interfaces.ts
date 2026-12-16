@@ -17,6 +17,7 @@ import type {
   KeyframeType,
   GenerationStatus,
   PipeLastGeneration,
+  MediaMode,
 } from '$types';
 
 // ── Result Type ───────────────────────────────────────────────────────────────
@@ -41,7 +42,7 @@ export interface PipeService {
   updateC(sessionId: string, pipeId: string, cValue: number): Promise<ServiceResult>;
   /** Switch the pipe's media mode (docs/agnes-model-catalog.md, Q7). Drives
    *  keyframes/subject-refs row visibility per the video model's media caps. */
-  setMediaMode(sessionId: string, pipeId: string, mode: 'keyframes' | 'reference'): Promise<ServiceResult>;
+  setMediaMode(sessionId: string, pipeId: string, mode: MediaMode): Promise<ServiceResult>;
   /** Experimental "compose pipes" boundary-trim switch (per-pipe). */
   setTrimBoundary(sessionId: string, pipeId: string, on: boolean): Promise<ServiceResult>;
   setLength(sessionId: string, pipeId: string, frames: number): Promise<ServiceResult>;
@@ -234,4 +235,8 @@ export interface ComposerStore {
   redo(sessionId: string): boolean;
   canUndo(sessionId: string): boolean;
   canRedo(sessionId: string): boolean;
+  /** Drain pipe names whose stored mediaMode was coerced to 'keyframes'
+   *  during load/hydrate normalization (guide §P1.9) — the UI toasts them
+   *  once instead of the coercion happening silently. */
+  takeMediaModeCoercions(): string[];
 }
