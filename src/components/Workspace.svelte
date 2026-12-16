@@ -43,7 +43,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	import { migratePipe, attachLastGeneration, markRefStatus, attachGeneratedImage } from '$lib/composerStore';
 	import { hydrateSessions, setOnUpdate, loadSession, saveSession, sessions, composerStore, undo, redo, canUndo, canRedo, updateFPS, updateResolution, updateOrientation, updateCropMode, updateVideoRatio, setMediaMode, takeMediaModeCoercions, setPipeCropOverride } from '$lib/composerStore';
 		import { getSettings, loadSettings, setOnSettingsChange, unregisterSettingsChange, knownResolution, knownOrientation, logGeneration, getGenerationLog, getPreset, getModel, resolveSpecs, pipePrechecks, getProfileId, getProviderStatus, isSettingsLoading } from '$lib/settings';
-		import { generationFailureMessage, stageErrorLines } from '$lib/generationErrors';
+		import { generationFailureMessage, stageErrorLines, plainFailureFor, buildDiagnosticsBundle } from '$lib/generationErrors';
 	import { computeSessionVideoLayout, localFrameForPipe as localFrameForPipeLib, pipeStartForPipe as pipeStartForPipeLib } from '$lib/sessionVideoLayout';
 	import { ICONS_BY_TAG_TYPE, type AtlasIcon } from '$lib/promptIcons';
 	import TagPromptModal from './ComposerModals/TagPromptModal.svelte';
@@ -849,6 +849,71 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 			// Storage unavailable: pins last for this mount only.
 		}
 	}
+	// S13: panel layout — resizable + collapsible side panels, persisted
+	// per user in localStorage (vm-layout-<userName>; reactive read with
+	// the same empty-userName latch pattern as pins/onboarding). Widths
+	// feed CSS vars on .workspace-body (--left-w / --tools-w).
+	const PANEL_LIMITS = { left: [180, 400], right: [232, 460] } as const;
+	let leftPanelW = $state(240);
+	let rightPanelW = $state(264);
+	let leftCollapsed = $state(false);
+	let rightCollapsed = $state(false);
+	let layoutFor = '';
+	function clampPanelW(v: number, lo: number, hi: number): number {
+		return Math.min(hi, Math.max(lo, Math.round(v)));
+	}
+	$effect(() => {
+		if (!userName || layoutFor === userName) return;
+		layoutFor = userName;
+		try {
+			const raw = localStorage.getItem(`vm-layout-${userName}`);
+			if (raw) {
+				const p = JSON.parse(raw);
+				if (typeof p.leftW === 'number') leftPanelW = clampPanelW(p.leftW, ...PANEL_LIMITS.left);
+				if (typeof p.rightW === 'number') rightPanelW = clampPanelW(p.rightW, ...PANEL_LIMITS.right);
+				leftCollapsed = !!p.leftCollapsed;
+				rightCollapsed = !!p.rightCollapsed;
+			}
+		} catch {
+			// Storage unavailable / corrupt: defaults stand.
+		}
+	});
+	function persistLayout() {
+		try {
+			localStorage.setItem(
+				`vm-layout-${userName}`,
+				JSON.stringify({ leftW: leftPanelW, rightW: rightPanelW, leftCollapsed, rightCollapsed }),
+			);
+		} catch {
+			// Storage unavailable: layout lasts for this mount only.
+		}
+	}
+	function toggleLeftCollapsed() {
+		leftCollapsed = !leftCollapsed;
+		persistLayout();
+	}
+	function toggleRightCollapsed() {
+		rightCollapsed = !rightCollapsed;
+		persistLayout();
+	}
+	function startPanelDrag(side: 'left' | 'right', e: PointerEvent) {
+		e.preventDefault();
+		const startX = e.clientX;
+		const startW = side === 'left' ? leftPanelW : rightPanelW;
+		const move = (ev: PointerEvent) => {
+			const dx = ev.clientX - startX;
+			if (side === 'left') leftPanelW = clampPanelW(startW + dx, ...PANEL_LIMITS.left);
+			else rightPanelW = clampPanelW(startW - dx, ...PANEL_LIMITS.right);
+		};
+		const up = () => {
+			window.removeEventListener('pointermove', move);
+			window.removeEventListener('pointerup', up);
+			persistLayout();
+		};
+		window.addEventListener('pointermove', move);
+		window.addEventListener('pointerup', up);
+	}
+
 	async function handleOnboardingStep(id: OnboardingStepId) {
 		switch (id) {
 			case 'provider':
@@ -1343,6 +1408,10 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	let pillTerminal = $state<'done' | 'error' | null>(null);
 	// Generation error for ToolsPanel indicator (shown once, cleared on new generation).
 	let generationError = $state<string | null>(null);
+	// S14: plain-language hint + redacted diagnostics bundle for the
+	// ErrorModal (set alongside generationError at terminal surfacing).
+	let generationErrorHint = $state<string | null>(null);
+	let generationErrorBundle = $state<string | null>(null);
 	let showErrorModal = $state(false);
 	// A live group keeps the UI actionable even when the per-task watcher was
 	// closed (modal OK/X mid-run): a null `activeTask` must not read as
@@ -2261,6 +2330,17 @@ let closeFlushUnlisten: (() => void) | undefined;
 			pillTerminal = 'error';
 			const detail = group.error ?? group.composeError ?? 'unknown reason';
 			generationError = detail; // Show in ToolsPanel indicator
+			// S14: plain-language layer (cause → next action) + redacted
+			// diagnostics bundle for the ErrorModal's Copy button.
+			const plain = plainFailureFor(detail, { cancelled: group.status === 'cancelled' });
+			generationErrorHint = `${plain.cause} ${plain.nextAction}`;
+			generationErrorBundle = buildDiagnosticsBundle({
+				raw: detail,
+				plain,
+				taskId: group.groupId,
+				status: group.status,
+				appVersion: APP_CONSTANTS.strings.version,
+			});
 			if (!terminalNotified.has(group.groupId)) {
 				terminalNotified.add(group.groupId);
 				if (terminalNotified.size > 64) {
@@ -2268,7 +2348,9 @@ let closeFlushUnlisten: (() => void) | undefined;
 					if (!first.done) terminalNotified.delete(first.value);
 				}
 				flashToast(
-					`${group.status === 'cancelled' ? 'Generation cancelled' : 'Generation failed'}: ${detail}`,
+					group.status === 'cancelled'
+						? 'Generation cancelled'
+						: `${plain.headline}. ${plain.nextAction}`,
 					'error',
 				);
 			}
@@ -3559,6 +3641,8 @@ let closeFlushUnlisten: (() => void) | undefined;
 		// flag so the pill reads as a new running task, not a stale outcome.
 		pillTerminal = null;
 		generationError = null; // Clear error indicator on new generation
+		generationErrorHint = null;
+		generationErrorBundle = null;
 		progressMinimized = false;
 		// Seed with the authoritative view right now (the machine may already be
 		// ahead of the first event / tick), then follow the live stream.
@@ -4171,10 +4255,51 @@ let closeFlushUnlisten: (() => void) | undefined;
 	</div>
 	{/if}
 
-	<div class="workspace-body" class:narrow={isNarrow} class:single-mode={layoutMode === 'single'} role="main" tabindex="0">
+	<div class="workspace-body" class:narrow={isNarrow} class:single-mode={layoutMode === 'single'} style="--left-w:{leftPanelW}px; --tools-w:{rightPanelW}px" role="main" tabindex="0">
+		<!-- S13: the inspector lives in ONE snippet, rendered either in the
+		     right sheet (landscape/portrait) or inline under the composer
+		     (single layout) — previously it unmounted entirely in single. -->
+		{#snippet toolsPanel()}
+			<ToolsPanel
+				session={selectedSession}
+				project={selectedProject}
+				{activeTool}
+				{focus}
+				unsynced={selectedSession ? (composerStore.unsynced.has(selectedSession.id) ?? false) : false}
+				onselect={handleToolSelect}
+				ongenerate={handleGenerate}
+				ongeneratepipe={openGenerateModal}
+				onopenpreview={openPreview}
+				onopensessionpreview={openSessionPreview}
+				oncomposesession={composeSessionVideo}
+				ffmpegAvailable={ffmpegCapability ? ffmpegCapability.source !== 'none' : false}
+				composing={composing}
+				compositionLabel={compositionLabel(compositionProgress)}
+				pipegenerating={anyTaskActive}
+				groupActive={groupActive}
+				onfpschange={handleFpsChange}
+				onresolutionchange={handleResolutionChange}
+				onorientationchange={handleOrientationChange}
+				oncropmodechange={handleCropModeChange}
+				oncropoverridechange={(pipeId: string, mode: CropMode | null) => {
+					if (selectedSession) void setPipeCropOverride(selectedSession.id, pipeId, mode);
+				}}
+				onvideoratiochange={handleVideoRatioChange}
+				sessionVideo={toolsSessionVideo}
+				sessionVideoStale={sessionVideoStale}
+				onfocuschange={(f: ComposerFocus) => (focus = f)}
+				generationError={generationError}
+				onshowerror={() => (showErrorModal = true)}
+			/>
+		{/snippet}
 		{#if binsOpen}
 			<button class="bins-backdrop" aria-label="Close projects" onclick={() => (binsOpen = false)}></button>
 		{/if}
+		{#if leftCollapsed && !isNarrow}
+			<div class="panel-rail left">
+				<button type="button" class="rail-btn" onclick={toggleLeftCollapsed} aria-expanded={false} aria-label="Show projects panel" title="Show projects panel">»</button>
+			</div>
+		{:else}
 		<div class="left-column" class:bins-open={binsOpen}>
 			{#if layoutMode !== 'single'}
 				<ProjectsPanel
@@ -4220,6 +4345,10 @@ let closeFlushUnlisten: (() => void) | undefined;
 				onlogout={handleLogout}
 			/>
 		</div>
+		<div class="panel-grip left" role="separator" aria-label="Resize projects panel" title="Drag to resize panels" onpointerdown={(e) => startPanelDrag('left', e)}>
+			<button type="button" class="grip-tab" aria-expanded="true" aria-label="Collapse projects panel" title="Collapse panel" onclick={(e) => { e.stopPropagation(); toggleLeftCollapsed(); }}>‹</button>
+		</div>
+		{/if}
 
 		<div class="composer-area">
 			<!-- PHASE 2 (session-scoped isolation): key the composer/director
@@ -4273,46 +4402,33 @@ let closeFlushUnlisten: (() => void) | undefined;
 				ontrsample={handleTrySample}
 				sampleBusy={sampleRunning}
 			/>
+			<!-- S13: single layout keeps the inspector reachable inline
+			     under the composer (previously ToolsPanel unmounted). -->
+			{#if layoutMode === 'single'}
+				<div class="tools-inline">
+					<div class="tools-inline-head">Inspector</div>
+					{@render toolsPanel()}
+				</div>
+			{/if}
 		</div>
 
 		{#if layoutMode !== 'single'}
+			{#if rightCollapsed && !isNarrow}
+				<div class="panel-rail right">
+					<button type="button" class="rail-btn" onclick={toggleRightCollapsed} aria-expanded={false} aria-label="Show tools panel" title="Show tools panel">«</button>
+				</div>
+			{:else}
 			<div class="tools-sheet" class:tools-open={toolsOpen}>
 				<button type="button" class="tools-handle" onclick={() => (toolsOpen = !toolsOpen)} aria-expanded={toolsOpen} title="Tools panel">
 					<span>Tools</span><span aria-hidden="true">{toolsOpen ? '▾' : '▴'}</span>
 				</button>
-			<ToolsPanel
-				session={selectedSession}
-				project={selectedProject}
-				{activeTool}
-				{focus}
-				unsynced={selectedSession ? (composerStore.unsynced.has(selectedSession.id) ?? false) : false}
-				onselect={handleToolSelect}
-				ongenerate={handleGenerate}
-				ongeneratepipe={openGenerateModal}
-				onopenpreview={openPreview}
-				onopensessionpreview={openSessionPreview}
-				oncomposesession={composeSessionVideo}
-				ffmpegAvailable={ffmpegCapability ? ffmpegCapability.source !== 'none' : false}
-				composing={composing}
-				compositionLabel={compositionLabel(compositionProgress)}
-				pipegenerating={anyTaskActive}
-				groupActive={groupActive}
-				onfpschange={handleFpsChange}
-				onresolutionchange={handleResolutionChange}
-				onorientationchange={handleOrientationChange}
-				oncropmodechange={handleCropModeChange}
-				oncropoverridechange={(pipeId: string, mode: CropMode | null) => {
-					if (selectedSession) void setPipeCropOverride(selectedSession.id, pipeId, mode);
-				}}
-				onvideoratiochange={handleVideoRatioChange}
-				sessionVideo={toolsSessionVideo}
-				sessionVideoStale={sessionVideoStale}
-			onfocuschange={(f: ComposerFocus) => (focus = f)}
-			generationError={generationError}
-			onshowerror={() => (showErrorModal = true)}
-			/>
+			{@render toolsPanel()}
+			<div class="panel-grip right" role="separator" aria-label="Resize tools panel" title="Drag to resize panels" onpointerdown={(e) => startPanelDrag('right', e)}>
+				<button type="button" class="grip-tab" aria-expanded="true" aria-label="Collapse tools panel" title="Collapse panel" onclick={(e) => { e.stopPropagation(); toggleRightCollapsed(); }}>›</button>
+			</div>
 			</div>
 			{/if}
+		{/if}
 
 			<!-- ── Generation flow modals (pipe-level, D1–D9) ── -->
 			{#if composeSelectOpen && selectedSession}
@@ -4476,6 +4592,8 @@ let closeFlushUnlisten: (() => void) | undefined;
 			open={showErrorModal}
 			title="Generation Error"
 			message={generationError ?? ''}
+			hint={generationErrorHint ?? undefined}
+			bundle={generationErrorBundle ?? undefined}
 			onclose={() => (showErrorModal = false)}
 		/>
 	</div>
@@ -4781,9 +4899,10 @@ let closeFlushUnlisten: (() => void) | undefined;
 	}
 
 	.left-column {
-		width: 240px;
-		min-width: 200px;
-		max-width: 320px;
+		/* S13: drag-resizable via the grip (width state -> --left-w). */
+		width: var(--left-w, 240px);
+		min-width: 180px;
+		max-width: 400px;
 		display: flex;
 		flex-direction: column;
 		min-height: 0; /* needed so the ProjectsPanel child can shrink/scroll
@@ -4862,6 +4981,85 @@ let closeFlushUnlisten: (() => void) | undefined;
 	   sliding from the bottom edge, 37px handle peek when closed. */
 	.tools-sheet { display: contents; }
 	.tools-handle { display: none; }
+
+	/* S13: panel resize grips + collapse rails. Grips are 8px flex items
+	   straddling the column edge (negative margins overlap both sides);
+	   the tab button rides the grip and toggles collapse. Hidden in
+	   narrow (bottom-sheet / bins drawer own those edges) and single. */
+	.panel-grip {
+		flex: none;
+		width: 8px;
+		margin: 0 -4px;
+		position: relative;
+		z-index: 6;
+		cursor: col-resize;
+		touch-action: none;
+	}
+	.panel-grip:hover {
+		background: color-mix(in srgb, var(--accent) 22%, transparent);
+	}
+	.grip-tab,
+	.rail-btn {
+		width: 14px;
+		height: 34px;
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		background: var(--bg-tertiary);
+		color: var(--text-secondary);
+		font-size: 11px;
+		line-height: 1;
+		cursor: pointer;
+		padding: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.grip-tab {
+		position: absolute;
+		top: 50%;
+		left: 50%;
+		transform: translate(-50%, -50%);
+	}
+	.grip-tab:hover,
+	.rail-btn:hover {
+		color: var(--text-primary);
+		border-color: var(--border-light);
+	}
+	.workspace-body.narrow .panel-grip,
+	.workspace-body.single-mode .panel-grip {
+		display: none;
+	}
+	.panel-rail {
+		flex: none;
+		width: 26px;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		padding-top: 8px;
+		background: var(--bg-secondary);
+		border: 1px solid var(--panel-left-border, var(--border));
+		border-radius: 8px;
+	}
+	.panel-rail.right {
+		border-color: var(--panel-right-border, var(--border));
+	}
+	/* S13: inspector inline under the composer in single layout. */
+	.tools-inline {
+		border-top: 1px solid var(--border);
+	}
+	.tools-inline-head {
+		padding: 8px 12px 0;
+		font-size: 10.5px;
+		font-weight: 600;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--text-muted);
+	}
+	.workspace-body.single-mode .tools-inline .tools-panel {
+		width: auto;
+		max-width: none;
+		border-left: none;
+	}
 
 	/* Mobile Bins drawer backdrop (final-presets R5) — desktop: never shown. */
 	.bins-backdrop {

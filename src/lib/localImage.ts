@@ -144,3 +144,34 @@ export function withRemoteLocalCopy(
 export function isHttpUrl(value: string): boolean {
   return /^https?:\/\//i.test(value.trim());
 }
+
+// ── Drag-and-drop import (S12, guide §P0.4) ────────────────────────────────
+// Dropped files arrive as File objects (no path needed): bytes are read in
+// JS and stored as a data: URI, which the engine already accepts. Unlike
+// the picker flow there is no Rust-side resize/durable copy in v1 — the
+// data URI IS the stored record (same field the picker flow fills).
+
+export const DROPPABLE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
+
+export function isDroppableImageType(type: string): boolean {
+  return (DROPPABLE_IMAGE_TYPES as readonly string[]).includes(type.toLowerCase());
+}
+
+/** Image files carried by a drag/drop transfer (non-image drops ignored). */
+export function imageFilesFromTransfer(
+  transfer: { files?: ArrayLike<File> } | null | undefined,
+): File[] {
+  if (!transfer?.files) return [];
+  return Array.from(transfer.files).filter((f) => isDroppableImageType(f.type ?? ''));
+}
+
+/** Read a dropped File into a base64 `data:` URI (chunked btoa). */
+export async function fileToDataUri(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return `data:${file.type || 'image/png'};base64,${btoa(binary)}`;
+}

@@ -736,9 +736,11 @@
 	.tools-panel {
 		display: flex;
 		flex-direction: column;
-		width: 264px;
+		/* S13: width driven by the Workspace resize grip (CSS var on
+		   .workspace-body); 264px default, drag range clamped there. */
+		width: var(--tools-w, 264px);
 		min-width: 232px;
-		max-width: 300px;
+		max-width: 460px;
 		border-left: 1px solid var(--panel-right-border);
 		background: var(--panel-right-bg);
 		overflow-x: hidden;

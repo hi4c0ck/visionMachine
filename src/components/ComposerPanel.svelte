@@ -16,7 +16,7 @@
 	import TimelineSection from './ComposerTimeline/TimelineSection.svelte';
 	import ConfirmDeleteModal from './ConfirmDeleteModal.svelte';
 	import { getFreeGaps, getMaxFrames, minZoneSpan, type FreeGap, placeTagInZone, evenSplitZone } from '$lib/frameMath';
-	import { getVisibleKeyframeSlots } from '$lib/keyframeSlots';
+	import { getVisibleKeyframeSlots, isKeyframeConfigured } from '$lib/keyframeSlots';
 	import {
 		addPipe as addPipeAction,
 		removePipe as removePipeAction,
@@ -44,8 +44,11 @@
 		setMediaMode as setMediaModeAction,
 		queueRefRegen as queueRefRegenAction,
 		clearRefRegen as clearRefRegenAction,
+		addKeyframe as addKeyframeAction,
+		addSubjectRef as addSubjectRefAction,
 	} from '$lib/composerStore';
 import { flashToast } from '$lib/flashToast';
+import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 
 	let {
 			session,
@@ -604,6 +607,89 @@ import { flashToast } from '$lib/flashToast';
 
 	// ── Keyframe ────────────────────────────────────────────────────────────
 
+	// ── S12: drag-and-drop image import ───────────────────────────────────
+	// Drop targets: the keyframes row, the subjects row, and the timeline
+	// strip (all per pipe). Dropped files are read as data URIs in JS and
+	// stored through the same addKeyframe/addSubjectRef paths the modals
+	// use — no picker, no Rust resize/durable copy in v1 (see localImage).
+	let dropTarget = $state<string | null>(null);
+
+	function dropZoneHandlers(kind: 'keyframe' | 'subject', pipeId: string, zoneId: string = kind) {
+		const key = `${zoneId}:${pipeId}`;
+		return {
+			ondragover: (e: DragEvent) => {
+				if (!e.dataTransfer?.types.includes('Files')) return;
+				e.preventDefault();
+				dropTarget = key;
+			},
+			ondragleave: (e: DragEvent) => {
+				// Ignore leave events that only move between descendants.
+				if (
+					e.currentTarget instanceof Node &&
+					e.relatedTarget instanceof Node &&
+					e.currentTarget.contains(e.relatedTarget)
+				)
+					return;
+				if (dropTarget === key) dropTarget = null;
+			},
+			ondrop: (e: DragEvent) => {
+				e.preventDefault();
+				dropTarget = null;
+				void handleImageDrop(kind, pipeId, e.dataTransfer);
+			},
+		};
+	}
+
+	async function handleImageDrop(kind: 'keyframe' | 'subject', pipeId: string, transfer: DataTransfer | null) {
+		if (!session) return;
+		const files = imageFilesFromTransfer(transfer);
+		if (files.length === 0) {
+			flashToast('Drop image files (PNG, JPG, WebP or GIF) to import', 'info');
+			return;
+		}
+		let added = 0;
+		for (const file of files) {
+			const pipe = session.pipes.find((p: PipeRow) => p.id === pipeId);
+			if (!pipe) break;
+			try {
+				const dataUri = await fileToDataUri(file);
+				let result: Awaited<ReturnType<typeof addKeyframeAction>>;
+				if (kind === 'keyframe') {
+					// First unconfigured slot (progressive fill, same rule the
+					// row's chips use) — never upsert over an existing keyframe.
+					let slot = 0;
+					for (let i = 1; i <= MAX_KEYFRAMES; i++) {
+						if (!isKeyframeConfigured(pipe, i)) {
+							slot = i;
+							break;
+						}
+					}
+					if (slot === 0) {
+						flashToast(`Keyframe slots full (max ${MAX_KEYFRAMES}) — remaining drops skipped`, 'info');
+						break;
+					}
+					result = await addKeyframeAction(session.id, pipeId, slot, pipe.keyframes[0]?.frame ?? 0, 'url', dataUri);
+				} else {
+					result = await addSubjectRefAction(session.id, pipeId, dataUri, false, undefined, undefined, 'url', '');
+				}
+				if (result.errors.length > 0) {
+					flashToast(`Import failed: ${result.errors[0]}`);
+					break;
+				}
+				added++;
+			} catch {
+				flashToast('Could not read a dropped image file');
+				break;
+			}
+		}
+		if (added > 0) {
+			flashToast(
+				`Imported ${added} image${added === 1 ? '' : 's'} as ${kind === 'keyframe' ? 'keyframe(s)' : 'subject reference(s)'}`,
+				'success',
+			);
+		}
+	}
+
 	function openKeyframeModal(idx: number, slotIndex?: number) {
 		const pipe = pipes[idx];
 		if (!pipe || !session?.id) return;
@@ -960,6 +1046,17 @@ import { flashToast } from '$lib/flashToast';
 	}
 </script>
 
+<!-- S12: never let a stray file drop navigate the webview — the drop
+     zones above own actual imports; this only swallows the default. -->
+<svelte:window
+	ondragover={(e: DragEvent) => {
+		if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+	}}
+	ondrop={(e: DragEvent) => {
+		if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+	}}
+/>
+
 	<div class="composer-panel">
 	{#each pipes as pipe, pipeIdx (pipe.id)}
 		<div class="pipe" class:active={activePipeIdx === pipeIdx} use:pipeEl={pipeIdx} onclick={() => handlePipeSelect(pipeIdx)}>
@@ -1015,9 +1112,10 @@ import { flashToast } from '$lib/flashToast';
 				</div>
 			{/if}
 
-			<!-- ═══ KEYFRAME ROW ═══ -->
+			<!-- ═══ KEYFRAME ROW ═══ (S12 drop zone: images -> keyframes) -->
 			{#if mediaState(pipe).showKf}
-				<KeyframesRow
+				<div class="drop-zone" class:drop-active={dropTarget === `keyframe:${pipe.id}`} {...dropZoneHandlers('keyframe', pipe.id)}>
+					<KeyframesRow
 					{pipe}
 					maxKeyframes={MAX_KEYFRAMES}
 					aspect={sceneAspect}
@@ -1027,12 +1125,14 @@ import { flashToast } from '$lib/flashToast';
 					onRegenerate={(kfId) => handleQueueRegen(pipe, 'keyframe', kfId)}
 					containsBroken={(id) => brokenRefs?.has(`${pipe.id}:${id}`) ?? false}
 					containsWorking={(id) => workingRefs?.has(`${pipe.id}:${id}`) ?? false}
-				/>
+					/>
+				</div>
 			{/if}
 
-			<!-- ═══ SUBJECT REFERENCES ROW ═══ -->
+			<!-- ═══ SUBJECT REFERENCES ROW ═══ (S12 drop zone: images -> subjects) -->
 			{#if mediaState(pipe).showSubjects}
-				<SubjectRefsRow
+				<div class="drop-zone" class:drop-active={dropTarget === `subject:${pipe.id}`} {...dropZoneHandlers('subject', pipe.id)}>
+					<SubjectRefsRow
 					{pipe}
 					maxSubjectRefs={MAX_SUBJECT_REFS}
 					aspect={sceneAspect}
@@ -1043,11 +1143,13 @@ import { flashToast } from '$lib/flashToast';
 					onRegenerate={(refId) => handleQueueRegen(pipe, 'subject', refId)}
 					containsBroken={(id) => brokenRefs?.has(`${pipe.id}:${id}`) ?? false}
 					containsWorking={(id) => workingRefs?.has(`${pipe.id}:${id}`) ?? false}
-				/>
+					/>
+				</div>
 			{/if}
 
-			<!-- ═══ TIMELINE AREA ═══ (single coordinate canvas — now in TimelineSection) ═══ -->
-			<TimelineSection
+			<!-- ═══ TIMELINE AREA ═══ (single coordinate canvas — now in TimelineSection; S12 drop zone: images -> keyframes) -->
+			<div class="drop-zone" class:drop-active={dropTarget === `timeline:${pipe.id}`} {...dropZoneHandlers('keyframe', pipe.id, 'timeline')}>
+				<TimelineSection
 				{pipe}
 				sessionId={session?.id}
 				selectedFrame={localFrameForPipe ? localFrameForPipe(pipeIdx) : selectedFrame}
@@ -1067,7 +1169,8 @@ import { flashToast } from '$lib/flashToast';
 				onRemoveTag={(segId, tagId) => handleRemoveTag(pipeIdx, segId, tagId)}
 				onEditTagPrompt={(seg, tag) => handleEditTagPrompt(pipeIdx, seg, tag)}
 				showAddTrack={showAddTrackButton(pipe)}
-			/>
+				/>
+			</div>
 
 				</div>
 				{/each}
@@ -1351,5 +1454,16 @@ import { flashToast } from '$lib/flashToast';
 	   a minimum content width that clips under the border. */
 	.pipe { min-width: 0; }
 	.composer-panel { min-width: 0; }
+
+	/* S12: drag-and-drop import zones (keyframes row / subjects row /
+	   timeline strip) — dashed accent outline while a file drag hovers. */
+	.drop-zone {
+		border-radius: 8px;
+	}
+	.drop-zone.drop-active {
+		outline: 1.5px dashed var(--accent);
+		outline-offset: -1.5px;
+		background: color-mix(in srgb, var(--accent) 7%, transparent);
+	}
 
 </style>

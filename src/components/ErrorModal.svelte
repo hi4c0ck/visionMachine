@@ -7,11 +7,17 @@
 		open = false,
 		title = 'Generation Error',
 		message = '',
+		hint = undefined,
+		bundle = undefined,
 		onclose,
 	} = $props<{
 		open?: boolean;
 		title?: string;
 		message?: string;
+		/** S14: plain-language cause + next action, shown above the raw detail. */
+		hint?: string;
+		/** S14: redacted diagnostics bundle; Copy prefers it over the raw message. */
+		bundle?: string;
 		onclose?: () => void;
 	}>();
 
@@ -19,7 +25,7 @@
 	let copied = $state(false);
 
 	function handleCopy() {
-		navigator.clipboard.writeText(message).then(() => {
+		navigator.clipboard.writeText(bundle ?? message).then(() => {
 			copied = true;
 			setTimeout(() => (copied = false), 2000);
 		});
@@ -47,6 +53,9 @@
 				<button class="modal-close" onclick={handleClose} aria-label="Close">×</button>
 			</div>
 			<div class="modal-body">
+				{#if hint}
+					<p class="error-hint">{hint}</p>
+				{/if}
 				{#if expanded}
 					<pre class="error-text expanded">{message}</pre>
 				{:else}
@@ -58,7 +67,7 @@
 					{expanded ? 'Collapse' : 'Expand'}
 				</button>
 				<button class="btn btn-secondary" onclick={handleCopy}>
-					{copied ? 'Copied!' : 'Copy'}
+					{copied ? 'Copied!' : bundle ? 'Copy diagnostics' : 'Copy'}
 				</button>
 				<button class="btn btn-primary" onclick={handleClose}>Close</button>
 			</div>
@@ -118,6 +127,12 @@
 		padding: 12px;
 		overflow: auto;
 		flex: 1;
+	}
+	.error-hint {
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--text-secondary);
+		margin: 0 0 10px;
 	}
 	.error-text {
 		background: var(--bg-tertiary);

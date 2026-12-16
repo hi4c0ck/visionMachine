@@ -218,6 +218,9 @@
 					<div class="gen-progress-bar" role="progressbar" aria-valuenow={Math.round(task.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
 						<div class="gen-progress-fill" style={`width: ${Math.round(task.progress * 100)}%`}></div>
 					</div>
+					{#if task.status === 'running' || task.status === 'queued'}
+						<p class="gen-eta-note">Providers don't report time remaining — this bar tracks completed steps, not minutes. Elapsed time is shown below.</p>
+					{/if}
 					{#if videoSaturated}
 						<div class="gen-overload" role="alert">
 							<p>Provider load looks broken — the video queue has been saturated for a while. Keep waiting, or reset to start over.</p>
@@ -384,6 +387,11 @@
 		background: color-mix(in srgb, var(--error-color, #f87171) 12%, transparent);
 	}
 
+	.gen-eta-note {
+		margin: 6px 0 0;
+		font-size: 11px;
+		color: var(--text-muted);
+	}
 	.gen-elapsed {
 		margin-left: auto;
 		font-family: var(--font-mono, 'JetBrains Mono', monospace);
