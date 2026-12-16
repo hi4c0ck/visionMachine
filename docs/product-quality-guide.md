@@ -229,7 +229,7 @@ Measured 2026-12-05, all runs 60 files / 807 tests:
 
 ### Phase 4 — ship quality
 - [ ] S17. Code-signing + updater + single tag build (§P0.6)
-- [ ] S18. CSP + OS-keychain key storage (§P3)
+- [x] S18. CSP + OS-keychain key storage (§P3) — **done 2026-12-16**: `security.csp` was `null`; now a strict directive set (self + data/blob/https/media-protocol images & media, ipc/localhost connect incl. ws for WanGP/HMR, inline styles for Svelte style attrs, no unsafe-eval in prod — dev origin localhost:1420 allowed for script/connect). Provider API keys moved out of the settings blob into the OS keychain (`keyring` crate, service `visionmachine`, accounts `api-key:<profile>:<kind>:<preset>`): pure layer `src/lib/settings/secrets.ts` (collect/sanitize/apply, +7 tests); store wires it — persistNow extracts secrets first and stores the sanitized blob only after the keychain holds them, loadSettings hydrates pre-normalize and migrates legacy plaintext blobs (one sanitized re-persist); any keychain failure falls back to the pre-S18 blob behavior, never dropping a key. Rust mirror gained `apiKeysByPreset`/`baseUrlsByPreset` passthrough (previously dropped on desktop save/load — per-preset memory now actually survives; +1 cargo test pinning sanitized-account roundtrip). Gates: cargo 516 passed/2 ignored, check 0/79, Vitest 894/894, build ✓, Playwright 75/75. Desktop-unverified: CSP enforcement + keychain roundtrip need a real Tauri run (browser dev unaffected — keys stay in localStorage there); tauri dev HMR may still want `unsafe-eval` if Vite complains
 - [ ] S19. Global reduced-motion + contrast/a11y pass, warnings → 0 (§P2, §P3)
 - [ ] S20. Monolith splits + code-splitting (§P3)
 - [ ] S21. Branch/release hygiene: land Wan2GP, 0.8.0, prune branches (§P3)

@@ -28,6 +28,18 @@ pub struct ProviderSlot {
     /// ProviderSlot.verified in src/types/settings.ts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified: Option<Vec<String>>,
+    /// Per-preset apiKey memory (mirrors ProviderSlot.apiKeysByPreset).
+    /// S18: values are EMPTY once keys moved to the OS keychain — the map
+    /// KEYS are the account discovery manifest and must survive the
+    /// roundtrip verbatim (no empty-value filtering on the Rust side;
+    /// the TS normalizer filters/synthesizes on load after hydration).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_keys_by_preset: Option<std::collections::BTreeMap<String, String>>,
+    /// Per-preset baseUrl memory (mirrors ProviderSlot.baseUrlsByPreset);
+    /// passthrough for the same reason — previously dropped here, which
+    /// silently lost per-preset URL memory across desktop save/load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_urls_by_preset: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -102,6 +114,8 @@ impl Default for ProviderSlots {
                 api_key: String::new(),
                 model: model.into(),
                 verified: None,
+                api_keys_by_preset: None,
+                base_urls_by_preset: None,
             }
         }
         Self {
@@ -253,6 +267,42 @@ pub async fn save_settings(
     let json = serde_json::to_string(&normalize_settings(&settings)).map_err(|e| e.to_string())?;
     let db = state.db.lock().await;
     db.save_profile_settings(&profile_id, &json).await
+}
+
+// ── OS keychain (S18, §P3) ──────────────────────────────────────────────────
+// Provider API keys live in the OS credential store (Windows Credential
+// Manager / macOS Keychain / Linux secret-service via the `keyring` crate),
+// never in the settings blob. Accounts are `api-key:<profile>:<kind>:<preset>`
+// (see src/lib/settings/secrets.ts). Every command degrades to Err on
+// platforms without a reachable keychain; the frontend then keeps keys in
+// the blob (pre-S18 behavior) instead of losing them.
+
+const KEYCHAIN_SERVICE: &str = "visionmachine";
+
+#[tauri::command]
+pub async fn keychain_set_secret(account: String, secret: String) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &account).map_err(|e| e.to_string())?;
+    entry.set_password(&secret).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn keychain_get_secret(account: String) -> Result<Option<String>, String> {
+    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &account).map_err(|e| e.to_string())?;
+    match entry.get_password() {
+        Ok(v) => Ok(Some(v)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn keychain_delete_secret(account: String) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &account).map_err(|e| e.to_string())?;
+    match entry.delete_credential() {
+        Ok(()) => Ok(()),
+        Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 // ── Provider ping (P7: real reachability) ───────────────────────────────────
@@ -699,6 +749,33 @@ fn probe_one(path: &std::path::Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_preserves_sanitized_api_keys_by_preset_accounts() {
+        // S18: sanitized blobs carry empty VALUES with map KEYS retained
+        // (keychain account discovery). Rust normalize must pass both maps
+        // through verbatim — filtering empties here would orphan keys.
+        let raw = serde_json::json!({
+            "providers": {
+                "image": {
+                    "preset": "agnes",
+                    "apiKey": "",
+                    "apiKeysByPreset": { "agnes": "", "openai": "" },
+                    "baseUrlsByPreset": { "agnes": "https://example.invalid" }
+                }
+            }
+        });
+        let out = normalize_settings(&raw);
+        let v = serde_json::to_value(&out).unwrap();
+        assert_eq!(
+            v["providers"]["image"]["apiKeysByPreset"],
+            serde_json::json!({ "agnes": "", "openai": "" })
+        );
+        assert_eq!(
+            v["providers"]["image"]["baseUrlsByPreset"],
+            serde_json::json!({ "agnes": "https://example.invalid" })
+        );
+    }
 
     #[test]
     fn normalize_settings_preserves_verified_carousel_and_experimental() {

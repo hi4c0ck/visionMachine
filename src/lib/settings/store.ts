@@ -9,6 +9,13 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { ProviderKind, Settings } from '$types';
 import { DEFAULT_SETTINGS, normalizeSettings, providerStatuses, type ProviderStatusSnapshot } from './guards';
+import {
+  collectAccounts,
+  collectSecrets,
+  sanitizedSettings,
+  applySecrets,
+  type SecretEntry,
+} from './secrets';
 
 // The live normalized settings object. `current` is the source of truth;
 // consumers register via setOnSettingsChange (composerStore callback pattern)
@@ -182,12 +189,20 @@ export async function loadSettings(profile: string): Promise<void> {
     if (loadedProfile !== profile) notifyChanges();
     return;
   }
+  if (raw && isTauri()) raw = await hydrateSecrets(raw, profile);
+  if (gen !== generation) return; // a commit landed during keychain hydration
   current = raw ? normalizeSettings(raw) : clone(DEFAULT_SETTINGS);
   providerStatus = providerStatuses(current);
   loadedProfile = profile;
   settingsLoading = false;
   syncFfmpegUserPath();
   notifyChanges();
+  // S18: plaintext keys were migrated into the keychain during hydration —
+  // persist once more so the stored blob becomes secret-free.
+  if (secretsMigrated) {
+    secretsMigrated = false;
+    void saveSettingsNow();
+  }
 }
 
 /**
@@ -242,13 +257,62 @@ function scheduleSave(): void {
   }, 800);
 }
 
+// ── OS keychain (S18): provider keys never rest in the settings blob ───────
+// Accounts are `api-key:<profile>:<kind>:<preset>` (see ./secrets). On
+// failure storeSecrets returns false and every caller keeps the pre-S18
+// behavior (keys in the blob) — never lose a key to a broken keychain.
+
+let secretsMigrated = false;
+
+async function storeSecrets(entries: SecretEntry[]): Promise<boolean> {
+  try {
+    await Promise.all(
+      entries.map((e) => invoke('keychain_set_secret', { account: e.account, secret: e.value })),
+    );
+    return true;
+  } catch (e) {
+    console.warn('[settings] keychain store failed; keys stay in the settings blob this run', e);
+    return false;
+  }
+}
+
+/** Pre-normalize hydration for loadSettings: migrate any plaintext keys
+ *  found in the stored blob into the keychain, then fill sanitized slots
+ *  from it. Runs BEFORE normalizeSettings (its empty-value filtering
+ *  would drop the sanitized account manifest). */
+async function hydrateSecrets(raw: unknown, profile: string): Promise<unknown> {
+  const settingsLike = raw as Settings;
+  const plaintext = collectSecrets(settingsLike, profile);
+  if (plaintext.length && (await storeSecrets(plaintext))) secretsMigrated = true;
+  const accounts = collectAccounts(settingsLike, profile);
+  if (!accounts.length) return raw;
+  const values = new Map<string, string>();
+  await Promise.all(
+    accounts.map(async (account) => {
+      try {
+        const v = await invoke<string | null>('keychain_get_secret', { account });
+        if (v) values.set(account, v);
+      } catch {
+        // Keychain unavailable (headless / no secret service): any JSON
+        // values already in the blob stand.
+      }
+    }),
+  );
+  return values.size ? applySecrets(settingsLike, profile, values) : raw;
+}
+
 function persistNow(): Promise<void> {
   if (saving || !profileId) return Promise.resolve();
   saving = true;
   return (async () => {
     try {
       if (isTauri()) {
-        await invoke('save_settings', { profileId, settings: current });
+        // S18: extract keys to the OS keychain first; persist the
+        // sanitized blob only once the keychain holds them.
+        const secrets = collectSecrets(current, profileId);
+        const stored = secrets.length === 0 || (await storeSecrets(secrets));
+        const toPersist = stored ? sanitizedSettings(current) : current;
+        await invoke('save_settings', { profileId, settings: toPersist });
       } else {
         localStorage.setItem(`vm-settings-${profileId}`, JSON.stringify(current));
       }
