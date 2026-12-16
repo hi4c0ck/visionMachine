@@ -149,7 +149,7 @@
 		<!-- Fake frame: a 3x3 grid that reserves real cells for the icon
 		     ring, with the card in the center cell. Outer bounds come from
 		     the slot columns/rows, so the card is correctly inset. -->
-		<div class="tpm-frame" class:anchored onclick={(e) => e.stopPropagation()}>
+		<div class="tpm-frame" class:anchored onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} role="dialog" aria-modal="true" tabindex="-1">
 			{#each icons as ic (ic.id)}
 				<button
 					class="tpm-icon"
@@ -165,7 +165,7 @@
 					</span>
 				</button>
 			{/each}
-			<div class="tpm-center" role="dialog" aria-modal="true" tabindex="-1">
+			<div class="tpm-center">
 				<div class="modal tpm-modal" style="--tag-color: {tagColor}; --tag-color-safe: {tagColorSafe};">
 					<div class="modal-header">
 						<h3>Edit {specName} Prompt</h3>

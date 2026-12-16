@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { SessionData, PipeRow, TagType, PipeKeyframe, TagElement, Segment, ComposerFocus, ModelSpec, GlobalElement, SoundElement, ResolutionPreset, Orientation } from '$types';
 	import { effectiveTargetDims, targetDimsLabel } from '$types';
 	import { effectiveMediaMode } from '$lib/settings';
@@ -448,7 +449,7 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 	// disclosure/modal/menu state and re-anchor the playhead + focus to the new
 	// session. Latch on a plain `let` (NOT $state) so writing the latch does
 	// not re-trigger this effect — only the `session?.id` read is tracked.
-	let lastComposerSession: string | null = session?.id ?? null;
+	let lastComposerSession: string | null = untrack(() => session?.id ?? null);
 	$effect(() => {
 		const sid = session?.id ?? null;
 		if (sid === lastComposerSession) return; // same session — no reset
@@ -1059,7 +1060,7 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 
 	<div class="composer-panel">
 	{#each pipes as pipe, pipeIdx (pipe.id)}
-		<div class="pipe" class:active={activePipeIdx === pipeIdx} use:pipeEl={pipeIdx} onclick={() => handlePipeSelect(pipeIdx)}>
+		<div class="pipe" class:active={activePipeIdx === pipeIdx} use:pipeEl={pipeIdx} role="button" tabindex="-1" aria-label="Select pipe {pipeIdx + 1}" onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handlePipeSelect(pipeIdx); } }} onclick={() => handlePipeSelect(pipeIdx)}>
 			<!-- S15: tag prompt edits inline as a popover anchored to this
 			     pipe (over its timeline) instead of a centered modal. -->
 			{#if showTagPromptModal && pipeIdx === activePipeIdx}
@@ -1098,21 +1099,21 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 				</div>
 			{/if}
 			{#if mediaState(pipe).showToggle}
-				<div class="media-mode" role="group" aria-label="Media mode" onclick={(e) => e.stopPropagation()}
+				<div class="media-mode" role="group" aria-label="Media mode"
 				>
 					<span class="media-mode-label">Media</span>
 					<button
 						type="button"
 						class="media-opt"
 						class:active={mediaState(pipe).locked === 'keyframes'}
-						onclick={() => handleMediaModeChange(pipe, 'keyframes')}>
+						onclick={(e) => { e.stopPropagation(); handleMediaModeChange(pipe, 'keyframes'); }}>
 						Keyframes
 					</button>
 					<button
 						type="button"
 						class="media-opt"
 						class:active={mediaState(pipe).locked === 'reference'}
-						onclick={() => handleMediaModeChange(pipe, 'reference')}>
+						onclick={(e) => { e.stopPropagation(); handleMediaModeChange(pipe, 'reference'); }}>
 						Reference
 					</button>
 					<!-- S9: Text segment — always offered in the toggle (the
@@ -1122,7 +1123,7 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 						type="button"
 						class="media-opt"
 						class:active={mediaState(pipe).locked === 'text'}
-						onclick={() => handleMediaModeChange(pipe, 'text')}>
+						onclick={(e) => { e.stopPropagation(); handleMediaModeChange(pipe, 'text'); }}>
 						Text
 					</button>
 				</div>

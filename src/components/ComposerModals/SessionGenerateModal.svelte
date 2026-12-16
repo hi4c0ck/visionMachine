@@ -360,7 +360,7 @@
 
 {#if open}
 	<div class="modal-overlay" onclick={() => (open = false)} role="presentation">
-		<div class="modal sg-modal" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
+		<div class="modal sg-modal" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} role="dialog" aria-modal="true" tabindex="-1">
 			<div class="modal-header">
 				<h3>{APP_CONSTANTS.strings.sessionGenerate}</h3>
 				<span class="modal-sub">{APP_CONSTANTS.strings.sessionGenerateHint} · {session.name}</span>

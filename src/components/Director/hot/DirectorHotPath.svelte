@@ -11,6 +11,7 @@
 	//   ④ NOVEL / ⑤ STEP CHAIN — the run's result + watch-it-think log
 	// The G0 params used to hide behind a completed run; now they sit in the
 	// hot path so the pre-generation knobs are reachable up front.
+	import type { Snippet } from 'svelte';
 	import {
 		expansionLabel,
 		type EngineEntryInput,
@@ -57,6 +58,7 @@
 		onClearExtracted,
 		onExportSeed,
 		onImportSeed,
+		children,
 	} = $props<{
 		engine: EngineRun | null;
 		doc: FlowDocument | null;
@@ -99,6 +101,8 @@
 		onExportSeed?: () => Promise<void>;
 		/** M2: import a .vmseed.json into the G0 controls (parent's importSeedCard). */
 		onImportSeed?: () => Promise<void>;
+		/** Advanced disclosure content injected by the parent (was <slot/>). */
+		children?: Snippet;
 	}>();
 
 	// ── M1 "watch it think": local run-progress log + timeline preview ──
@@ -464,7 +468,7 @@
 		<!-- Advanced disclosure (gate strip + G0 grid + S2–S5): injected by
 		     the parent via this slot so DOM order stays exactly as the
 		     monolith had it (details sits between ③ and the action row). -->
-		<slot />
+		     {@render children?.()}
 	{:else if doc}
 		<div class="phase0-notice">
 			<span class="muted">This run predates the engine — rebuild it below with one click to see the S0→S5 flow.</span>

@@ -41,6 +41,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	import { pipeEvent, tripEffect, logComponentEndpoint } from '$lib/pipelineDiag';
 	import { setDashExtra } from '$lib/dashStore';
 	import { migratePipe, attachLastGeneration, markRefStatus, attachGeneratedImage } from '$lib/composerStore';
+	import { createPanelLayout } from '$lib/workspace/panelLayout.svelte';
 	import { hydrateSessions, setOnUpdate, loadSession, saveSession, sessions, composerStore, undo, redo, canUndo, canRedo, updateFPS, updateResolution, updateOrientation, updateCropMode, updateVideoRatio, setMediaMode, takeMediaModeCoercions, setPipeCropOverride } from '$lib/composerStore';
 		import { getSettings, loadSettings, setOnSettingsChange, unregisterSettingsChange, knownResolution, knownOrientation, logGeneration, getGenerationLog, getPreset, getModel, resolveSpecs, pipePrechecks, getProfileId, getProviderStatus, isSettingsLoading } from '$lib/settings';
 		import { generationFailureMessage, stageErrorLines, plainFailureFor, buildDiagnosticsBundle } from '$lib/generationErrors';
@@ -849,70 +850,11 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 			// Storage unavailable: pins last for this mount only.
 		}
 	}
-	// S13: panel layout — resizable + collapsible side panels, persisted
-	// per user in localStorage (vm-layout-<userName>; reactive read with
-	// the same empty-userName latch pattern as pins/onboarding). Widths
-	// feed CSS vars on .workspace-body (--left-w / --tools-w).
-	const PANEL_LIMITS = { left: [180, 400], right: [232, 460] } as const;
-	let leftPanelW = $state(240);
-	let rightPanelW = $state(264);
-	let leftCollapsed = $state(false);
-	let rightCollapsed = $state(false);
-	let layoutFor = '';
-	function clampPanelW(v: number, lo: number, hi: number): number {
-		return Math.min(hi, Math.max(lo, Math.round(v)));
-	}
-	$effect(() => {
-		if (!userName || layoutFor === userName) return;
-		layoutFor = userName;
-		try {
-			const raw = localStorage.getItem(`vm-layout-${userName}`);
-			if (raw) {
-				const p = JSON.parse(raw);
-				if (typeof p.leftW === 'number') leftPanelW = clampPanelW(p.leftW, ...PANEL_LIMITS.left);
-				if (typeof p.rightW === 'number') rightPanelW = clampPanelW(p.rightW, ...PANEL_LIMITS.right);
-				leftCollapsed = !!p.leftCollapsed;
-				rightCollapsed = !!p.rightCollapsed;
-			}
-		} catch {
-			// Storage unavailable / corrupt: defaults stand.
-		}
-	});
-	function persistLayout() {
-		try {
-			localStorage.setItem(
-				`vm-layout-${userName}`,
-				JSON.stringify({ leftW: leftPanelW, rightW: rightPanelW, leftCollapsed, rightCollapsed }),
-			);
-		} catch {
-			// Storage unavailable: layout lasts for this mount only.
-		}
-	}
-	function toggleLeftCollapsed() {
-		leftCollapsed = !leftCollapsed;
-		persistLayout();
-	}
-	function toggleRightCollapsed() {
-		rightCollapsed = !rightCollapsed;
-		persistLayout();
-	}
-	function startPanelDrag(side: 'left' | 'right', e: PointerEvent) {
-		e.preventDefault();
-		const startX = e.clientX;
-		const startW = side === 'left' ? leftPanelW : rightPanelW;
-		const move = (ev: PointerEvent) => {
-			const dx = ev.clientX - startX;
-			if (side === 'left') leftPanelW = clampPanelW(startW + dx, ...PANEL_LIMITS.left);
-			else rightPanelW = clampPanelW(startW - dx, ...PANEL_LIMITS.right);
-		};
-		const up = () => {
-			window.removeEventListener('pointermove', move);
-			window.removeEventListener('pointerup', up);
-			persistLayout();
-		};
-		window.addEventListener('pointermove', move);
-		window.addEventListener('pointerup', up);
-	}
+	// S13/S20: panel layout (resizable/collapsible, persisted per user)
+	// lives in the panelLayout runes factory; widths feed CSS vars on
+	// .workspace-body (--left-w / --tools-w).
+	const panelLayout = createPanelLayout(() => userName);
+	const { toggleLeftCollapsed, toggleRightCollapsed, startPanelDrag } = panelLayout;
 
 	async function handleOnboardingStep(id: OnboardingStepId) {
 		switch (id) {
@@ -1176,7 +1118,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	// closure capture). This replaces the scattered `isStale()` closures
 	// and per-call `sid !== sessionId` re-checks with ONE serialization point
 	// at the top of the UI tree.
-	let sessionEpoch = 0;
+	let sessionEpoch = $state(0);
 	// generationArmEpoch — a monotonic counter bumped every time a NEW user-
 	// initiated run arms its task watcher (startWatchingTask, both the
 	// per-pipe and the session-group confirm paths). An in-flight
@@ -4255,7 +4197,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 	</div>
 	{/if}
 
-	<div class="workspace-body" class:narrow={isNarrow} class:single-mode={layoutMode === 'single'} style="--left-w:{leftPanelW}px; --tools-w:{rightPanelW}px" role="main" tabindex="0">
+	<div class="workspace-body" class:narrow={isNarrow} class:single-mode={layoutMode === 'single'} style="--left-w:{panelLayout.leftPanelW}px; --tools-w:{panelLayout.rightPanelW}px" role="main">
 		<!-- S13: the inspector lives in ONE snippet, rendered either in the
 		     right sheet (landscape/portrait) or inline under the composer
 		     (single layout) — previously it unmounted entirely in single. -->
@@ -4295,7 +4237,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 		{#if binsOpen}
 			<button class="bins-backdrop" aria-label="Close projects" onclick={() => (binsOpen = false)}></button>
 		{/if}
-		{#if leftCollapsed && !isNarrow}
+		{#if panelLayout.leftCollapsed && !isNarrow}
 			<div class="panel-rail left">
 				<button type="button" class="rail-btn" onclick={toggleLeftCollapsed} aria-expanded={false} aria-label="Show projects panel" title="Show projects panel">»</button>
 			</div>
@@ -4413,7 +4355,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 		</div>
 
 		{#if layoutMode !== 'single'}
-			{#if rightCollapsed && !isNarrow}
+			{#if panelLayout.rightCollapsed && !isNarrow}
 				<div class="panel-rail right">
 					<button type="button" class="rail-btn" onclick={toggleRightCollapsed} aria-expanded={false} aria-label="Show tools panel" title="Show tools panel">«</button>
 				</div>
@@ -4542,7 +4484,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 			     the close; "Keep working" dismisses. -->
 			{#if closeBlocked || closeCancelling}
 				<div class="modal-overlay" role="presentation">
-					<div class="modal close-guard-modal" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
+					<div class="modal close-guard-modal" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape') keepWorking(); }} role="dialog" aria-modal="true" tabindex="-1">
 						<div class="modal-header">
 							<h3>{closeCancelling ? 'Cancelling generation…' : `Running generation task${closeBlockedCount > 1 ? 's' : ''}`}</h3>
 						</div>
@@ -4950,14 +4892,6 @@ let closeFlushUnlisten: (() => void) | undefined;
 		opacity: 0.4;
 	}
 
-	.empty-icon h2 {
-		font-size: 22px;
-		font-weight: 600;
-		color: var(--text-primary, #ffffff);
-		margin: 0;
-		letter-spacing: -0.02em;
-	}
-
 	.empty-icon p {
 		font-size: 13px;
 		color: var(--text-secondary, #a0a0b0);
@@ -5055,7 +4989,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 		text-transform: uppercase;
 		color: var(--text-muted);
 	}
-	.workspace-body.single-mode .tools-inline .tools-panel {
+	.workspace-body.single-mode .tools-inline :global(.tools-panel) {
 		width: auto;
 		max-width: none;
 		border-left: none;

@@ -194,7 +194,7 @@
 
 {#if open}
 	<div class="modal-overlay" onclick={() => (open = false)} role="presentation">
-		<div class="modal" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
+		<div class="modal" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} role="dialog" aria-modal="true" tabindex="-1">
 			<div class="modal-header">
 				<h3>Generate — {pipe.name}</h3>
 				<span class="modal-sub">Final prompt + models for this run</span>

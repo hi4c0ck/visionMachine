@@ -49,6 +49,7 @@
 			class="modal"
 			role="dialog"
 			aria-modal="true"
+			tabindex="-1"
 			aria-label="Delete {account.name}"
 			onpointerdown={(e) => e.stopPropagation()}
 		>

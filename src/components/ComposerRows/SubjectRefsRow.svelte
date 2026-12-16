@@ -291,14 +291,13 @@
 						 placeholder when not. The small status dot badge overlays
 						 the box corner ALWAYS, so readiness is visible whether or
 						 not a thumbnail is present (the dot the user asked for). -->
-					<div class="sr-media">
+					<div class="sr-media" role="button" tabindex="0" aria-label="Preview subject reference" onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSrPreview(sr); } }} onclick={() => openSrPreview(sr)}>
 						{#if srSrcResolved}
 							<img
 								src={srSrcResolved}
 								class="sr-img"
 								style={aspect ? `aspect-ratio: ${aspect};` : ''}
 								alt="subject ref"
-								onclick={(e) => { e.stopPropagation(); openSrPreview(sr); }}
 								onerror={() => handleSrImgError(sr)}
 							/>
 						{:else}

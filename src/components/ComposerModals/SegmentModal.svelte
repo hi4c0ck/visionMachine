@@ -67,15 +67,15 @@
 
 {#if open}
 	<div class="modal-overlay" onclick={() => open = false} role="presentation">
-		<div class="modal" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
+		<div class="modal" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} role="dialog" aria-modal="true" tabindex="-1">
 			<div class="modal-header">
 				<h3>Add Segment</h3>
 			</div>
 			<div class="modal-body">
 				{#if gaps.length > 0}
 					<div class="modal-field">
-						<label id="seg-gap-label">Place in free space</label>
-						<div class="gap-picker">
+						<span id="seg-gap-label" class="modal-field-label">Place in free space</span>
+						<div class="gap-picker" role="group" aria-labelledby="seg-gap-label">
 							{#each gaps as g, i (i)}
 								<button
 									class="gap-chip"
@@ -90,12 +90,12 @@
 					</div>
 				{/if}
 				<div class="modal-field">
-					<label id="seg-start-label">Start Frame</label>
-					<input type="number" bind:value={segStart} step={8} min={0} max={totalFrames - 1} class="modal-input" aria-labelledby="seg-start-label" />
+					<label id="seg-start-label" for="seg-start-input">Start Frame</label>
+					<input id="seg-start-input" type="number" bind:value={segStart} step={8} min={0} max={totalFrames - 1} class="modal-input" aria-labelledby="seg-start-label" />
 				</div>
 				<div class="modal-field">
-					<label id="seg-end-label">End Frame</label>
-					<input type="number" bind:value={segEnd} step={8} min={0} max={totalFrames - 1} class="modal-input" aria-labelledby="seg-end-label" />
+					<label id="seg-end-label" for="seg-end-input">End Frame</label>
+					<input id="seg-end-input" type="number" bind:value={segEnd} step={8} min={0} max={totalFrames - 1} class="modal-input" aria-labelledby="seg-end-label" />
 					{#if belowMin}
 						<div class="seg-min-hint">Zones need at least {minSpan} frames (≈1s at session fps)</div>
 					{/if}

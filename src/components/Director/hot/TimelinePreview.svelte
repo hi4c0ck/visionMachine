@@ -59,7 +59,6 @@
 			<button
 				class="tl-cell"
 				style="--i: {i}"
-				role="listitem"
 				onclick={() => onPickShot(r.shot_id)}
 				aria-label="{r.shot_id}: {label(r)}"
 				title="{r.shot_id} · {label(r)} · {r.transition_out}">

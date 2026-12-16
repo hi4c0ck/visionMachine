@@ -295,14 +295,13 @@
 						 placeholder when not. The small status dot badge overlays
 						 the box corner ALWAYS, so readiness is visible whether or
 						 not a thumbnail is present (the dot the user asked for). -->
-					<div class="kf-media">
+					<div class="kf-media" role="button" tabindex="0" aria-label="Preview keyframe" onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openKfPreview(kf); } }} onclick={() => openKfPreview(kf)}>
 						{#if kfSrcResolved}
 							<img
 								src={kfSrcResolved}
 								class="kf-img"
 								style={aspect ? `aspect-ratio: ${aspect};` : ''}
 								alt="keyframe"
-								onclick={(e) => { e.stopPropagation(); openKfPreview(kf); }}
 								onerror={() => handleKfImgError(kf)}
 							/>
 						{:else}

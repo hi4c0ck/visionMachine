@@ -72,7 +72,22 @@
 	{/if}
 	<div
 		class="coordinate-space"
+		role="slider"
+		tabindex="0"
+		aria-label="Frame scrubber"
+		aria-valuemin={0}
+		aria-valuemax={Math.max(0, totalFrames - 1)}
+		aria-valuenow={selectedFrame}
+		aria-valuetext="Frame {selectedFrame} of {totalFrames}"
 		onpointerdown={onPointerDown}
+		onkeydown={(e) => {
+			if (!onframeSelect) return;
+			const step = e.shiftKey ? 10 : 1;
+			if (e.key === 'ArrowRight') { e.preventDefault(); onframeSelect(Math.min(totalFrames - 1, selectedFrame + step)); }
+			else if (e.key === 'ArrowLeft') { e.preventDefault(); onframeSelect(Math.max(0, selectedFrame - step)); }
+			else if (e.key === 'Home') { e.preventDefault(); onframeSelect(0); }
+			else if (e.key === 'End') { e.preventDefault(); onframeSelect(Math.max(0, totalFrames - 1)); }
+		}}
 	>
 		<div class="ruler-line"></div>
 

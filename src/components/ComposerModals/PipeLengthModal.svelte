@@ -103,17 +103,18 @@
 
 {#if open}
 	<div class="modal-overlay" onclick={() => open = false} role="presentation">
-		<div class="modal" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
+		<div class="modal" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} role="dialog" aria-modal="true" tabindex="-1">
 			<div class="modal-header">
 				<h3>Pipe Length</h3>
 			</div>
 			<div class="modal-body">
 				<div class="modal-field">
-					<label id="pl-frames-label">Frames</label>
+					<label id="pl-frames-label" for="pl-frames-input">Frames</label>
 					<div class="pl-stepper">
 						<button type="button" class="pl-step" onclick={() => nudgeFrames(-1)}
 							disabled={frames <= minLength} title={`−${FRAME_STEP} frames`} aria-label={`${FRAME_STEP} frames less`}>−</button>
 						<input
+							id="pl-frames-input"
 							type="number"
 							step={FRAME_STEP}
 							min={minLength}
@@ -127,8 +128,9 @@
 					</div>
 				</div>
 				<div class="modal-field">
-					<label id="pl-seconds-label">Seconds (at {fps} fps)</label>
+					<label id="pl-seconds-label" for="pl-seconds-input">Seconds (at {fps} fps)</label>
 					<input
+						id="pl-seconds-input"
 						type="number"
 						step={SEC_STEP}
 						min="0.1"

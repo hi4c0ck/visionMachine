@@ -30,6 +30,15 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: resolve(__dirname, 'public/index.html'),
+      output: {
+        // S20 code-splitting: stable vendor chunks (svelte runtime +
+        // Tauri API) so app-code changes don't bust their cache.
+        manualChunks(id) {
+          if (id.includes('node_modules/svelte') || id.includes('node_modules\\svelte')) return 'svelte';
+          if (id.includes('@tauri-apps/api')) return 'tauri';
+          return undefined;
+        },
+      },
     },
   },
 });

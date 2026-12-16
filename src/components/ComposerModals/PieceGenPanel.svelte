@@ -355,7 +355,7 @@
 			{busy ? 'Generating…' : 'Generate'}
 			{#if busy}
 				<span class="pg-gen-cue" role="status" aria-label="In queue / generating">
-					<span class="pg-gen-dot" />
+					<span class="pg-gen-dot"></span>
 				</span>
 			{:else if lastError}
 				<span class="pg-gen-cue pg-gen-cue-error" role="status" aria-label="Generation failed" title={lastError}>
@@ -370,8 +370,8 @@
 			<figure class="pg-preview">
 				<figcaption>Source</figcaption>
 				{#if sourceUrl}
-					<div class="pg-imgwrap" onclick={() => openPreview(sourceUrl, 'Source')}>
-						<img src={sourceUrl} alt="Source image" />
+					<div class="pg-imgwrap" role="button" tabindex="0" aria-label="Open source in viewer" onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPreview(sourceUrl, 'Source'); } }} onclick={() => openPreview(sourceUrl, 'Source')}>
+						<img src={sourceUrl} alt="Source" />
 						{#if sourceRemote || sourceUrl}
 							<button class="pg-copy" onclick={(e) => { e.stopPropagation(); copyUrl(sourceRemote, sourceUrl); }} title="Copy URL" aria-label="Copy source image URL"><ChromeIcon id="copy" size={14} /></button>
 						{/if}
@@ -384,8 +384,8 @@
 			<figure class="pg-preview">
 				<figcaption>Generated</figcaption>
 				{#if generatedUrl}
-					<div class="pg-imgwrap" onclick={() => openPreview(generatedUrl, 'Generated')}>
-						<img src={generatedUrl} alt="Generated image" />
+					<div class="pg-imgwrap" role="button" tabindex="0" aria-label="Open generated image in viewer" onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPreview(generatedUrl, 'Generated'); } }} onclick={() => openPreview(generatedUrl, 'Generated')}>
+						<img src={generatedUrl} alt="Generated" />
 						{#if generatedRemote || generatedUrl}
 							<button class="pg-copy" onclick={(e) => { e.stopPropagation(); copyUrl(generatedRemote, generatedUrl); }} title="Copy URL" aria-label="Copy generated image URL"><ChromeIcon id="copy" size={14} /></button>
 						{/if}
@@ -400,8 +400,8 @@
 		<figure class="pg-preview pg-preview-single">
 			<figcaption>Generated</figcaption>
 			{#if generatedUrl}
-				<div class="pg-imgwrap" onclick={() => openPreview(generatedUrl, 'Generated')}>
-					<img src={generatedUrl} alt="Generated image" />
+				<div class="pg-imgwrap" role="button" tabindex="0" aria-label="Open generated image in viewer" onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPreview(generatedUrl, 'Generated'); } }} onclick={() => openPreview(generatedUrl, 'Generated')}>
+					<img src={generatedUrl} alt="Generated" />
 					{#if generatedRemote || generatedUrl}
 						<button class="pg-copy" onclick={(e) => { e.stopPropagation(); copyUrl(generatedRemote, generatedUrl); }} title="Copy URL" aria-label="Copy generated image URL"><ChromeIcon id="copy" size={14} /></button>
 					{/if}

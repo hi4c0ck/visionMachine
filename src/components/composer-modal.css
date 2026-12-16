@@ -66,7 +66,8 @@
 	gap: 6px;
 }
 
-.modal-field label {
+.modal-field label,
+.modal-field-label {
 	font-size: 12px;
 	font-weight: 500;
 	color: var(--text-secondary);

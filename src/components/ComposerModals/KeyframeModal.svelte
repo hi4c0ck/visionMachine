@@ -286,7 +286,7 @@
 
 {#if open}
 	<div class="modal-overlay" onclick={() => open = false} role="presentation">
-		<div class="modal" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
+		<div class="modal" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} role="dialog" aria-modal="true" tabindex="-1">
 			<div class="modal-header">
 				<h3>{editingSlot ? 'Edit Keyframe' : 'Add Keyframe'} <span class="modal-sub">Slot {editingSlot ?? '?'}</span></h3>
 			</div>
@@ -298,9 +298,9 @@
 				</div>
 				{#if kfType === 'url'}
 					<div class="modal-field">
-						<label id="kf-url-label">Image URL</label>
+						<label id="kf-url-label" for="kf-url-input">Image URL</label>
 						<div class="modal-url-row">
-							<input type="text" bind:value={kfUrl} placeholder="https://... or a data URI" class="modal-input" aria-labelledby="kf-url-label" />
+							<input id="kf-url-input" type="text" bind:value={kfUrl} placeholder="https://... or a data URI" class="modal-input" aria-labelledby="kf-url-label" />
 							{#if canUseLastFrame}
 								<button
 									class="btn-icon"
@@ -335,14 +335,14 @@
 					</div>
 				{:else if kfType === 'txt2img'}
 					<div class="modal-field">
-						<label id="kf-prompt-label">Prompt</label>
-						<textarea bind:value={kfPrompt} placeholder="Describe the image..." class="modal-textarea" aria-labelledby="kf-prompt-label"></textarea>
+						<label id="kf-prompt-label" for="kf-prompt-input">Prompt</label>
+						<textarea id="kf-prompt-input" bind:value={kfPrompt} placeholder="Describe the image..." class="modal-textarea" aria-labelledby="kf-prompt-label"></textarea>
 					</div>
 				{:else if kfType === 'img2img'}
 					<div class="modal-field">
-						<label id="kf-ref-label">Reference Image</label>
+						<label id="kf-ref-label" for="kf-ref-input">Reference Image</label>
 						<div class="modal-url-row">
-							<input type="text" bind:value={kfReferenceUrl} placeholder="https://... or pick a file" class="modal-input" aria-labelledby="kf-ref-label" />
+							<input id="kf-ref-input" type="text" bind:value={kfReferenceUrl} placeholder="https://... or pick a file" class="modal-input" aria-labelledby="kf-ref-label" />
 							{#if isTauri()}
 								<button
 									class="btn-icon"
@@ -368,8 +368,8 @@
 						</div>
 					</div>
 					<div class="modal-field">
-						<label id="kf-img2img-prompt-label">Prompt</label>
-						<textarea bind:value={kfPrompt} placeholder="Describe the image..." class="modal-textarea" aria-labelledby="kf-img2img-prompt-label"></textarea>
+						<label id="kf-img2img-prompt-label" for="kf-img2img-prompt-input">Prompt</label>
+						<textarea id="kf-img2img-prompt-input" bind:value={kfPrompt} placeholder="Describe the image..." class="modal-textarea" aria-labelledby="kf-img2img-prompt-label"></textarea>
 					</div>
 				{/if}
 

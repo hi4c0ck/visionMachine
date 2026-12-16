@@ -243,7 +243,7 @@ import PieceGenPanel from './PieceGenPanel.svelte';
 
 {#if open}
 	<div class="modal-overlay" onclick={() => open = false} role="presentation">
-		<div class="modal" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
+		<div class="modal" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} role="dialog" aria-modal="true" tabindex="-1">
 			<div class="modal-header">
 				<h3>{editingRefId ? 'Edit Subject Reference' : 'Add Subject Reference'}</h3>
 			</div>
@@ -255,9 +255,9 @@ import PieceGenPanel from './PieceGenPanel.svelte';
 				</div>
 				{#if srType === 'url'}
 					<div class="modal-field">
-						<label id="sr-url-label">Image URL</label>
+						<label id="sr-url-label" for="sr-url-input">Image URL</label>
 						<div class="modal-url-row">
-							<input type="text" bind:value={srImageUrl} placeholder="https://... or pick a file" class="modal-input" aria-labelledby="sr-url-label" />
+							<input id="sr-url-input" type="text" bind:value={srImageUrl} placeholder="https://... or pick a file" class="modal-input" aria-labelledby="sr-url-label" />
 							{#if isTauri()}
 								<button
 									class="btn-icon"
@@ -284,14 +284,14 @@ import PieceGenPanel from './PieceGenPanel.svelte';
 					</div>
 				{:else if srType === 'txt2img'}
 					<div class="modal-field">
-						<label id="sr-prompt-label">Prompt</label>
-						<textarea bind:value={srPrompt} placeholder="Describe the subject image..." class="modal-textarea" aria-labelledby="sr-prompt-label"></textarea>
+						<label id="sr-prompt-label" for="sr-prompt-input">Prompt</label>
+						<textarea id="sr-prompt-input" bind:value={srPrompt} placeholder="Describe the subject image..." class="modal-textarea" aria-labelledby="sr-prompt-label"></textarea>
 					</div>
 				{:else}
 					<div class="modal-field">
-						<label id="sr-ref-label">Reference Image</label>
+						<label id="sr-ref-label" for="sr-ref-input">Reference Image</label>
 						<div class="modal-url-row">
-							<input type="text" bind:value={srImageUrl} placeholder="https://... or pick a file" class="modal-input" aria-labelledby="sr-ref-label" />
+							<input id="sr-ref-input" type="text" bind:value={srImageUrl} placeholder="https://... or pick a file" class="modal-input" aria-labelledby="sr-ref-label" />
 							{#if isTauri()}
 								<button
 									class="btn-icon"
@@ -317,8 +317,8 @@ import PieceGenPanel from './PieceGenPanel.svelte';
 						</div>
 					</div>
 					<div class="modal-field">
-						<label id="sr-img2img-prompt-label">Prompt</label>
-						<textarea bind:value={srPrompt} placeholder="Describe the transformation..." class="modal-textarea" aria-labelledby="sr-img2img-prompt-label"></textarea>
+						<label id="sr-img2img-prompt-label" for="sr-img2img-prompt-input">Prompt</label>
+						<textarea id="sr-img2img-prompt-input" bind:value={srPrompt} placeholder="Describe the transformation..." class="modal-textarea" aria-labelledby="sr-img2img-prompt-label"></textarea>
 					</div>
 				{/if}
 				{#if srType !== 'url' && srRefId && sessionId}

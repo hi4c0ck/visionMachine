@@ -13,7 +13,7 @@
 
   --text-primary: #ffffff;
   --text-secondary: #a0a0b0;
-  --text-muted: #6b6b80;
+  --text-muted: #7e7e93;
   --text-inverse: #0a0a0f;
 
   --accent: #59B5FF;
@@ -105,7 +105,7 @@
 
   --text-primary: #eeeeee;
   --text-secondary: #bfbfbf;
-  --text-muted: #808080;
+  --text-muted: #acacac;
   --text-inverse: #ffffff;
 
   --accent: #59b5ff;
@@ -163,7 +163,7 @@
 
   --text-primary: #e8e8e8;
   --text-secondary: #a0a0a0;
-  --text-muted: #606060;
+  --text-muted: #939393;
   --text-inverse: #ffffff;
 
   --accent: #ff6b35;
@@ -221,7 +221,7 @@
 
   --text-primary: #1a1a1a;
   --text-secondary: #5a5a5a;
-  --text-muted: #8a8a8a;
+  --text-muted: #727272;
   --text-inverse: #ffffff;
 
   --accent: #007acc;
@@ -369,5 +369,13 @@ body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
 		animation-duration: 0.01ms !important;
 		animation-iteration-count: 1 !important;
 		transition-duration: 0.01ms !important;
+		scroll-behavior: auto !important;
 	}
+}
+
+/* S19 a11y floor: one consistent keyboard-focus ring everywhere
+   (components may strengthen it, never remove it). */
+:focus-visible {
+	outline: 2px solid var(--accent, #59b5ff);
+	outline-offset: 2px;
 }

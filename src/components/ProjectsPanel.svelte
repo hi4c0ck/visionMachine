@@ -461,16 +461,17 @@
   <!-- Create Project Modal -->
   {#if showCreateProjectModal}
     <div class="modal-backdrop" onclick={closeCreateProjectModal} role="presentation">
-      <div class="modal" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="create-project-title">
+      <div class="modal" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape') closeCreateProjectModal(); }} role="dialog" aria-modal="true" tabindex="-1" aria-labelledby="create-project-title">
         <div class="modal-header">
           <span class="modal-title" id="create-project-title">{APP_CONSTANTS.strings.createProject}</span>
           <button class="modal-close" onclick={closeCreateProjectModal} aria-label="Close"><ChromeIcon id="error" size={14} /></button>
         </div>
         
         <div class="modal-body">
-          <label class="form-label">{APP_CONSTANTS.strings.projectName}</label>
-          <input 
-            type="text" 
+          <label class="form-label" for="create-project-name">{APP_CONSTANTS.strings.projectName}</label>
+          <input
+            id="create-project-name"
+            type="text"
             class="modal-input"
             bind:value={newProjectName}
             placeholder={APP_CONSTANTS.strings.projectNamePlaceholder}
@@ -484,9 +485,10 @@
           
           {#if specifyPath}
             <div class="path-section">
-              <label class="form-label">{APP_CONSTANTS.strings.customPath}</label>
-              <input 
-                type="text" 
+              <label class="form-label" for="create-project-path">{APP_CONSTANTS.strings.customPath}</label>
+              <input
+                id="create-project-path"
+                type="text"
                 class="modal-input path-input"
                 bind:value={customPath}
                 placeholder={APP_CONSTANTS.strings.customPathPlaceholder}

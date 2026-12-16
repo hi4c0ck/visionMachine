@@ -94,8 +94,8 @@
 				<span class="crumb crumb-pipe">{pipe.name}</span>
 			</div>
 			<div class="dl-layout-controls">
-				<button class="dl-layout-btn active" title="Landscape"><ChromeIcon id="layout-landscape" size={16} /></button>
-				<button class="dl-layout-btn" title="Portrait"><ChromeIcon id="layout-portrait" size={16} /></button>
+				<button class="dl-layout-btn active" title="Landscape" aria-label="Landscape"><ChromeIcon id="layout-landscape" size={16} /></button>
+				<button class="dl-layout-btn" title="Portrait" aria-label="Portrait"><ChromeIcon id="layout-portrait" size={16} /></button>
 			</div>
 		</div>
 
@@ -106,9 +106,9 @@
 			<div class="dl-frame-controls">
 				<span class="ctl-time">{(selectedFrame / fps).toFixed(1)}s / {totalSeconds}s</span>
 				<span class="ctl-cluster">
-					<button class="ctl-btn" title="Play"><ChromeIcon id="play" size={14} /></button>
-					<button class="ctl-btn" title="Loop"><ChromeIcon id="loop" size={14} /></button>
-					<button class="ctl-btn" title="Carousel"><ChromeIcon id="menu" size={14} /></button>
+					<button class="ctl-btn" title="Play" aria-label="Play"><ChromeIcon id="play" size={14} /></button>
+					<button class="ctl-btn" title="Loop" aria-label="Loop"><ChromeIcon id="loop" size={14} /></button>
+					<button class="ctl-btn" title="Carousel" aria-label="Carousel"><ChromeIcon id="menu" size={14} /></button>
 				</span>
 			</div>
 			<div class="dl-scrub" style="--scrub-pct: {((selectedFrame / totalFrames) * 100).toFixed(2)}%" aria-hidden="true"></div>
@@ -161,9 +161,9 @@
 					<span class="dl-pipe-ops">
 						<button title="Move up" disabled>↑</button>
 						<button title="Move down">↓</button>
-						<button title="Duplicate"><ChromeIcon id="copy" size={14} /></button>
-						<label class="dl-pipe-len"><span>len</span><span class="dl-pipe-len-val">{pipe.lengthFrames}</span></label>
-						<button title="Edit length"><ChromeIcon id="edit" size={14} /></button>
+						<button title="Duplicate" aria-label="Duplicate"><ChromeIcon id="copy" size={14} /></button>
+						<span class="dl-pipe-len"><span>len</span><span class="dl-pipe-len-val">{pipe.lengthFrames}</span></span>
+						<button title="Edit length" aria-label="Edit length"><ChromeIcon id="edit" size={14} /></button>
 						<button class="dl-pipe-del" title="Remove">×</button>
 					</span>
 				</div>

@@ -167,13 +167,18 @@
 		bind:this={boxEl}
 		role="dialog"
 		aria-modal="true"
+		tabindex="-1"
 		aria-label={title || 'Image preview'}
 		onpointerdown={onPointerDown}
 	>
 		<div
 			class="lb-img"
+			role="button"
+			tabindex="0"
+			aria-label="Toggle zoom"
 			style={`transform: translate(${tx}px, ${ty}px) scale(${scale});`}
 			ondblclick={onDoubleClick}
+			onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onDoubleClick(e as unknown as MouseEvent); } }}
 		>
 			<img bind:this={imgEl} src={src} alt={title || 'Image preview'} draggable={false} />
 		</div>
@@ -183,7 +188,7 @@
 			onpointerdown={(e) => e.stopPropagation()}
 			onclick={close}
 		>×</button>
-		<div class="lb-toolbar" onpointerdown={(e) => e.stopPropagation()}>
+		<div class="lb-toolbar" role="toolbar" tabindex="0" aria-label="Preview tools" onpointerdown={(e) => e.stopPropagation()}>
 			{#if title}<span class="lb-title">{title}</span>{/if}
 			<button class="lb-zoombtn" onclick={() => zoomAt(1 / 1.25)} aria-label="Zoom out" title="Zoom out">−</button>
 			<button class="lb-zoomval" onclick={resetView} title="Reset zoom & pan">{Math.round(scale * 100)}%</button>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { PipeRow, Segment, TagElement, GlobalElement, SoundElement } from '$types';
 	import { TAG_SPECIFICATIONS, type TagType } from '$types';
 	import { APP_CONSTANTS } from '$constants';
@@ -301,9 +302,10 @@
 	// just data, never a reactivity trigger — the loop cannot form.
 	let seenLanes = new Set<string>();
 	// svelte-ignore state_referenced_locally — intentional: reset lanes when pipe changes
-	let seenPipeId = $state<string>('');
-	if (pipe?.id !== seenPipeId) {
-		seenPipeId = pipe?.id ?? '';
+	let seenPipeId = $state<string>(untrack(() => pipe?.id ?? ''));
+	// svelte-ignore state_referenced_locally
+	if (untrack(() => pipe?.id) !== seenPipeId) {
+		seenPipeId = untrack(() => pipe?.id ?? '');
 		seenLanes = new Set();
 	}
 
@@ -400,9 +402,10 @@
 	//    (not session-wide) so each section owns its own disclosure state.
 	let timelineCollapsed = $state(false);
 	// svelte-ignore state_referenced_locally — intentional: reset collapse when pipe changes
-	let collapsedPipeId = $state('');
-	if (pipe?.id !== collapsedPipeId) {
-		collapsedPipeId = pipe?.id ?? '';
+	let collapsedPipeId = $state(untrack(() => pipe?.id ?? ''));
+	// svelte-ignore state_referenced_locally
+	if (untrack(() => pipe?.id) !== collapsedPipeId) {
+		collapsedPipeId = untrack(() => pipe?.id ?? '');
 		timelineCollapsed = false;
 	}
 	// Total tag count on this pipe — shown on the collapsed summary line.

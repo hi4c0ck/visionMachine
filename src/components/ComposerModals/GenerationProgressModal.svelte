@@ -214,6 +214,7 @@
 		<div
 			class="modal gen-progress-modal"
 			onclick={(e) => e.stopPropagation()}
+			onkeydown={(e) => { if (e.key === 'Escape') requestClose(); }}
 			role="dialog"
 			aria-modal="true"
 			tabindex="-1"

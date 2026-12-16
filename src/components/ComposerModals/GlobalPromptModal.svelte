@@ -60,14 +60,15 @@
 
 {#if open}
 	<div class="modal-overlay" onclick={() => (open = false)} role="presentation">
-		<div class="modal gpm-modal" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
+		<div class="modal gpm-modal" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape') open = false; }} role="dialog" aria-modal="true" tabindex="-1">
 			<div class="modal-header">
 				<h3>Edit {label} Prompt</h3>
 			</div>
 			<div class="modal-body">
 				<div class="modal-field">
-					<label id="global-prompt-label">Prompt</label>
+					<label id="global-prompt-label" for="global-prompt-area">Prompt</label>
 					<textarea
+						id="global-prompt-area"
 						bind:this={textareaEl}
 						bind:value={text}
 						placeholder={label === 'Sound' ? 'Describe the sound for this range…' : 'Describe the style for this range…'}

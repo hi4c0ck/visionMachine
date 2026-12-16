@@ -44,6 +44,7 @@
 			class="modal error-modal"
 			role="dialog"
 			aria-modal="true"
+			tabindex="-1"
 			aria-label={title}
 			onclick={(e) => e.stopPropagation()}
 			onkeydown={(e) => e.stopPropagation()}

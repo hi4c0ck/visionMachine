@@ -192,7 +192,7 @@ import PromptIcon from './PromptIcon.svelte';
 	// old front recedes to the RIGHT, d>0), 0 = idle. Only the RECEDING
 	// (old-front) card gets the dissolve grain; the ARRIVING/upcoming frame
 	// is always clean (user requirement: never mask the underneath frame).
-	let moveDir = 0;
+	let moveDir = $state(0);
 
 	// ── Immersive Snaps (profile-preset bound) ────────────────────────────
 	// [i] toggle + [>]/[>>] auto-scroll radios. Values MIRROR the profile

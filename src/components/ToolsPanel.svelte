@@ -700,15 +700,16 @@
 	<!-- Modal for new session -->
 	{#if showModal && project}
 		<div class="modal-backdrop" onclick={closeNewSessionModal} role="presentation">
-			<div class="modal" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="new-session-title">
+			<div class="modal" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { if (e.key === 'Escape') closeNewSessionModal(); }} role="dialog" aria-modal="true" tabindex="-1" aria-labelledby="new-session-title">
 				<div class="modal-header">
 					<span class="modal-title" id="new-session-title">{APP_CONSTANTS.strings.createSessionModal}</span>
 					<button class="modal-close" onclick={closeNewSessionModal} aria-label="Close">×</button>
 				</div>
 
 				<div class="modal-body">
-					<label class="form-label">Session Name</label>
+					<label class="form-label" for="new-session-name">Session Name</label>
 					<input
+						id="new-session-name"
 						type="text"
 						class="modal-input"
 						bind:value={newSessionName}

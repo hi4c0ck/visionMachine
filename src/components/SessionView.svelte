@@ -183,20 +183,6 @@ import CutPanel from './CutPanel.svelte';
 		font-size: 64px;
 		opacity: 0.4;
 	}
-	.empty-icon h2 {
-		font-size: 22px;
-		font-weight: 600;
-		color: var(--text-primary, #ffffff);
-		margin: 0;
-		letter-spacing: -0.02em;
-	}
-	.empty-icon p {
-		font-size: 13px;
-		color: var(--text-secondary, #a0a0b0);
-		max-width: 280px;
-		text-align: center;
-		line-height: 1.5;
-	}
 
 	/* S6: empty-state CTAs. Local styles — the composer-modal footer button
 	   classes are scoped to .modal-footer and do not apply here. */

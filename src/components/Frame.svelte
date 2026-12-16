@@ -576,7 +576,7 @@
 				<div class="carousel-ctl" role="group" aria-label={APP_CONSTANTS.strings.playbackControls}>
 					<span class="ctl-time" aria-hidden="true">{carouselFrame ?? 0} / {totalFrames}</span>
 					<span class="ctl-cluster">
-						<button class="ctl-btn" class:active={loopEnabled} onclick={toggleLoop} title={APP_CONSTANTS.strings.loopHint} aria-pressed={loopEnabled}>
+						<button class="ctl-btn" class:active={loopEnabled} onclick={toggleLoop} title={APP_CONSTANTS.strings.loopHint} aria-label={APP_CONSTANTS.strings.loopHint} aria-pressed={loopEnabled}>
 							<ChromeIcon id="loop" size={14} />
 						</button>
 						<select class="ctl-speed" value={String(playbackRate)} onchange={(e) => applySpeed(e.currentTarget.value)} title={APP_CONSTANTS.strings.speedLabel} aria-label={APP_CONSTANTS.strings.speedLabel}>
@@ -648,7 +648,7 @@
 					<span class="ctl-time" aria-hidden="true">{formatTime(videoTime)} / {formatTime(videoDuration)}</span>
 					<span class="ctl-cluster">
 						<button class="ctl-btn" class:active={loopEnabled} onclick={toggleLoop}
-							title={APP_CONSTANTS.strings.loopHint} aria-pressed={loopEnabled}>
+							title={APP_CONSTANTS.strings.loopHint} aria-label={APP_CONSTANTS.strings.loopHint} aria-pressed={loopEnabled}>
 							<ChromeIcon id="loop" size={14} />
 						</button>
 						<select class="ctl-speed" value={String(playbackRate)}
@@ -716,9 +716,11 @@
 			</div>
 			{/if}
 		{:else if previewImage}
-			<img src={previewImage} alt="Frame preview" class="preview-img" onclick={handlePreviewClick} />
+			<div class="preview-img-wrap" role="button" tabindex="0" aria-label="Toggle playback mode" onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handlePreviewClick(); } }} onclick={handlePreviewClick}>
+				<img src={previewImage} alt="Frame preview" class="preview-img" />
+			</div>
 		{:else}
-			<div class="preview-empty" onclick={handlePreviewClick}>
+			<div class="preview-empty" role="button" tabindex="0" aria-label="Toggle playback mode" onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handlePreviewClick(); } }} onclick={handlePreviewClick}>
 				<span class="preview-icon"><ChromeIcon id="play" size={18} /></span>
 				<span class="preview-label">Frame &lt;img-video-container&gt;</span>
 			</div>
@@ -1566,6 +1568,10 @@
 		font-family: 'JetBrains Mono', monospace;
 	}
 
+	.preview-img-wrap {
+		width: 100%;
+		height: 100%;
+	}
 	.preview-img {
 		width: 100%;
 		height: 100%;

@@ -96,13 +96,13 @@
 	<span class="pipe-ops">
 		<button class="btn-icon" onclick={() => onMove(-1)} disabled={idx === 0} title="Move pipe up"><ChromeIcon id="step-prev" size={14} /></button>
 		<button class="btn-icon" onclick={() => onMove(1)} disabled={idx === pipeCount - 1} title="Move pipe down"><ChromeIcon id="step-next" size={14} /></button>
-		<button class="btn-icon" onclick={onDuplicate} title="Duplicate pipe"><ChromeIcon id="copy" size={14} /></button>
+		<button class="btn-icon" onclick={onDuplicate} title="Duplicate pipe" aria-label="Duplicate pipe"><ChromeIcon id="copy" size={14} /></button>
 		<label class="pipe-len" title={`Pipe length in frames (min ${minLength}) — click to edit`}>
 			<span>len</span>
 			<input type="number" min={minLength} step={frameStep} value={pipe.lengthFrames}
 				onchange={handleLenInput} onfocus={() => onLengthEdit()} />
 		</label>
-		<button class="btn-icon" onclick={onLengthEdit} title="Edit length (frames / seconds)"><ChromeIcon id="edit" size={14} /></button>
+		<button class="btn-icon" onclick={onLengthEdit} title="Edit length (frames / seconds)" aria-label="Edit length (frames / seconds)"><ChromeIcon id="edit" size={14} /></button>
 		<button class="btn-icon pipe-del" onclick={onRemove} title="Remove pipe">×</button>
 	</span>
 </div>
