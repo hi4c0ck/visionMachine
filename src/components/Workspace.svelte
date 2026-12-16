@@ -23,6 +23,7 @@ import type { SideStopRow } from '$types';
 	import { getMaxFramesForResolution, RESOLUTION_DIMS } from '$types';
 	import { APP_CONSTANTS } from '$constants';
 	import { flashToast } from '$lib/flashToast';
+	import { shuttleStep, nextShuttleSpeed } from '$lib/shuttle';
 	import { formatBytes } from '$lib/formatBytes';
 	import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
@@ -1442,11 +1443,96 @@ let closeFlushUnlisten: (() => void) | undefined;
 	$effect(() => {
 		const id = selectedSessionId; // read-only: re-runs when the session changes
 		if (id !== undefined) {
+			stopShuttle();
 			activePipeIdx = 0;
 			selectedFrame = 0;
 		}
 	});
+	// S8: JKL shuttle — repeated presses in one direction escalate the
+	// step speed (1 -> 2 -> 4 -> 1, via nextShuttleSpeed); switching
+	// direction restarts at speed 1. Stepping stops at either bound.
+	let shuttleTimer: number | null = null;
+	let shuttleDir = 0;
+	let shuttleSpeed = 1;
+	function stopShuttle() {
+		if (shuttleTimer !== null) {
+			window.clearInterval(shuttleTimer);
+			shuttleTimer = null;
+		}
+		shuttleDir = 0;
+		shuttleSpeed = 1;
+	}
+	function shuttle(dir: -1 | 1) {
+		if (shuttleDir === dir && shuttleTimer !== null) {
+			shuttleSpeed = nextShuttleSpeed(shuttleSpeed);
+			return;
+		}
+		stopShuttle();
+		shuttleDir = dir;
+		shuttleTimer = window.setInterval(() => {
+			const f = selectedFrame ?? 0;
+			const next = shuttleStep(f, dir, shuttleSpeed, totalFrames);
+			if (next === f) {
+				stopShuttle();
+				return;
+			}
+			selectedFrame = next;
+		}, 80);
+	}
+	async function saveNowShortcut() {
+		const hadPending =
+			saveTimers.size > 0 || Object.values(saveStates).some((s) => s !== 'saved');
+		await flushPendingSaves();
+		if (hadPending) flashToast('All changes saved', 'info');
+	}
+	async function handleKeyboardNewSession() {
+		if (projects.length === 0) {
+			createProjectSignal += 1;
+			return;
+		}
+		const pid = selectedProjectId ?? projects[0]?.id;
+		if (pid) await handleCreateSession(pid);
+	}
+	function handleKeyboardDuplicateSession() {
+		if (!selectedSessionId) return;
+		// The full duplicate is a backend operation (duplicate_session);
+		// in the browser it would silently no-op, so say so instead.
+		if (!isTauri()) {
+			flashToast('Duplicate session needs the desktop app', 'info');
+			return;
+		}
+		void handleCopySession(selectedSessionId);
+	}
 	function handleKeyDown(e: KeyboardEvent) {
+		const mod = e.ctrlKey || e.metaKey;
+		// Modifier shortcuts (S8) run BEFORE the typing guard: they are
+		// safe — and wanted — even while typing (save-now, new/duplicate
+		// session, generate). Ctrl+Z/Y are deliberately NOT here: they
+		// stay in the guarded section below so native text-field undo
+		// wins inside inputs.
+		if (mod && !e.altKey) {
+			const k = e.key.toLowerCase();
+			if (k === 's') {
+				e.preventDefault();
+				void saveNowShortcut();
+				return;
+			}
+			if (k === 'n') {
+				e.preventDefault();
+				void handleKeyboardNewSession();
+				return;
+			}
+			if (k === 'd') {
+				e.preventDefault();
+				void handleKeyboardDuplicateSession();
+				return;
+			}
+			if (e.key === 'Enter') {
+				e.preventDefault();
+				handleGenerate();
+				return;
+			}
+		}
 		// Never step the global playhead while typing — the composer modals
 		// (keyframe prompt, etc.) render inside .workspace-body, so an Arrow
 		// press in their textareas used to leak here, move the frame, switch
@@ -1464,7 +1550,6 @@ let closeFlushUnlisten: (() => void) | undefined;
 		}
 		// Undo/redo (S2): after the typing guard above, so native text-field
 		// undo inside inputs/modals is never intercepted.
-		const mod = e.ctrlKey || e.metaKey;
 		if (mod && selectedSessionId) {
 			const k = e.key.toLowerCase();
 			if (k === 'z' && !e.shiftKey) {
@@ -1475,9 +1560,46 @@ let closeFlushUnlisten: (() => void) | undefined;
 				redo(selectedSessionId);
 			}
 		}
-		if (e.key === 'ArrowLeft') {
+		// Plain transport keys (S8): J reverses, K stops, L advances.
+		// Key-repeat is ignored here — a held key must not escalate twice
+		// per press; escalation comes from distinct presses.
+		if (!mod && !e.altKey && !e.repeat) {
+			const k2 = e.key.toLowerCase();
+			if (k2 === 'j') {
+				e.preventDefault();
+				shuttle(-1);
+				return;
+			}
+			if (k2 === 'l') {
+				e.preventDefault();
+				shuttle(1);
+				return;
+			}
+			if (k2 === 'k') {
+				e.preventDefault();
+				stopShuttle();
+				return;
+			}
+		}
+		// Manual ±1 steps + first/last (S8). Key-repeat is allowed so a
+		// held ,/. walks frame by frame.
+		if (e.key === ',') {
+			stopShuttle();
+			selectedFrame = Math.max(0, (selectedFrame || 0) - 1);
+		} else if (e.key === '.') {
+			stopShuttle();
+			selectedFrame = Math.min(totalFrames - 1, (selectedFrame || 0) + 1);
+		} else if (e.key === 'Home') {
+			stopShuttle();
+			selectedFrame = 0;
+		} else if (e.key === 'End') {
+			stopShuttle();
+			selectedFrame = Math.max(0, totalFrames - 1);
+		} else if (e.key === 'ArrowLeft') {
+			stopShuttle();
 			selectedFrame = Math.max(0, (selectedFrame || 0) - 8);
 		} else if (e.key === 'ArrowRight') {
+			stopShuttle();
 			selectedFrame = Math.min(totalFrames - 1, (selectedFrame || 0) + 8);
 		}
 	}
@@ -3826,6 +3948,12 @@ let closeFlushUnlisten: (() => void) | undefined;
 		// pull the authoritative view so the modal catches up.
 		window.addEventListener('focus', onWindowFocus);
 		window.addEventListener('blur', onWindowBlur);
+		// Keyboard map (S8) on window, not on .workspace-body: after a modal
+		// closes, focus falls back to <body>, which is an ANCESTOR of
+		// .workspace-body — keydowns from body never bubble through the div,
+		// so every shortcut was dead until the next click inside it. The
+		// handler's own typing guard keeps text fields safe anywhere.
+		window.addEventListener('keydown', handleKeyDown);
 		// Close-app guard (D10): the backend blocks a window close while a
 		// generation task is live and tells us via `close-blocked`. Show the
 		// confirm dialog so the user can cancel the task(s) and close for real.
@@ -3856,8 +3984,10 @@ let closeFlushUnlisten: (() => void) | undefined;
 	});
 
 	onDestroy(() => {
+		stopShuttle();
 		window.removeEventListener('focus', onWindowFocus);
 		window.removeEventListener('blur', onWindowBlur);
+		window.removeEventListener('keydown', handleKeyDown);
 		closeBlockedUnlisten?.();
 		closeFlushUnlisten?.();
 			groupUnlisten?.();
@@ -3987,7 +4117,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 	</div>
 	{/if}
 
-	<div class="workspace-body" class:narrow={isNarrow} class:single-mode={layoutMode === 'single'} onkeydown={handleKeyDown} role="main" tabindex="0">
+	<div class="workspace-body" class:narrow={isNarrow} class:single-mode={layoutMode === 'single'} role="main" tabindex="0">
 		{#if binsOpen}
 			<button class="bins-backdrop" aria-label="Close projects" onclick={() => (binsOpen = false)}></button>
 		{/if}

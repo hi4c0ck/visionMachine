@@ -299,6 +299,31 @@ import { flashToast } from '$lib/flashToast';
 			: null,
 	);
 
+	// S8: Delete key removes the active pipe (via the typed-name confirm
+	// modal). Window-level because ComposerPanel only mounts on the pipes
+	// tab; yields while the confirm modal owns the keyboard or while typing.
+	$effect(() => {
+		function onKey(e: KeyboardEvent) {
+			if (e.key !== 'Delete' || e.ctrlKey || e.metaKey || e.altKey) return;
+			if (pendingRemovePipeIdx !== null) return; // confirm modal owns the keyboard
+			const t = e.target as HTMLElement | null;
+			if (
+				t &&
+				(t.tagName === 'INPUT' ||
+					t.tagName === 'TEXTAREA' ||
+					t.tagName === 'SELECT' ||
+					t.isContentEditable)
+			)
+				return;
+			const idx = activePipeIdx;
+			if (idx === null || idx === undefined) return;
+			e.preventDefault();
+			void handleRemovePipe(idx);
+		}
+		window.addEventListener('keydown', onKey);
+		return () => window.removeEventListener('keydown', onKey);
+	});
+
 	// Derived: zones/tags that would be trimmed (fully or partially
 	// clipped) when committing the pending length. Empty when growing.
 	let trimPreview = $derived.by(() => {

@@ -468,6 +468,23 @@
 
 		<!-- Status cluster: theme + provider (moved up from the removed
 		     .frame-bottom strip — that full row frees space for the panels). -->
+		{#snippet kbRows()}
+			<span class="kb-group">{APP_CONSTANTS.strings.kbGroupPlayback}</span>
+			<span class="kb-row"><b>← / →</b> {APP_CONSTANTS.strings.kbStep}</span>
+			<span class="kb-row"><b>, / .</b> {APP_CONSTANTS.strings.kbFrameStep1}</span>
+			<span class="kb-row"><b>Space</b> {APP_CONSTANTS.strings.kbPlay}</span>
+			<span class="kb-row"><b>J / K / L</b> {APP_CONSTANTS.strings.kbShuttle}</span>
+			<span class="kb-row"><b>Home / End</b> {APP_CONSTANTS.strings.kbHomeEnd}</span>
+			<span class="kb-row"><b>Esc</b> {APP_CONSTANTS.strings.kbEsc}</span>
+			<span class="kb-group">{APP_CONSTANTS.strings.kbGroupEditing}</span>
+			<span class="kb-row"><b>Ctrl+Z</b> {APP_CONSTANTS.strings.kbUndo}</span>
+			<span class="kb-row"><b>Ctrl+Shift+Z</b> {APP_CONSTANTS.strings.kbRedo}</span>
+			<span class="kb-row"><b>Ctrl+S</b> {APP_CONSTANTS.strings.kbSave}</span>
+			<span class="kb-row"><b>Ctrl+N</b> {APP_CONSTANTS.strings.kbNewSession}</span>
+			<span class="kb-row"><b>Ctrl+D</b> {APP_CONSTANTS.strings.kbDuplicate}</span>
+			<span class="kb-row"><b>Delete</b> {APP_CONSTANTS.strings.kbDeletePipe}</span>
+			<span class="kb-row"><b>Ctrl+Enter</b> {APP_CONSTANTS.strings.kbGenerate}</span>
+		{/snippet}
 		<div class="topbar-status">
 			<div class="theme-selector">
 				<label for="theme-select">Theme:</label>
@@ -490,9 +507,7 @@
 			<button type="button" class="kb-hint" aria-label={APP_CONSTANTS.strings.kbShortcutsHint}>
 				<ChromeIcon id="keyboard" size={14} />
 				<span class="kb-pop" role="tooltip">
-					<span class="kb-row"><b>← / →</b> {APP_CONSTANTS.strings.kbStep}</span>
-					<span class="kb-row"><b>Space</b> {APP_CONSTANTS.strings.kbPlay}</span>
-					<span class="kb-row"><b>Esc</b> {APP_CONSTANTS.strings.kbEsc}</span>
+					{@render kbRows()}
 				</span>
 			</button>
 
@@ -509,9 +524,7 @@
 						<button type="button" class="help-row" onclick={() => openHelpLink(HELP_ISSUES_URL)}>Report an issue</button>
 						<div class="help-divider" role="separator"></div>
 						<div class="help-kb">
-							<span class="kb-row"><b>← / →</b> {APP_CONSTANTS.strings.kbStep}</span>
-							<span class="kb-row"><b>Space</b> {APP_CONSTANTS.strings.kbPlay}</span>
-							<span class="kb-row"><b>Esc</b> {APP_CONSTANTS.strings.kbEsc}</span>
+							{@render kbRows()}
 						</div>
 						<div class="help-divider" role="separator"></div>
 						<div class="help-about">VisionMachine {APP_CONSTANTS.strings.version}</div>
@@ -1357,6 +1370,8 @@
 		border-radius: 8px;
 		box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
 		white-space: nowrap;
+		max-height: min(72vh, 520px);
+		overflow-y: auto;
 		transition: opacity 120ms ease;
 		pointer-events: none;
 		z-index: 50;
@@ -1365,6 +1380,16 @@
 	.kb-hint:focus .kb-pop {
 		visibility: visible;
 		opacity: 1;
+	}
+	.kb-group {
+		font-size: 10px;
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+		color: var(--text-muted);
+		margin-top: 6px;
+	}
+	.kb-group:first-child {
+		margin-top: 0;
 	}
 	.kb-row {
 		font-size: 0.68rem;
@@ -1411,6 +1436,8 @@
 		top: calc(100% + 8px);
 		right: 0;
 		width: 248px;
+		max-height: min(72vh, 560px);
+		overflow-y: auto;
 		padding: 6px;
 		background: var(--bg-elevated, var(--bg-secondary));
 		border: 1px solid var(--border);

@@ -161,6 +161,18 @@ const APP_CONSTANTS = {
     kbStep: 'step 8 frames',
     kbPlay: 'play / pause',
     kbEsc: 'exit carousel',
+    kbGroupPlayback: 'Playback',
+    kbGroupEditing: 'Editing',
+    kbFrameStep1: 'step 1 frame',
+    kbShuttle: 'shuttle',
+    kbHomeEnd: 'first / last frame',
+    kbUndo: 'undo',
+    kbRedo: 'redo',
+    kbSave: 'save now',
+    kbNewSession: 'new session',
+    kbDuplicate: 'duplicate session',
+    kbDeletePipe: 'delete active pipe',
+    kbGenerate: 'generate session',
     
     // Modals
     addKeyframe: 'Add Keyframe Image',
