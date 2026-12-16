@@ -37,7 +37,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	import { pipeEvent, tripEffect, logComponentEndpoint } from '$lib/pipelineDiag';
 	import { setDashExtra } from '$lib/dashStore';
 	import { migratePipe, attachLastGeneration, markRefStatus, attachGeneratedImage } from '$lib/composerStore';
-	import { hydrateSessions, setOnUpdate, loadSession, saveSession, sessions, composerStore, updateFPS, updateResolution, updateOrientation, updateCropMode, updateVideoRatio, setMediaMode } from '$lib/composerStore';
+	import { hydrateSessions, setOnUpdate, loadSession, saveSession, sessions, composerStore, undo, redo, canUndo, canRedo, updateFPS, updateResolution, updateOrientation, updateCropMode, updateVideoRatio, setMediaMode } from '$lib/composerStore';
 		import { getSettings, loadSettings, setOnSettingsChange, unregisterSettingsChange, knownResolution, knownOrientation, logGeneration, getGenerationLog, getPreset, getModel, resolveSpecs, pipePrechecks, getProfileId, getProviderStatus, isSettingsLoading } from '$lib/settings';
 		import { generationFailureMessage, stageErrorLines } from '$lib/generationErrors';
 	import { computeSessionVideoLayout, localFrameForPipe as localFrameForPipeLib, pipeStartForPipe as pipeStartForPipeLib } from '$lib/sessionVideoLayout';
@@ -320,6 +320,16 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	function touchSession(id: string) {
 		sessionRevisions[id] = (sessionRevisions[id] ?? 0) + 1;
 	}
+
+	// Undo/redo availability for the preview-meta buttons (S2): the store
+	// history is plain TS, so re-derive off the session revision the store's
+	// onUpdate already bumps on every mutation (and on undo/redo publish).
+	const histState = $derived.by(() => {
+		const id = selectedSessionId;
+		if (!id) return { canUndo: false, canRedo: false };
+		void sessionRevisions[id];
+		return { canUndo: canUndo(id), canRedo: canRedo(id) };
+	});
 
 	// PHASE 1 FIX (v4, final) — single-producer bridge, PURE, no loop hazard.
 	//
@@ -1309,6 +1319,19 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 				t.isContentEditable)
 		) {
 			return;
+		}
+		// Undo/redo (S2): after the typing guard above, so native text-field
+		// undo inside inputs/modals is never intercepted.
+		const mod = e.ctrlKey || e.metaKey;
+		if (mod && selectedSessionId) {
+			const k = e.key.toLowerCase();
+			if (k === 'z' && !e.shiftKey) {
+				e.preventDefault();
+				undo(selectedSessionId);
+			} else if ((k === 'z' && e.shiftKey) || k === 'y') {
+				e.preventDefault();
+				redo(selectedSessionId);
+			}
 		}
 		if (e.key === 'ArrowLeft') {
 			selectedFrame = Math.max(0, (selectedFrame || 0) - 8);
@@ -3615,6 +3638,10 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	<div class="preview-area" class:narrow={isNarrow}>
 		<div class="preview-meta">
 			<span class="frame-indicator">Frame: <strong>{selectedFrame ?? 0}</strong> / {totalFrames}</span>
+			<span class="hist-group">
+				<button class="hist-btn" disabled={!histState.canUndo} onclick={() => selectedSessionId && undo(selectedSessionId)} title="Undo (Ctrl+Z)" aria-label="Undo"><ChromeIcon id="undo" size={13} /></button>
+				<button class="hist-btn" disabled={!histState.canRedo} onclick={() => selectedSessionId && redo(selectedSessionId)} title="Redo (Ctrl+Y)" aria-label="Redo"><ChromeIcon id="redo" size={13} /></button>
+			</span>
 			{#if composerTab === 'pipes'}
 				<span class="pipe-count">{pipes.length} pipe{(pipes.length !== 1 ? 's' : '')}</span>
 			{:else if composerTab === 'extract'}
@@ -4052,6 +4079,47 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	.harness-tab:hover {
 		color: var(--text-primary);
 		background: var(--bg-elevated);
+	}
+
+	/* Undo/redo (S2): quiet icon buttons after the frame indicator — the
+	   auto-margin pipe-count and absolute harness tabs keep their spots. */
+	.hist-group {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+	}
+
+	.hist-btn {
+		font: inherit;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		height: 20px;
+		width: 24px;
+		padding: 0;
+		color: var(--text-secondary);
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border-light, #3a3a4a);
+		border-radius: 5px;
+		cursor: pointer;
+		transition: color var(--transition-fast, 0.15s),
+			background var(--transition-fast, 0.15s);
+	}
+
+	.hist-btn:hover:not(:disabled) {
+		color: var(--text-primary);
+		background: var(--bg-elevated);
+	}
+
+	.hist-btn:disabled {
+		opacity: 0.45;
+		cursor: default;
+	}
+
+	.hist-btn:focus-visible {
+		outline: none;
+		border-color: var(--border-light);
+		box-shadow: 0 0 0 1px var(--border-light);
 	}
 
 	/* Active = merged into the panel below (final-presets C1): fill and bottom

@@ -230,4 +230,8 @@ export interface ComposerStore {
   sessions: Map<string, SessionData>;
   unsynced: Set<string>;
   setOnUpdate(callback: (sessionId: string) => void): void;
+  undo(sessionId: string): boolean;
+  redo(sessionId: string): boolean;
+  canUndo(sessionId: string): boolean;
+  canRedo(sessionId: string): boolean;
 }

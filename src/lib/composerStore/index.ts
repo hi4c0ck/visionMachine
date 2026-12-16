@@ -28,6 +28,15 @@ import { MigrationServiceImpl } from './migrations';
 import { SubjectReferenceServiceImpl } from './subjectRefs';
 import { GenerationServiceImpl } from './generation';
 import { touchPipeShells } from './pipeRef';
+import {
+  seedHistory,
+  forgetHistory,
+  recordHistory,
+  undoHistory,
+  redoHistory,
+  canUndoHistory,
+  canRedoHistory,
+} from './history';
 import { normalizeSession } from './validators';
 import { backfillGeneratedImages } from '$lib/generatedImageBackfill';
 import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
@@ -47,6 +56,7 @@ function evictOldSessions(): void {
   for (const key of sessions.keys()) {
     if (sessions.size <= SESSIONS_CAP) break;
     sessions.delete(key);
+    forgetHistory(key);
   }
 }
 
@@ -92,7 +102,11 @@ class ComposerStoreImpl implements ComposerStore {
     return sessions.get(sessionId);
   }
 
-  private notifyUpdate(sessionId: string): void {
+  // Publish a mutation to consumers: touch pipe shells, mark unsynced, fire
+  // the UI callback. Split out of notifyUpdate so undo/redo can restore a
+  // snapshot and publish WITHOUT recording a history entry of their own
+  // (their stack bookkeeping lives in history.ts).
+  private publish(sessionId: string): void {
     // Bug batch nov19 (items 1+4): replace pipe shells so the Svelte 5
     // derived/each equality chain propagates the mutation to pipe-subtree
     // consumers (previews, keyframe chips, status dots). Runs AFTER every
@@ -103,6 +117,36 @@ class ComposerStoreImpl implements ComposerStore {
     if (onUpdateCallback) {
       onUpdateCallback(sessionId);
     }
+  }
+
+  private notifyUpdate(sessionId: string): void {
+    // Record BEFORE publish: every notifyUpdate path is a recorded mutation
+    // (uniform semantics, incl. generation status attaches).
+    const session = sessions.get(sessionId);
+    if (session) recordHistory(sessionId, session);
+    this.publish(sessionId);
+  }
+
+  undo(sessionId: string): boolean {
+    const session = sessions.get(sessionId);
+    if (!session || !undoHistory(sessionId, session)) return false;
+    this.publish(sessionId);
+    return true;
+  }
+
+  redo(sessionId: string): boolean {
+    const session = sessions.get(sessionId);
+    if (!session || !redoHistory(sessionId, session)) return false;
+    this.publish(sessionId);
+    return true;
+  }
+
+  canUndo(sessionId: string): boolean {
+    return canUndoHistory(sessionId);
+  }
+
+  canRedo(sessionId: string): boolean {
+    return canRedoHistory(sessionId);
   }
 
   // Resolve the store's session for an id. The composer UI renders from
@@ -132,6 +176,7 @@ class ComposerStoreImpl implements ComposerStore {
         totalGeneratedFrames: 0,
       };
       sessions.set(sessionId, session);
+      seedHistory(sessionId, session);
       evictOldSessions();
     }
     return session;
@@ -719,6 +764,7 @@ class ComposerStoreImpl implements ComposerStore {
           }
         }
         sessions.set(sessionId, result.session);
+        seedHistory(sessionId, result.session);
         evictOldSessions();
         if (backfilled) {
           // Recovery filled previewLocalPath/previewRemoteUrl that the DB row
@@ -862,6 +908,7 @@ class ComposerStoreImpl implements ComposerStore {
       // that loadSession / update* / attach* already populated.
       if (!sessions.has(session.id)) {
         sessions.set(session.id, session);
+        seedHistory(session.id, session);
         evictOldSessions();
       }
     }
@@ -880,6 +927,10 @@ export const composerStore = new ComposerStoreImpl();
 
 export const setOnUpdate = composerStore.setOnUpdate.bind(composerStore);
 export const addPipe = composerStore.addPipe.bind(composerStore);
+export const undo = composerStore.undo.bind(composerStore);
+export const redo = composerStore.redo.bind(composerStore);
+export const canUndo = composerStore.canUndo.bind(composerStore);
+export const canRedo = composerStore.canRedo.bind(composerStore);
 export const removePipe = composerStore.removePipe.bind(composerStore);
 export const movePipe = composerStore.movePipe.bind(composerStore);
 export const duplicatePipe = composerStore.duplicatePipe.bind(composerStore);
