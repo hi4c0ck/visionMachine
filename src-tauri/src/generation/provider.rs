@@ -803,10 +803,29 @@ impl ProviderEngine {
         let value: serde_json::Value =
             serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
         let settings = normalize_settings(&value);
-        let slot = match kind.as_str() {
+        let mut slot = match kind.as_str() {
             "image" => settings.providers.image.clone(),
             _ => settings.providers.video.clone(),
         };
+        // S18: the settings blob is sanitized; if the key was persisted to the
+        // OS credential store, hydrate it here so generation can still find it.
+        if slot.api_key.trim().is_empty() {
+            let preset = slot.preset.clone();
+            let preset = if preset.is_empty() { "current".to_string() } else { preset };
+            let account = format!("api-key:{profile_id}:{kind}:{preset}");
+            if let Ok(entry) = keyring::Entry::new("visionmachine", &account) {
+                match entry.get_password() {
+                    Ok(secret) => {
+                        if !secret.trim().is_empty() {
+                            slot.api_key = secret;
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("[Generation] keychain read failed for {account}: {e}");
+                    }
+                }
+            }
+        }
         if slot.base_url.trim().is_empty() {
             let msg = format!("provider base URL is empty for profile {profile_id}");
             log::error!(

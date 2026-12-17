@@ -40,7 +40,13 @@ export function collectAccounts(settings: Settings, profileId: string): string[]
     for (const presetId of Object.keys(slot.apiKeysByPreset ?? {})) {
       out.add(secretAccount(profileId, kind, presetId));
     }
-    if (slot.apiKey) out.add(secretAccount(profileId, kind, slot.preset ?? 'current'));
+    // Always discover the live preset's keychain account, not just when
+    // apiKey is non-empty: after S18 sanitization the blob has apiKey = ''
+    // but the keychain entry for the active preset still exists and must
+    // be re-hydrated on load. Without this, a fully-sanitized blob
+    // discovers zero accounts and the key is silently lost on restart.
+    const livePreset = slot.preset ?? 'current';
+    out.add(secretAccount(profileId, kind, livePreset));
   }
   return [...out];
 }

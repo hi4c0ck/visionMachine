@@ -50,10 +50,12 @@ describe('collectSecrets', () => {
     ]);
   });
 
-  it('empty settings yield no secrets', () => {
+  it('empty settings still discover the live preset account from keychain', () => {
     const s = { providers: { image: { preset: 'x', apiKey: '', model: '' } } } as unknown as Settings;
     expect(collectSecrets(s, 'p1')).toEqual([]);
-    expect(collectAccounts(s, 'p1')).toEqual([]);
+    // S18: even a fully-sanitized blob must discover the live preset account
+    // so the keychain entry can be re-hydrated on load.
+    expect(collectAccounts(s, 'p1')).toEqual(['api-key:p1:image:x']);
   });
 });
 

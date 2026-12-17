@@ -266,9 +266,19 @@ let secretsMigrated = false;
 
 async function storeSecrets(entries: SecretEntry[]): Promise<boolean> {
   try {
-    await Promise.all(
-      entries.map((e) => invoke('keychain_set_secret', { account: e.account, secret: e.value })),
-    );
+    for (const e of entries) {
+      await invoke('keychain_set_secret', { account: e.account, secret: e.value });
+      // Verify the write actually persisted: on Windows the keyring backend
+      // can set a transient credential that vanishes at session end without
+      // raising an error. Read it back immediately; if the value differs, the
+      // credential was NOT durably stored — fall back to keeping the key in
+      // the SQLite blob rather than losing it from both stores.
+      const readBack = await invoke<string | null>('keychain_get_secret', { account: e.account });
+      if (readBack !== e.value) {
+        console.warn('[settings] keychain write+read-back mismatch for', e.account, '— key stays in blob this run');
+        return false;
+      }
+    }
     return true;
   } catch (e) {
     console.warn('[settings] keychain store failed; keys stay in the settings blob this run', e);
