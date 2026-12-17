@@ -104,49 +104,66 @@ of these files next gets a behavior change.
 
 ---
 
-## Next target (v0.7.12) — owner decision 2026-11-20
+## Next target (v0.7.12) — lead 2026-11-20, re-scoped 2026-12-17
 
-**Lead: paid models + local models.** Two workstreams, one theme — widen
-what can generate beyond the free Agnes tier.
+Two workstreams, one theme — widen what can generate beyond the free Agnes
+tier. **Owner re-scope 2026-12-17:**
 
-### Paid models support (lead)
+- **A — Paid models: OPEN (design deep-dive).** The owner carries a batch of
+  survey notes (опросы) to bring in; the billing/entitlement model is settled
+  from that before A2–A4 are engineered. Until then A2–A4 stay blocked on A1.
+- **B — ComfyUI protocol (THIS RELEASE).** Narrowed from "full local-models
+  abstraction" to: **make a valid ComfyUI run ship-proven**. A ComfyUI-class
+  server hosts many models × presets, so the release gate is a **correct,
+  stable protocol on the common metrics** — not the full hardware-aware
+  catalog. Text-only local endpoints (Ollama / LM Studio / llama.cpp) stay
+  deferred.
+- **C — UI/Product: PARKED.** The open UI/design questions are not ready to
+  decide this cycle (see `## Product`).
+- **D — Folder structure (Tier 2+): APPROVED** (see dedicated section).
 
-Today paid models are **read-only** (visible in Settings, parameters shown, but
-can't be confirmed for generation — the `readOnly` gate in `Workspace` /
-`ProviderCard` / `GenerateModal`). The billing story is open:
+### A. Paid models support (lead — design pending owner material)
 
-- [ ] **Pick a paid-model billing model** (credit / subscription / pay-per-
-      generation) and define the entitlement surface.
-- [ ] Wire an **entitlement / quota check** into the generation start path so a
-      paid model becomes generable once the user has access.
-- [ ] Surface **quota / credit state** in the provider chip + Settings.
-- [ ] Backend: persist entitlement + meter usage per generation run.
+Today paid models are **read-only** (visible in Settings, parameters shown,
+but can't be confirmed for generation — the `readOnly` gate in `Workspace` /
+`ProviderCard` / `GenerateModal`).
 
-### Local models support (new)
+- [ ] **A1 — Pick a paid-model billing model** (credit / subscription /
+      pay-per-generation) and define the entitlement surface. **BLOCKED on the
+      owner's survey/опрос material (to be brought in this cycle).**
+- [ ] A2 — Wire an **entitlement / quota check** into the generation start
+      path so a paid model becomes generable once the user has access.
+- [ ] A3 — Surface **quota / credit state** in the provider chip + Settings.
+- [ ] A4 — Backend: persist entitlement + meter usage per generation run.
 
-Run generation against the user's own hardware — no API key, no per-frame
-fees, private by construction. Scope to shape:
+### B. ComfyUI protocol — release gate (re-scoped 2026-12-17)
 
-- [ ] **Local provider abstraction** — OpenAI-compatible local endpoints
-      (llama.cpp server / LM Studio / Ollama class) for text; decide the
-      local image/video path (ComfyUI-class workflow server vs. deferred).
-- [ ] **Catalog + capabilities** — local model entries with honest limits
-      (context, resolutions, speed class); hardware-aware expectations in
-      the UI (a local 7B is not a cloud video engine).
-- [ ] **Settings UX** — endpoint URL + health probe, keyless flow, clear
-      offline/error states distinct from provider outages.
-- [ ] **Generation semantics** — local jobs may be synchronous or
-      queue-polled; the task registry + progress view must handle both
-      without faking cloud-style job ids.
+The ComfyUI-class workflow server is the concrete local image/video path and
+**must work validly for this release**. It fronts many models × presets, so
+the v0.7.12 scope is protocol correctness on the shared metrics:
+
+- [ ] **B1 — ComfyUI run is valid end-to-end** — create / poll / terminal
+      job protocol, artifact download + atomic-rename, media-tree landing; the
+      concrete config-error gates hold on the ComfyUI preset.
+- [ ] **B2 — Protocol on the common metrics** — the request/response wire
+      shape and the shared job metrics (progress, terminal status, cost/unit)
+      are stable and model/preset-agnostic; per-model/preset variance rides
+      the catalog, never the transport.
+- [ ] **B3 — Settings: keyless endpoint + health probe** for the ComfyUI
+      server (URL, probe, clear offline/error states distinct from provider
+      outages).
+- *Deferred to a later release:* full local-text abstraction (Ollama / LM
+      Studio / llama.cpp), hardware-aware catalog + capability limits,
+      sync-vs-queue-polled generation semantics.
 
 ### Backlog (carried, not leading)
 
-- [ ] **Tools panel view pass** — redesign the right-panel inspector so the
-      session → pipe → segment → tag context reads clearly: a header showing
-      which entity the settings/inspector currently edits, no silent
-      cross-level writes (explicit "apply to pipe" / "apply to session"),
-      and a visual flag on pipe-level values that diverge from the session
-      default. (Carried from v0.7.8/v0.7.9 targets.)
+- [x] **Tools panel view pass — closed by S10 (2026-12-16).** The
+      session-vs-pipe divergence UX shipped as the inspector scope
+      (`docs/product-quality-guide.md` S10): "Editing: Session" header chip,
+      a scope note while a pipe is focused, and an amber divergence dot when a
+      pipe's crop override differs from the session value. (Carried from
+      v0.7.8/v0.7.9 targets.)
 
 ---
 
@@ -154,38 +171,43 @@ fees, private by construction. Scope to shape:
 
 The tag-pushed release flow works end-to-end (`v0.7.4` proves it):
 guard → Windows MSI (tiny + full) → Linux AppImage (full) → single published
-release. Follow-ups:
+release.
+
+> **Owner status 2026-12-17 (E).** Split into **light updates** (cheap,
+> lands with a near-term tag) and **heavy items** (separate, blocked on a
+> signing cert / external assets). The goal is cheap, frequent updates;
+> the heavy work is carved out so it does not hold the light path.
+
+### E-light — land with a near-term tag
 
 - [ ] **Rename release assets to `VisionMachine_tiny` / `VisionMachine_full` /
       `VisionMachine_full.AppImage`** (drop the platform extension, keep the
-      variant). Parked — lands with a future tag. Touches the capture +
-      publish steps in `.github/workflows/release.yml` and the release-notes
-      body. (Verified 2026-11-20: not yet in the workflow.)
-- [ ] **Code-sign the Windows MSIs.** No cert configured; SmartScreen shows an
-      "unknown publisher" warning today (noted in the release body). Add a
-      signing step + secret once a cert is available.
-- [ ] **Wire a macOS installer.** Btbn publishes no darwin ffmpeg asset, so the
-      `macos-arm64` row in `build.yml` is commented out; Linux/Windows are the
-      only published platforms. See the 3-step re-enable note block in
-      `.github/workflows/build.yml`.
+      variant). Touches the capture + publish steps in
+      `.github/workflows/release.yml` and the release-notes body.
 - [ ] **Stop the `build.yml` tag-run from double-building installers.** CI's
       `release` job still builds the same installers on tag push as compile
       gates; now that `release.yml` owns publishing, that's redundant. Gate the
       CI `release` job out of the tag trigger to cut tag-push build cost.
-- [ ] **AppArmor guidance on Linux.** The AppImage is unsigned by design;
-      distros with AppArmor policies may block first launch. Document the
-      allow step or ship a signed/patched AppImage.
+- [ ] **AppArmor guidance on Linux** — document the allow step (or ship a
+      signed/patched AppImage) so first-launch isn't blocked on AppArmor.
+- [ ] **Per-platform install layout doc** — document expected on-disk
+      locations (and where generated frames / composed videos land) for
+      support — the media-tree root resolution is in `media.rs`
+      `session_media_root`.
 
----
+### E-heavy — separate, blocked on a signing cert / external assets
 
-## Distribution / packaging
-
+- [ ] **Code-sign the Windows MSIs.** No cert configured; SmartScreen shows an
+      "unknown publisher" warning today (noted in the release body). Add a
+      signing step + secret once a cert is available.
 - [ ] **Auto-update channel.** No updater wired yet. Once a signing cert
       exists, add `tauri-plugin-updater` + a release-update manifest so full-
       variant users can pick up patches without a manual re-download.
-- [ ] **Per-platform install layout doc.** Document expected on-disk locations
-      (and where generated frames / composed videos land) for support — the
-      media-tree root resolution is in `media.rs` `session_media_root`.
+      *(Blocked on the signing cert above.)*
+- [ ] **Wire a macOS installer.** Btbn publishes no darwin ffmpeg asset, so the
+      `macos-arm64` row in `build.yml` is commented out; Linux/Windows are the
+      only published platforms. See the 3-step re-enable note block in
+      `.github/workflows/build.yml`.
 
 ---
 
@@ -223,7 +245,10 @@ Two distinct fixes (do both):
 
 ## Folder structure masterpiece (bigger, separate task)
 
-Tier 1 (the media tree) is done. The rest is a dedicated workstream:
+Tier 1 (the media tree) is done. The rest is a dedicated workstream.
+
+> **Owner status 2026-12-17 — APPROVED (D).** The whole tier-2+ workstream is
+> green-lit; it is on the active roadmap, not parked.
 
 - [ ] **Profile-level roots** — a stable per-profile on-disk root so multiple
       accounts don't collide under one app-data dir.
@@ -237,6 +262,11 @@ Tier 1 (the media tree) is done. The rest is a dedicated workstream:
 ---
 
 ## Product
+
+> **Owner status 2026-12-17 — PARKED (C).** The open UI/design questions in
+> this section are NOT ready to decide this cycle; they stay parked, not
+> dropped. (Right-panel divergence and the text-mode items below are already
+> closed by the S-batch — marked `[x]`.)
 
 ### UI — top panel (design, resizing, more functions)
 
@@ -253,17 +283,14 @@ Tier 1 (the media tree) is done. The rest is a dedicated workstream:
 
 ### Right panel — better session/pipe divergence
 
-`ToolsPanel` is a context-sensitive inspector (project → session → pipe →
-segment → tag) but the session-vs-pipe divergence UX isn't designed yet:
-
-- [ ] Make the **session-level vs. pipe-level** context explicit in the panel
-      header (which entity the settings/inspector currently edit).
-- [ ] Avoid the inspector silently writing session-level values when a pipe is
-      focused (and vice-versa) — add a clear "apply to pipe" / "apply to
-      session" affordance.
-- [ ] Pipe-level settings (length / fps / resolution) that diverge from the
-      session default should be visually flagged. (Q/C no longer exists as
-      UI — abolished in v0.7.11.)
+- [x] **Closed by S10 (2026-12-16, §P1.8).** The session-vs-pipe divergence
+      UX shipped as the inspector scope: an "Editing: Session" header chip,
+      a scope note while a pipe/segment/tag is focused, and an amber
+      divergence dot when a pipe's crop override differs from the session
+      value; crop is scope-explicit with "Apply to session" / "Use session
+      value" actions. See `docs/product-quality-guide.md` S10. The remaining
+      length/fps/resolution divergence flag stays open under
+      Resolution / size selection below.
 
 ### Resolution / size selection
 
@@ -291,22 +318,23 @@ Thumbnails + readiness dots + regenerate are shipped. Open polish:
 
 ### Save the selected mode (keyframes / subjects / text) + dynamic UI
 
-A **`pipe.mediaMode`** already exists and persists (Rust `media_mode` with a
-`'keyframes'` default, carried in the composer JSON blob; the UI toggles
-keyframes⇄reference for models whose `media.modes` is exclusive, Q7 in
-`docs/agnes-model-catalog.md`; the mode-switch stickiness fix shipped in
-v0.7.11). What's open:
+A **`pipe.mediaMode`** persists (Rust `media_mode` with a `'keyframes'
+default, carried in the composer JSON blob). **Owner status 2026-12-17:
+closed by S9 (2026-12-16, §P1.9).**
 
-- [ ] **Add a `text` mode** to the media-mode enum (models that take neither
-      keyframes nor reference subjects — prompt-only). Extend `media.modes` /
-      the toggle in `ComposerPanel.mediaState` + the Rust `Pipe` serde default.
-- [ ] **Dynamic row visibility** for all three modes: the composer should show
-      the keyframes row, the subjects row, or neither (text) driven by
-      `effMode`, not just the two-mode `showKf`/`showSubjects` pair today.
-- [ ] **Round-trip guarantee**: saving with a mode the active model doesn't
-      support (e.g. switching to a shared-array model) currently silently
-      coerces back to `keyframes` (`validators.ts` L171) — surface that
-      coercion to the user (toast / badge) instead of losing the stored mode.
+- [x] **Add a `text` mode** — SHIPPED S9: `text` is a first-class lockable
+      pipe media mode; the ComposerPanel toggle gained a Text segment and
+      rows hide dynamically on a text lock on every model class.
+- [x] **Dynamic row visibility** — SHIPPED S9 with the same media-mode
+      wiring (rows driven by the effective mode, not a two-mode pair).
+- [x] **Round-trip coercion surfaced** — SHIPPED S9: `normalizePipe`
+      reports real coercions, the store collects them
+      (`takeMediaModeCoercions`, drained once) and Workspace toasts "
+      Unsupported media mode on … — switched to Keyframes" after
+      select-loads and boot hydrate.
+- *Note for the record:* no video model declares `text` in `media.modes`
+      yet, so the Text segment relies on the content-aware engine resolution
+      + the downgrade note.
 
 ### Provider catalog / model list
 
@@ -314,22 +342,33 @@ v0.7.11). What's open:
       paid/free + per-model `limits` (resolutions, seconds, tags) already in
       `catalog.ts`.
 
-### Known limitations to close (from the v0.3.0 doc, still open)
+### Known limitations to close (from the v0.3.0 doc)
+
+> **Owner status 2026-12-17 — OUT OF SCOPE for now (F).** Tracked, not
+> dropped, but explicitly excluded from the current cycle. Re-opened only
+> when the owner lifts the deferral.
 
 - [ ] **Multi-user isolation** — profiles exist but cross-user isolation is
       untested.
 - [ ] **Mobile / responsive** — timeline UI is desktop-first; responsive pass
       needed.
 - [ ] **Real-time collaboration** — no multi-editor sync yet.
-- [ ] **Playwright E2E gate** — wire the browser E2E into CI as a gate.
+- [ ] **Playwright E2E gate** — CLOSED by T5 (2026-12-16): Playwright is a
+      CI `e2e` gate job (PR/push + nightly), the 75-spec suite is green.
+      Marked done below once verified against the running CI.
 
 ---
 
 ## Build / tooling
 
+> **Owner status 2026-12-17 (G).** Keep the `--light` release build — do NOT
+> move to larger runners this cycle; the larger-runner path stays deferred.
+
 - [ ] **Larger runners.** `--light` keeps release builds inside GitHub's
-      default-runner RAM; once we move to larger self-hosted runners, drop
-      `--light` to restore full LTO / codegen units.
+      default-runner RAM. **Deferred by owner decision 2026-12-17 (G):** keep
+      `--light` for now; re-open only when we move to larger self-hosted
+      runners, which would let us drop `--light` to restore full LTO / codegen
+      units.
 - [x] **`fresh-reef` branch — RESOLVED 2026-11-20, deleted.** Verified
       obsolete: its prompt-engine XML rewrite + fps-inherited seconds math
       already landed on `develop` as `10d372d` (rebased equivalent of
