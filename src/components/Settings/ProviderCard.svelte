@@ -40,7 +40,15 @@
 		modelsFor(preset, kind).filter((m) => !m.obsolete).map((m) => unlockVerified(m, slot.verified)),
 	);
 	// Reserved models not yet verified on this machine — the owner gate.
-	const pendingModels = $derived(modelOptions.filter((m) => m.pending));
+	// The checkbox list derives from the RAW catalog pending flag (stable set),
+	// never from the post-unlock `modelOptions`: once a model is verified its
+	// pending flag is lifted in modelOptions, and filtering on that made the
+	// checked row vanish from the list (uncheckable; the whole section
+	// collapsed when the last one was checked). A raw-catalog list keeps every
+	// reserved row visible so it can be ticked AND unticked.
+	const pendingModels = $derived(
+		modelsFor(preset, kind).filter((m) => !m.obsolete && m.pending),
+	);
 	// Self-heal the value: a stored slot may still name an obsolete (<2.5)
 	// model that's no longer offered. Show the first usable option instead so
 	// the select never renders a dangling value; the stored id is untouched
@@ -235,8 +243,9 @@
 				This section lists the preset's reserved models — the ones still
 				LOCKED in the model picker above (greyed out, "(details pending)").
 				Tick one = "I confirmed it against my engine": it unlocks AND gets
-				selected in the picker, and it leaves this list (nothing left to
-				verify there). Untick = back to reserved.
+				selected in the picker. Rows stay listed whether checked or not,
+				so unticking = back to reserved (selection is kept). ✓ = verified
+				on this machine (checked), no mark = reserved.
 			</span>
 			<span class="hint verified-legend">? reserved, not run · ✓ verified by a test session · no mark = catalog-generable</span>
 		</div>
