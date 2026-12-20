@@ -5,6 +5,7 @@
 	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, FinalCutRange, SessionFinalCut } from '$types';
 	import { setFinalCut } from '$lib/composerStore';
 	import { open as openDialog } from '@tauri-apps/plugin-dialog';
+	import { invoke } from '@tauri-apps/api/core';
 	import ChromeIcon from './ChromeIcon.svelte';
 
 	let {
@@ -41,6 +42,44 @@
 	let origGain = $state(0);
 	// Only the ADDED source-range sound lanes; the original lane is origGain.
 	let tracks = $state<FinalCutTrack[]>([]);
+	// Real decoded amplitude envelopes (S2f), keyed by track id. Transient
+	// derived data, NOT persisted on the sidecar — the waveform is re-derived
+	// from the (persisted) assetPath on load, so a restart just re-decodes.
+	// err = a concrete reason the decode couldn't run (no ffmpeg / bad file),
+	// shown inline instead of a fabricated flat curve.
+	interface PeakCache {
+		peaks: number[];
+		duration: number;
+		err?: string;
+		loading: boolean;
+	}
+	let wave = $state<Record<string, PeakCache>>({});
+	function decodePeaks(trackId: string, assetPath: string, replace = true) {
+		if (!assetPath) return;
+		if (!replace && wave[trackId] && !wave[trackId].loading && !wave[trackId].err) return;
+		wave = { ...wave, [trackId]: { peaks: [], duration: 0, loading: true } };
+		void (async () => {
+			try {
+				const res = (await invoke<{ peaks: number[]; duration: number }>(
+					'read_audio_peaks',
+					{ path: assetPath, buckets: 128 },
+				)) ?? null;
+				if (res && res.peaks.length) {
+					wave = { ...wave, [trackId]: { peaks: res.peaks, duration: res.duration, loading: false } };
+				}
+			} catch (e) {
+				wave = {
+					...wave,
+					[trackId]: {
+						peaks: [],
+						duration: 0,
+						loading: false,
+						err: String(e).slice(0, 160),
+					},
+				};
+			}
+		})();
+	}
 	// Re-seed the editor once per session identity (a new session or the first
 	// sidecar load), never on every write (that would clobber in-flight edits
 	// and drop focus). sessionFinalCut may arrive a tick after the session.
@@ -137,10 +176,13 @@
 	}
 
 	// Pick an audio file for an added track (source-range model: the file is
-	// the source, a SELECTED range of it is placed on the master). Records the
-	// absolute path + a filename label now; the physical copy into the session
-	// audio subfolder + the ffmpeg read lands with S2d/S3, so a picked file
-	// that isn't yet copied is honest-but-not-yet-renderable.
+	// the source, a SELECTED range of it is placed on the master). The picked
+	// file is COPIED into the session's audio/ subfolder by the backend
+	// (copy_audio_to_session — session-level audio, same media tree the engine
+	// writes into) and the registered assetPath is stored on the track, so a
+	// restart finds it inside the session. The physical waveform + the ffmpeg
+	// mix graph land with S2f/S3/S4; until then a copied track is honest-
+	// ready but not yet rendered.
 	async function importAudio(trackId: string) {
 		try {
 			const picked = await openDialog({
@@ -149,9 +191,18 @@
 			});
 			if (typeof picked !== 'string') return; // cancelled
 			const file = String(picked);
-			patchTrack(trackId, { assetPath: file, label: file.split(/[\\/]/).pop() ?? file });
+			if (!session?.id) return;
+			// Copy into the session subfolder; on success the track's assetPath
+			// points at the in-session copy (stable across restarts).
+			const copied = await invoke('copy_audio_to_session', {
+				session_id: session.id,
+				source_path: file,
+			});
+			const target = typeof copied === 'string' && copied ? copied : file;
+			patchTrack(trackId, { assetPath: target, label: target.split(/[\\/]/).pop() ?? target });
+			decodePeaks(trackId, target); // S2f: draw the real envelope under the row
 		} catch {
-			// dialog unavailable (browser dev) — leave the row as-is.
+			// dialog or copy unavailable (browser dev / backend off) — no-op.
 		}
 	}
 	function spanLabel(span: string): string {
@@ -165,6 +216,49 @@
 	function setSpan(id: string, span: string) {
 		const { at, len } = spanToPlacement(span);
 		patchTrack(id, { span, placeAtFrame: at, placeLenFrames: len });
+	}
+
+	// ── S2f: render the REAL decoded envelope as a bar-strip, with the
+	//    selected source range (srcInSec..srcOutSec) drawn as a highlighted
+	//    window over it. A `0` srcOutSec = whole file (no window). Bars are
+	//    peak magnitudes 0..1, centred on a midline like a classic DAW
+	//    waveform. Pure: reads wave[trackId] + the track's range; no IO.
+	const WAVE_W = 260;
+	const WAVE_H = 34;
+	function waveSvg(t: FinalCutTrack): string {
+		const rec = wave[t.id];
+		const H = WAVE_H;
+		const mid = H / 2;
+		let body = '';
+		if (rec && rec.peaks.length) {
+			const bw = WAVE_W / rec.peaks.length;
+			let bars = '';
+			for (let i = 0; i < rec.peaks.length; i++) {
+				const h = Math.max(1, rec.peaks[i] * (H - 4));
+				bars += `<rect x='${(i * bw).toFixed(2)}' y='${(mid - h / 2).toFixed(2)}' width='${(bw * 0.62).toFixed(2)}' height='${h.toFixed(2)}' rx='1'/>`;
+			}
+			body += `<g fill='var(--text-secondary,#a0a0b0)'>${bars}</g>`;
+			// Selected source-range window (only when a partial range is set).
+			const si = t.srcInSec ?? 0;
+			const so = t.srcOutSec ?? 0;
+			if (rec.duration > 0 && (si > 0 || so > 0)) {
+				const x0 = (si / rec.duration) * WAVE_W;
+				const x1 = ((so > 0 ? so : rec.duration) / rec.duration) * WAVE_W;
+				body += `<rect x='${x0.toFixed(2)}' y='0' width='${Math.max(1, x1 - x0).toFixed(2)}' height='${H}' fill='rgba(89,181,255,.16)' stroke='var(--accent-color)' stroke-width='1'/>`;
+			}
+		} else {
+			// No decoded envelope yet — a concrete state, never a fake curve.
+			const msg = rec?.err
+				? rec.err.length > 40 ? rec.err.slice(0, 39) + '…' : rec.err
+				: rec?.loading
+					? 'decoding…'
+					: 'no audio loaded';
+			// The SVG is injected via {@html} so scoped CSS can't reach it: carry
+			// the text colour inline instead of through a .wave-* class.
+			const fill = rec?.err ? 'var(--danger-color,#ff6b6b)' : 'var(--text-muted,#6b6b80)';
+			body += `<text x='2' y='${H - 5}' font-size='9' fill='${fill}'>${msg}</text>`;
+		}
+		return `<svg class='wave' width='${WAVE_W}' height='${H}' viewBox='0 0 ${WAVE_W} ${H}' preserveAspectRatio='none' aria-hidden='true'><line x1='0' y1='${mid}' x2='${WAVE_W}' y2='${mid}' stroke='var(--border-light,#3a3a4a)' stroke-dasharray='2 3'/>${body}</svg>`;
 	}
 
 	// ── Persist: mirror the editor into the session's final-cut sidecar. ────
@@ -196,9 +290,16 @@
 			for (const t of fc.transitions ?? []) transitions[t.pipeId] = t;
 			origGain = fc.originalGainDb ?? 0;
 			for (const t of fc.tracks ?? []) if (t.source === 'added') tracks.push({ ...t });
+			// Re-derive the real waveforms for any persisted tracks that carry an
+			// assetPath (the envelope itself is transient — never persisted).
+			for (const t of fc.tracks ?? []) {
+				if (t.source === 'added' && t.assetPath) decodePeaks(t.id, t.assetPath);
+			}
 		}
 	}
 
+	// Re-seed the editor once per session identity — a fresh Cut-tab open or a
+	// session switch. Decode-on-load is separate (per assetPath, deduped).
 	$effect(() => {
 		const id = session?.id ?? null;
 		if (id && id !== seededFor) {
@@ -407,6 +508,29 @@
 						title="Remove track"
 						onclick={() => removeTrack(t.id)}>✕</button>
 				</div>
+				<div class="tk-wave">
+					<div class="tk-wave-svg" role="img" aria-label="Audio amplitude envelope">
+						{@html waveSvg(t)}
+					</div>
+					<span class="tk-sr mono muted" title="Select a slice of the source file; one file can back several placed ranges">
+						use
+						<input
+							class="cut-inp mono"
+							type="number" min="0" step="0.1" value={t.srcInSec ?? 0}
+							aria-label="Source in (s)"
+							onchange={(e) => patchTrack(t.id, { srcInSec: Number((e.currentTarget as HTMLInputElement).value) })}
+						/>
+						s –
+						<input
+							class="cut-inp mono"
+							type="number" min="0" step="0.1" value={t.srcOutSec ?? 0}
+							placeholder="whole"
+							aria-label="Source out (s, 0 = whole file)"
+							onchange={(e) => patchTrack(t.id, { srcOutSec: Number((e.currentTarget as HTMLInputElement).value) })}
+						/>
+						s of {wave[t.id]?.duration ? wave[t.id]!.duration.toFixed(1) : '—'}s file
+					</span>
+				</div>
 			{/each}
 			<div class="tk-addrow">
 				<button class="tk-add" onclick={addTrack}>+ add source track</button>
@@ -575,6 +699,31 @@
 		padding: 2px 8px;
 	}
 	.tk-db { font-size: 10.5px; min-width: 38px; text-align: right; }
+	.tk-wave {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		margin-top: 2px;
+		margin-left: 39px;
+		flex-wrap: wrap;
+	}
+	.tk-wave-svg {
+		flex: none;
+		width: 260px;
+		height: 34px;
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		overflow: hidden;
+	}
+	.tk-sr {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		font-size: 10px;
+		flex-wrap: wrap;
+	}
+	.tk-sr .cut-inp { width: 56px; }
 	.tk-import {
 		font: inherit;
 		width: 30px;

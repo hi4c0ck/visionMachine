@@ -597,6 +597,8 @@ commands::generation::extract_pipe_last_frame,
             commands::generation::read_media_file,
             commands::generation::open_media_in_player,
             commands::generation::reveal_media_folder,
+            commands::generation::copy_audio_to_session,
+            commands::generation::read_audio_peaks,
             commands::generation::backfill_media_proxies,
             commands::generation::retry_failed_video_downloads,
             // Settings & provider system (Phase 1)
