@@ -29,6 +29,12 @@ pub struct SaveInput {
     pub video_ratio: Option<String>,
     #[serde(default, alias = "totalGeneratedFrames")]
     pub total_generated_frames: Option<u32>,
+    /// Final-cut sidecar (R7 Cut tab, CUT1 form). Generic JSON round-trip —
+    /// the shape is owned by the frontend (`SessionFinalCut`). Absent on a
+    /// save that doesn't carry it (a legacy/pipe-only re-save) → the
+    /// existing blob's value is preserved, mirroring session_video_path.
+    #[serde(default, alias = "sessionFinalCut")]
+    pub session_final_cut: Option<serde_json::Value>,
 }
 
 fn default_fps() -> u32 {
@@ -87,6 +93,9 @@ pub async fn get_composer(
         // Item 10: the signed boundary map the video was composed with —
         // the playhead→pipe layout subtracts these trims (trim-aware starts).
         "sessionVideoOverlap": composer.session_video_overlap,
+        // Final-cut sidecar (R7 Cut tab, CUT1 form): generic JSON round-trip
+        // — the shape is owned by the frontend (SessionFinalCut).
+        "sessionFinalCut": composer.session_final_cut,
         "directoryPath": directory_path,
     }))
 }
@@ -142,6 +151,13 @@ pub async fn save_composer(input: SaveInput, state: State<'_, AppState>) -> Resu
         session_video_overlap: existing
             .as_ref()
             .and_then(|e| e.session_video_overlap.clone()),
+        // Final-cut sidecar: the frontend owns it (the Cut tab sends it on
+        // compose/verify); an explicit null clears it, otherwise fall back to
+        // the existing blob's value so a pipe re-save never wipes it.
+        session_final_cut: match input.session_final_cut {
+            Some(v) => Some(v),
+            None => existing.as_ref().and_then(|e| e.session_final_cut.clone()),
+        },
         created_at: None,
         updated_at: None,
     };

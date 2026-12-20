@@ -14,7 +14,7 @@ import type {
   MigrationService,
   SubjectReferenceService,
 } from './interfaces';
-import type { SessionData, PipeRow, PipeLastGeneration, GenerationStatus, KeyframeType, CropMode, MediaMode } from '$types';
+import type { SessionData, PipeRow, PipeLastGeneration, GenerationStatus, KeyframeType, CropMode, MediaMode, SessionFinalCut } from '$types';
 
 // ── Service Implementations ──────────────────────────────────────────────────
 
@@ -726,6 +726,19 @@ class ComposerStoreImpl implements ComposerStore {
     return { errors: [] };
   }
 
+  /** Final-cut sidecar setter (R7 Cut tab, CUT1 form). The Cut tab edits the
+   *  session's composed-master model (per-pipe ranges, junction transitions,
+   *  session-level source-range sound lanes, verify/archive state) and writes
+   *  it back as one generic JSON document — mirroring how the session-video
+   *  artifact (session_video_path) + its boundary map are persisted on the
+   *  composer row. null clears the sidecar (an untouched session). */
+  async setFinalCut(sessionId: string, cut: SessionFinalCut | null): Promise<ServiceResult> {
+    const session = this.resolveSession(sessionId);
+    session.sessionFinalCut = cut;
+    this.notifyUpdate(sessionId);
+    return { errors: [] };
+  }
+
   /** 0012: set the session's custom target size (both, or null both). */
   async updateCustomSize(
     sessionId: string,
@@ -901,6 +914,11 @@ class ComposerStoreImpl implements ComposerStore {
           customHeight: session.customHeight ?? null,
           videoRatio: session.videoRatio ?? null,
           totalGeneratedFrames: session.totalGeneratedFrames,
+          // Final-cut sidecar (R7 Cut tab, CUT1 form): the generic JSON the
+          // Cut tab edits (per-pipe ranges, junction transitions, session-level
+          // source-range sound lanes, verify/archive state). Absent/untouched
+          // session → null → the Rust save preserves the existing blob's value.
+          sessionFinalCut: session.sessionFinalCut ?? null,
         },
       });
       unsynced.delete(sessionId);
@@ -993,6 +1011,7 @@ export const updateOrientation = composerStore.updateOrientation.bind(composerSt
 export const updateCropMode = composerStore.updateCropMode.bind(composerStore);
 export const updateVideoRatio = composerStore.updateVideoRatio.bind(composerStore);
 export const updateCustomSize = composerStore.updateCustomSize.bind(composerStore);
+export const setFinalCut = composerStore.setFinalCut.bind(composerStore);
 export const loadSession = composerStore.loadSession.bind(composerStore);
 export const saveSession = composerStore.saveSession.bind(composerStore);
 export const hydrateSessions = composerStore.hydrateSessions.bind(composerStore);

@@ -3,7 +3,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import type { SessionService, ServiceResult } from './interfaces';
-import type { SessionData, PipeRow, ResolutionPreset, Orientation, CropMode } from '$types';
+import type { SessionData, PipeRow, ResolutionPreset, Orientation, CropMode, SessionFinalCut } from '$types';
 import { TAG_SPECIFICATIONS } from '$types';
 import { normalizePipe } from './validators';
 import { withTimeout, SWITCH_PATH_IPC_TIMEOUT_MS } from '$lib/withTimeout';
@@ -60,6 +60,16 @@ export class SessionServiceImpl implements SessionService {
         sessionVideoOverlap:
           backendData.sessionVideoOverlap && typeof backendData.sessionVideoOverlap === 'object'
             ? (backendData.sessionVideoOverlap as Record<string, number>)
+            : null,
+        // Final-cut sidecar (R7 Cut tab, CUT1 form): the generic JSON document
+        // the backend round-trips verbatim. Absent/legacy → null (the CutPanel
+        // re-seeds defaults from the pipes); a present object hydrates as-is
+        // (loose-typed here — the shape is validated by the CutPanel editor,
+        // not the load path, mirroring how pipes normalize on a separate
+        // normalization pass).
+        sessionFinalCut:
+          backendData.sessionFinalCut && typeof backendData.sessionFinalCut === 'object'
+            ? (backendData.sessionFinalCut as SessionFinalCut)
             : null,
         createdAt: backendData.createdAt || Date.now(),
         updatedAt: backendData.updatedAt || Date.now(),

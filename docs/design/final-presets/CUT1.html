@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>CUT1 — Final Cut (R7) · form lock</title>
+<style>
+:root{
+  --bg-primary:#0a0a0f; --bg-secondary:#14141f; --bg-tertiary:#1e1e2e; --bg-elevated:#252538; --bg-hover:#2a2a3e;
+  --text-primary:#fff; --text-secondary:#a0a0b0; --text-muted:#6b6b80;
+  --accent:#59B5FF; --accent2:#bb88ee; --accent-bg:rgba(89,181,255,.12); --accent-glow:rgba(89,181,255,.35);
+  --border:#2a2a3a; --border-light:#3a3a4a;
+  --success:#4ade80; --warning:#fbbf24; --danger:#ff6b6b;
+  --tag-red:#e85050; --tag-yellow:#e8c840; --tag-cyan:#40c8d8; --tag-blue:#4098e8; --tag-pink:#d878e8; --tag-orange:#e89060; --tag-green:#4ade80;
+  --grad:linear-gradient(135deg,#59B5FF,#bb88ee);
+  --mono:'JetBrains Mono',ui-monospace,monospace; --sans:'Inter',system-ui,sans-serif;
+}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg-primary);color:var(--text-primary);font:400 12px/1.5 var(--sans);width:1440px}
+.page{position:relative;padding:20px}
+h1{font-size:18px;font-weight:700;margin-bottom:2px} h1 .vm{color:var(--accent)}
+.sub{color:var(--text-secondary);font-size:11.5px;margin-bottom:12px}
+.mono{font-family:var(--mono)} .muted{color:var(--text-muted)}
+.frame{border:1px solid var(--border);border-radius:14px;overflow:hidden;background:var(--bg-secondary);position:relative}
+.frow{display:flex;align-items:center;gap:10px;min-height:44px;padding:6px 10px;border-bottom:1px solid var(--border);background:var(--bg-secondary)}
+.logo{display:flex;align-items:center;gap:9px;font-weight:700;font-size:14px;flex:none}
+.logo .mark{width:28px;height:28px;border-radius:7px;background:var(--grad);color:#0a0a0f;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:800}
+.dragstrip{flex:1 1 40px;min-width:40px;height:100%}
+.lbtn{border:1px solid var(--border);background:var(--bg-tertiary);border-radius:6px;color:var(--text-secondary);padding:6px 11px;font-size:11px;display:flex;align-items:center;gap:5px;font-family:var(--mono);flex:none}
+.lbtn.on{color:var(--accent);border-color:var(--accent)}
+.chip{border:1px solid var(--border);background:var(--bg-tertiary);border-radius:6px;padding:4px 9px;font-size:10.5px;color:var(--text-secondary);display:flex;align-items:center;gap:6px;flex:none}
+.winctl{display:flex;gap:7px;color:var(--text-muted);font-size:12px;flex:none}
+.preview{position:relative;height:180px;overflow:hidden;background:var(--bg-primary);border-bottom:1px solid var(--border)}
+.fcard{position:absolute;bottom:0;border-radius:8px;border:1.5px solid var(--border);overflow:hidden}
+.fcard.center{border-color:var(--accent);box-shadow:0 0 10px rgba(89,181,255,.18);z-index:5;filter:saturate(.72) brightness(.92)}
+.ctlrow{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:9px;padding:5px 12px 8px;background:linear-gradient(transparent,rgba(10,10,15,.82));z-index:7}
+.ctlrow .mono{font-size:10px}
+.cbtn{width:24px;height:24px;border-radius:6px;background:var(--bg-tertiary);border:1px solid var(--border-light);color:var(--text-secondary);display:flex;align-items:center;justify-content:center;font-size:11px}
+.cbtn.pri{background:var(--grad);color:#0a0a0f;font-weight:700;border:none}
+.preview-meta{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--bg-secondary)}
+.meta-badge{font:600 10px var(--mono);border:1px solid var(--border-light);border-radius:5px;padding:3px 7px;color:var(--text-secondary);background:var(--bg-tertiary)}
+.meta-badge b{color:var(--text-primary)}
+.harness-tabs{display:flex;gap:3px;margin-left:8px}
+.harness-tab{font:600 11px var(--sans);padding:5px 12px;border-radius:7px 7px 0 0;background:var(--bg-tertiary);color:var(--text-secondary);border:1px solid var(--border-light);cursor:default}
+.harness-tab.on{background:var(--bg-secondary);color:var(--text-primary);border-color:var(--border);border-bottom:1px solid var(--bg-secondary)}
+.harness-tab .grp{opacity:.55}
+.areas{display:grid;grid-template-columns:230px 1fr 250px;gap:0;border-top:1px solid var(--border);min-height:520px}
+.area{border-right:1px solid var(--border);background:var(--bg-secondary)}
+.area:last-child{border-right:none}
+.area.active{background:var(--bg-secondary);box-shadow:inset 0 0 0 1px var(--border-light)}
+.area-hdr{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--border);font-size:11px}
+.area-hdr .ed{font:700 10px var(--mono);letter-spacing:.12em;color:var(--text-secondary)}
+.tog{font:600 11px var(--sans);padding:4px 9px;border-radius:6px;color:var(--text-muted);border:1px solid transparent}
+.tog.on{color:var(--accent);border-color:var(--accent);background:var(--accent-bg)}
+.grip{padding:2px 12px;color:var(--text-muted);font-family:var(--mono);font-size:9px}
+.sess,.proj{padding:6px 12px;font-size:11px;color:var(--text-secondary);display:flex;gap:7px;align-items:center}
+.sess.active{background:var(--bg-tertiary);color:var(--text-primary)}
+/* compose list */
+.crow{display:flex;gap:10px;align-items:flex-start;padding:9px 12px;border-bottom:1px solid var(--border)}
+.crow.sel{background:var(--accent-bg)}
+.thumb{width:84px;height:46px;border-radius:6px;flex:none;position:relative;overflow:hidden;border:1px solid var(--border-light)}
+.thumb .ftag{position:absolute;left:4px;top:3px;font:700 9px var(--mono);color:#0a0a0f;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:4px}
+.cbody{flex:1;min-width:0}
+.crow .row1{display:flex;align-items:center;gap:9px}
+.crow .row1 b{font-size:12px}
+.crow .row1 .mono{font-size:10px;color:var(--text-muted)}
+.tchip{font:600 9.5px var(--mono);padding:2px 7px;border-radius:20px;border:1px solid var(--border-light);color:var(--text-secondary);white-space:nowrap}
+.tchip.xf{color:var(--accent);border-color:rgba(89,181,255,.5)}
+.tchip.mcut{color:var(--tag-cyan);border-color:rgba(64,200,216,.5)}
+.rng{font:10px var(--mono);color:var(--text-muted);margin-top:5px}
+.rng .f{color:var(--text-secondary)}
+/* sound */
+.snd{padding:9px 12px}
+.snd-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:9px}
+.snd-head .t{font:700 10px var(--mono);letter-spacing:.14em;color:var(--text-muted)}
+.master-strip{position:relative;height:34px;border:1px solid var(--border);border-radius:7px;background:var(--bg-primary);overflow:hidden;margin-bottom:10px}
+.master-strip .grid{position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0,transparent calc(100%/12 - 1px),rgba(255,255,255,.05) calc(100%/12 - 1px),rgba(255,255,255,.05) calc(100%/12))}
+.mstrip-lane{position:absolute;left:0;right:0;height:3px}
+/* attachment row */
+.attach{border:1px solid var(--border-light);border-radius:9px;background:var(--bg-tertiary);margin-bottom:10px;padding:9px 10px}
+.attach.head{border-color:rgba(89,181,255,.5)}
+.attach .ar1{display:flex;align-items:center;gap:9px;margin-bottom:8px}
+.attach .ar1 .nm{font-weight:700;font-size:12px}
+.attach .ar1 .badge{font:600 9px var(--mono);padding:2px 7px;border-radius:20px}
+.badge.orig{background:var(--bg-primary);color:var(--accent);border:1px solid rgba(89,181,255,.4)}
+.badge.tr1{background:rgba(64,200,216,.14);color:var(--tag-cyan);border:1px solid rgba(64,200,216,.4)}
+.badge.tr2{background:rgba(232,144,96,.14);color:var(--tag-orange);border:1px solid rgba(232,144,96,.4)}
+/* waveform + mixer */
+.wave-wrap{position:relative;height:58px;border-radius:6px;background:var(--bg-primary);border:1px solid var(--border);overflow:hidden;margin-bottom:8px}
+.wave-wrap svg{display:block;width:100%;height:100%}
+/* the selected source-range window + placement marker */
+.selwin{position:absolute;top:0;bottom:0;background:rgba(89,181,255,.14);border-left:1.5px solid var(--accent);border-right:1.5px solid var(--accent)}
+.placerange{position:absolute;top:0;bottom:0}
+.placerange .pl{position:absolute;top:0;bottom:0;border-left:1.5px solid var(--tag-cyan);background:rgba(64,200,216,.12)}
+.wave-meta{display:flex;justify-content:space-between;font:9.5px var(--mono);color:var(--text-muted);margin-top:4px}
+.wave-meta .sr{color:var(--accent)}
+.wave-meta .pr{color:var(--tag-cyan)}
+/* mixer */
+.mixer{display:flex;align-items:center;gap:9px;margin-top:8px;flex-wrap:wrap}
+.fader{display:flex;align-items:center;gap:6px;font:9px var(--mono);color:var(--text-muted)}
+.fader .lbl{letter-spacing:.1em}
+.trackbar{position:relative;width:70px;height:6px;border-radius:4px;background:var(--bg-primary);border:1px solid var(--border)}
+.trackbar i{position:absolute;top:0;bottom:0;border-radius:4px;background:var(--grad)}
+.trackbar .knob{position:absolute;top:-2px;width:9px;height:10px;border-radius:3px;background:var(--text-primary);border:1px solid var(--border-light);transform:translateX(-50%)}
+.gv{font:600 10px var(--mono);color:var(--text-secondary);min-width:44px}
+/* output */
+.graph{font:9.5px/1.7 var(--mono);color:var(--text-muted);background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;padding:9px 10px;white-space:pre-wrap;margin-bottom:9px;max-height:132px;overflow:auto}
+.graph .v{color:var(--accent)}
+.graph .a{color:var(--tag-cyan)}
+.graph .tr{color:var(--tag-pink)}
+.kv{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--border);font-size:11px;color:var(--text-secondary)}
+.kv .mono{color:var(--text-primary)}
+.btn{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;padding:9px 12px;border-radius:8px;border:1px solid var(--border-light);background:var(--bg-tertiary);color:var(--text-primary);font:600 12px var(--sans);margin-top:9px}
+.btn.primary{background:var(--grad);color:#0a0a0f;border:none;font-weight:700}
+.verify{display:flex;align-items:center;gap:8px;padding:8px 9px;border:1px dashed var(--border-light);border-radius:8px;margin-top:9px}
+.verify .dot{width:9px;height:9px;border-radius:50%;flex:none}
+.verify .dot.pending{background:var(--warning)}
+.verify .vtxt{font-size:10.5px;color:var(--text-secondary);line-height:1.4}
+.verify .vtxt b{color:var(--text-primary)}
+.legend{margin-top:16px}
+.legend-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.leg{border:1px solid var(--border);border-radius:9px;padding:10px 11px;background:var(--bg-secondary);font-size:11px;color:var(--text-secondary);line-height:1.5}
+.leg .n{display:inline-flex;width:18px;height:18px;border-radius:50%;background:var(--grad);color:#0a0a0f;font:700 10px var(--mono);align-items:center;justify-content:center;margin-right:6px}
+.leg b{color:var(--text-primary)}
+.formnote{font:600 10px var(--mono);color:var(--warning);border:1px solid rgba(251,191,36,.35);background:rgba(251,191,36,.08);border-radius:6px;padding:4px 8px;display:inline-block}
+</style>
+</head><body>
+<div class="page">
+  <h1>Preset CUT1 — <span class="vm">Final Cut (R7 tab)</span> · 1440 <span class="formnote">form lock · composition rules TBD</span></h1>
+  <div class="sub">New "✂ Cut" tab beside Pipes / Director / Extract (R1 meta-strip inversion). Two sub-views: <b style="color:var(--text-primary)">Compose list</b> (video) and <b style="color:var(--text-primary)">Sound</b>. Audio is SESSION-LEVEL (lives in the session subfolder). Each sound track is attached by a SOURCE-LENGTH RANGE (like tags on pipes) placed anywhere on the master timeline — one track can feed several different parts. A mixer fades the range in/out. OUTPUT computes the mix graph at render + a verify-and-archive phase. This preset locks the FORM, not the final mix values.</div>
+  <div class="frame">
+    <div class="frow">
+      <span class="logo"><span class="mark">VM</span>VisionMachine</span>
+      <div class="dragstrip"></div>
+      <span class="lbtn">‹ 8</span><span class="lbtn">8 ›</span>
+      <span class="lbtn on">⛶ Landscape</span><span class="lbtn">▯ Portrait</span>
+      <span class="chip">Theme: JetBrains Dark ▾</span><span class="chip"><span style="color:var(--danger)">●</span> Key needed · Agnes</span>
+      <div class="winctl"><span>—</span><span>□</span><span>✕</span></div>
+    </div>
+
+    <div class="preview">
+      <div class="fcard" style="left:calc(50% - 450px);width:176px;height:99px;filter:blur(3px) brightness(.55);background:linear-gradient(140deg,#3a2a6e,#1f6f6b)"></div>
+      <div class="fcard" style="left:calc(50% - 160px);width:320px;height:180px;background:linear-gradient(135deg,#1f6f8b,#14141f 60%,#0ea47a)"></div>
+      <div class="fcard" style="right:calc(50% - 450px);width:176px;height:99px;filter:blur(3px) brightness(.55);background:linear-gradient(140deg,#e85050,#1a1a2e)"></div>
+      <div class="ctlrow">
+        <span class="mono">composed f917 · 00:38.2 / 02:41.0</span><span style="flex:1"></span>
+        <span class="cbtn">↺</span><span class="cbtn">1.0×</span>
+        <span class="cbtn pri">▦</span><span class="cbtn" title="play outside">⤢</span><span class="cbtn">▶</span>
+      </div>
+    </div>
+
+    <div class="preview-meta">
+      <span class="meta-badge">Frame: <b>917</b> / 3855 · 24 pipes</span>
+      <div class="harness-tabs">
+        <span class="harness-tab">Pipes</span>
+        <span class="harness-tab"><span class="grp">🎬 Director</span></span>
+        <span class="harness-tab on">✂ Cut</span>
+        <span class="harness-tab">▥ Extract</span>
+      </div>
+    </div>
+
+    <div class="areas">
+      <!-- BINS -->
+      <div class="area">
+        <div class="area-hdr"><span class="ed">▦ BINS</span><span class="tog on">Projects</span><span class="tog">Assets</span></div>
+        <span class="grip">⠿</span>
+        <div class="proj">📁 <b>HM</b></div>
+        <div class="sess active"><span>Session 8</span><span class="mono muted">24p</span></div>
+        <div class="sess"><span>Session 7</span></div>
+        <div class="sess"><span>Session 9</span></div>
+        <div style="flex:1"></div>
+        <div style="padding:11px 12px;border-top:1px solid var(--border);font-size:10.5px;color:var(--text-muted);line-height:1.5">
+          Session audio (imported)
+          <div class="mono" style="font-size:9.5px;margin-top:5px">/session/audio</div>
+          <div style="font-size:10px;color:var(--text-secondary);margin-top:6px">bed_music.mp3</div>
+          <div style="font-size:10px;color:var(--text-secondary)">rain_loop.wav</div>
+          <div style="font-size:10px;color:var(--text-secondary)">sfx_whoosh.wav</div>
+        </div>
+      </div>
+
+      <!-- CUT (active) -->
+      <div class="area active" style="display:flex;flex-direction:column">
+        <div class="area-hdr">
+          <span class="ed">✂ CUT</span>
+          <span class="tog on" id="tgl-comp">Compose list</span>
+          <span class="tog" id="tgl-snd">Sound</span>
+          <span style="flex:1"></span>
+          <span class="mono muted" style="font-size:9.5px">24 pipes · 2:41</span>
+        </div>
+        <span class="grip">⠿</span>
+
+        <!-- COMPOSE LIST (video) -->
+        <div style="padding:0 0 0">
+          <div class="crow sel">
+            <div class="thumb" style="background:linear-gradient(140deg,#7a1430,#e85050 70%,#e8a820)"><span class="ftag">P1</span></div>
+            <div class="cbody">
+              <div class="row1"><b>Pipe 1</b><span class="mono">241f · 10.04s · pipe-01.mp4</span><span style="flex:1"></span><span class="tchip mcut">→ match_cut · 24f</span></div>
+              <div class="rng">source range <span class="f">in 0f</span>–<span class="f">out 241f</span><span style="color:var(--text-muted)"> · full pipe · trim fields exist today</span></div>
+            </div>
+          </div>
+          <div class="crow">
+            <div class="thumb" style="background:linear-gradient(140deg,#134e4a,#0ea47a)"><span class="ftag">P2</span></div>
+            <div class="cbody">
+              <div class="row1"><b>Pipe 2</b><span class="mono">158f · 6.58s</span><span style="flex:1"></span><span class="tchip xf">→ crossfade · 12f</span></div>
+              <div class="rng">source range <span class="f">in 0f</span>–<span class="f">out 158f</span> · junction overlap −12f</div>
+            </div>
+          </div>
+          <div class="crow">
+            <div class="thumb" style="background:linear-gradient(140deg,#5b2a6e,#bb88ee)"><span class="ftag">P3</span></div>
+            <div class="cbody">
+              <div class="row1"><b>Pipe 3</b><span class="mono">192f · 8.00s</span><span style="flex:1"></span><span class="tchip mcut">→ match_cut · 24f</span></div>
+              <div class="rng"><span class="muted">… 21 more pipes ▸</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SOUND -->
+        <div class="snd" id="sound-body">
+          <div class="snd-head">
+            <span class="t">SOUND — ORIGINAL LANE + ADDED TRACKS (SESSION LEVEL)</span>
+            <span class="muted" style="font-size:9.5px">master = 2:41 · 24 pipes</span>
+          </div>
+
+          <!-- master placement strip -->
+          <div class="master-strip">
+            <div class="grid"></div>
+            <div class="mstrip-lane" style="top:6px;left:0;width:100%;background:rgba(89,181,255,.45)"></div>
+            <div class="mstrip-lane" style="top:14px;left:2%;width:55%;background:rgba(64,200,216,.5)"></div>
+            <div class="mstrip-lane" style="top:22px;left:58%;width:20%;background:rgba(232,144,96,.55)"></div>
+          </div>
+
+          <!-- ORIGINAL lane -->
+          <div class="attach head">
+            <div class="ar1">
+              <span class="badge orig">ORIGINAL</span>
+              <span class="nm">pipe audio</span>
+              <span class="muted mono" style="font-size:10px">follows video ranges · 24 clips</span>
+              <span style="flex:1"></span>
+              <span class="fader">gain <span class="trackbar"><i style="left:30%;width:40%"></i><span class="knob" style="left:70%"></span></span><span class="gv">−6 dB</span></span>
+              <span class="fader">on</span>
+            </div>
+            <!-- waveform of the composed original audio -->
+            <div class="wave-wrap" data-w="orig"></div>
+            <div class="wave-meta"><span>original lane · re-encoded in lock-step with video</span><span class="pr">span = whole master</span></div>
+          </div>
+
+          <!-- ADDED TRACK: source-range attached to master -->
+          <div class="attach">
+            <div class="ar1">
+              <span class="badge tr1">TRACK 1</span>
+              <span class="nm">bed_music.mp3</span>
+              <span class="muted mono" style="font-size:10px">imported · /session/audio</span>
+              <span style="flex:1"></span>
+              <span class="fader">loop <span class="tgl on" style="padding:2px 7px">on</span></span>
+            </div>
+            <!-- full track waveform with the SELECTED source-range highlighted -->
+            <div class="wave-wrap" data-w="tr1"></div>
+            <div class="wave-meta">
+              <span class="sr">◄ use 00:12.0 – 00:48.0 (from the file) ►</span>
+              <span class="pr">placed @ 00:00 – 00:36 · loop ×1</span>
+            </div>
+            <!-- mixer: fade-in (range enter) · gain · fade-out (range exit) -->
+            <div class="mixer">
+              <span class="fader"><span class="lbl">FADE IN</span><span class="trackbar"><i style="left:0;width:55%"></i><span class="knob" style="left:55%"></span></span><span class="gv">1.2s</span></span>
+              <span class="fader"><span class="lbl">MID</span><span class="trackbar"><i style="left:40%;width:30%"></i><span class="knob" style="left:50%"></span></span><span class="gv">hold</span></span>
+              <span class="fader"><span class="lbl">FADE OUT</span><span class="trackbar"><i style="left:60%;width:38%"></i><span class="knob" style="left:60%"></span></span><span class="gv">1.8s</span></span>
+              <span style="flex:1"></span>
+              <span class="fader">gain <span class="gv">−12 dB</span></span>
+            </div>
+          </div>
+
+          <!-- ADDED TRACK 2: SAME FILE, different source range, different part -->
+          <div class="attach">
+            <div class="ar1">
+              <span class="badge tr2">TRACK 2</span>
+              <span class="nm">rain_loop.wav</span>
+              <span class="muted mono" style="font-size:10px">imported · /session/audio</span>
+              <span style="flex:1"></span>
+              <span class="fader">span <span style="color:var(--tag-orange);font:600 10px var(--mono)">P2 zone · 00:41–01:05</span></span>
+            </div>
+            <div class="wave-wrap" data-w="tr2"></div>
+            <div class="wave-meta">
+              <span class="sr">◄ use 00:00.0 – 00:06.0 (first 6s) ►</span>
+              <span class="pr">placed @ 00:41 – 00:47 · tile ×4</span>
+            </div>
+            <div class="mixer">
+              <span class="fader"><span class="lbl">FADE IN</span><span class="trackbar"><i style="left:0;width:70%"></i><span class="knob" style="left:70%"></span></span><span class="gv">0.8s</span></span>
+              <span style="flex:1"></span>
+              <span class="fader"><span class="lbl">FADE OUT</span><span class="trackbar"><i style="left:50%;width:50%"></i><span class="knob" style="left:50%"></span></span><span class="gv">0.6s</span></span>
+              <span class="fader">gain <span class="gv">−9 dB</span></span>
+            </div>
+          </div>
+
+          <div style="font-size:10.5px;color:var(--text-muted);margin-top:2px">
+            <span style="color:var(--accent)">+ add track</span> · source range selected inside the file · placed on the master by zone/pipe/span · one file can back many rows
+          </div>
+        </div>
+      </div>
+
+      <!-- OUTPUT -->
+      <div class="area">
+        <div class="area-hdr"><span class="ed">▤ OUTPUT</span><span class="tog on">Compose</span><span style="flex:1"></span></div>
+        <span class="grip">⠿</span>
+        <div style="padding:11px 13px">
+          <div class="graph"><span class="v">[v0][v1]</span> <span class="tr">match_cut/xfade</span> …[v];
+<span class="a">[a-orig]</span> concat;
+<span class="a">[N:a]</span>atrim,aloop,vol,tfade[t1];
+<span class="a">[M:a]</span>atrim,adelay,vol,tfade[t2];
+<span class="tr">[a-orig][t1][t2] amix=3</span> [a]</div>
+          <div class="kv"><span>Target</span><span class="mono">1280×720 · 24fps</span></div>
+          <div class="kv"><span>Duration</span><span class="mono">2:41 (24 pipes)</span></div>
+          <div class="kv"><span>Tracks</span><span class="mono">orig + 2 added</span></div>
+          <div class="kv"><span>Sidecar</span><span class="mono">finalcut.json</span></div>
+          <button class="btn primary">✂ Compose final</button>
+
+          <div class="verify">
+            <span class="dot pending"></span>
+            <span class="vtxt"><b>Verify + archive</b> — after Compose final, a verify pass checks the reassembled master; the video becomes the session main and all prior session-video artifacts are <b>drawn back into <span class="mono">/session/archive/</span></b>. Preview flow stays clean.</span>
+          </div>
+          <p style="color:var(--text-secondary);font-size:10.5px;margin-top:9px;line-height:1.55">Mix graph computed from <span class="mono">finalcut.json</span> at render: transitions default from boundary chips; audio rows ride atrim / aloop / adelay / tfade / amix.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- waveform generator (deterministic pseudo-bars) -->
+  <script>
+    function bars(seed, n){
+      let s=0; for(let i=0;i<seed.length;i++) s=(s*31+seed.charCodeAt(i))>>>0;
+      let out='';
+      for(let i=0;i<n;i++){ s=(s*1103511223+12345)&0x7fffffff; const h=6+((s>>8)%46); out+='<rect x="'+(i*(100/n))+ '%" y="'+(58-h)+'" width="'+(100/n-1)+'" height="'+h+'" fill="currentColor"/>';}
+      return '<svg viewBox="0 0 100 58" preserveAspectRatio="none" style="color:var(--accent)"><g opacity=".9">'+out+'</g></svg>';
+    }
+    document.querySelectorAll('.wave-wrap').forEach(function(el){
+      const id=el.getAttribute('data-w');
+      el.innerHTML=bars(id, 64);
+      if(id==='tr1'){ el.innerHTML+='<div class="selwin" style="left:12%;width:46%"></div>'; }
+      if(id==='tr2'){ el.innerHTML+='<div class="selwin" style="left:0%;width:24%"></div>'; }
+    });
+  </script>
+
+  <div class="legend"><div class="legend-grid">
+    <div class="leg"><span class="n">1</span><span><b>R7 "Cut" tab</b> — new harness tab (R1 meta-strip inversion). Sub-views Compose list (video) + Sound.</span></div>
+    <div class="leg"><span class="n">2</span><span><b>Session audio model</b> — imported tracks live in <span class="mono">/session/audio</span> (session subfolder); each row attaches a <b>source-length range</b> of a file, placed anywhere on the master. One file can feed many rows (tile/loop).</span></div>
+    <div class="leg"><span class="n">3</span><span><b>Amplitude graph + mixer</b> — real waveform; a selected source range is highlighted; mixer fades the range IN/OUT (+mid) and sets gain. Transitions default from <b>boundary chips</b>.</span></div>
+    <div class="leg"><span class="n">4</span><span><b>Compose final + verify/archive</b> — mix graph from <span class="mono">finalcut.json</span> at render; a verify pass reassembles the master as session main, drawing prior artifacts into <span class="mono">/session/archive/</span> so the preview flow stays clean.</span></div>
+  </div></div>
+</div>
+</body></html>

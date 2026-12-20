@@ -518,6 +518,103 @@ export interface TrashItem {
 }
 
 /**
+ * Final-Cut model (R7 Cut tab, CUT1 form). One source-of-truth sidecar per
+ * session (persisted in the composer row as `sessionFinalCut`, riding the same
+ * JSON blob as sessionVideoPath / sessionVideoOverlap — no DB migration).
+ *
+ * Audio is SESSION-LEVEL: imported tracks live in the session subfolder
+ * (`<session>/audio/`) and each added track attaches a SOURCE-LENGTH RANGE of a
+ * file (like tags on pipes) that is placed anywhere on the master timeline —
+ * one file can back several rows. Transitions come from the boundary chips
+ * (match_cut / hard / crossfade), not hand-drawn.
+ */
+
+/** A single junction transition (the `i -> i+1` boundary into the next pipe).
+ *  `kind` rides the boundary chip; `xfadeFrames` is the crossfade overlap
+ *  (0 for hard / match cut). */
+export interface FinalCutTransition {
+  /** Pipe id that the transition exits FROM (the junction is keyed by the
+   *  previous pipe, mirroring sessionVideoOverlap's keying). */
+  pipeId: string;
+  /** 'match_cut' | 'hard' | 'crossfade' (the chip vocabulary). */
+  kind: 'match_cut' | 'hard' | 'crossfade';
+  /** Crossfade overlap in frames (crossfade only; 0 otherwise). */
+  xfadeFrames: number;
+}
+
+/** One per-pipe source range within the pipe's own clip (in/out frame, both
+ *  in the 8n+1 composer frame space of `pipe.lengthFrames`). */
+export interface FinalCutRange {
+  pipeId: string;
+  in: number;
+  out: number;
+}
+
+/** A sound lane on the master timeline. `source` = 'original' is the re-encoded
+ *  pipe-audio lane (follows the video ranges); 'added' = an imported file whose
+ *  a SOURCE-LENGTH RANGE is placed on the master. */
+export interface FinalCutTrack {
+  id: string;
+  source: 'original' | 'added';
+  /** Display name ('pipe audio' for the original lane; the file label otherwise). */
+  label: string;
+  /** added only: the imported file's path inside the session audio subfolder
+   *  (`<session>/audio/<file>`). */
+  assetPath?: string;
+  /** added only: the SELECTED SOURCE RANGE inside the file, in the file's own
+   *  seconds. [in, out] — out may exceed the file length when loop/tile is on.
+   *  Original lane = whole master (the range is ignored, it follows the video). */
+  srcInSec?: number;
+  srcOutSec?: number;
+  /** The master-timeline placement start, in master frames (the playhead space). */
+  placeAtFrame: number;
+  /** Master-timeline placement length, in master frames. */
+  placeLenFrames: number;
+  /** Tile the source range to fill placeLenFrames (loop ×N). */
+  loop?: boolean;
+  /** Mixer: fade the range in at its start / out at its end (seconds each).
+   *  These are the "smooth enter/exit scene" ramps — fade-in at the range
+   *  enter, fade-out at the range exit, a hold in the middle. */
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  /** Per-track gain in dB (0 = unity; negative = quieter). */
+  gainDb: number;
+  /** Span label for the UI ('whole' / a pipe id / a zone). */
+  span: string;
+}
+
+/** Verify + archive outcome of a "Compose final" run. After the master is
+ *  reassembled it becomes the session main and all prior session-video
+ *  artifacts are drawn back into `<session>/archive/` so the preview flow stays
+ *  clean. */
+export interface FinalCutVerifyState {
+  /** true = a verify pass has run on the last Compose final. */
+  verified: boolean;
+  /** Path of the verified final master (session main). */
+  finalPath?: string | null;
+  /** How many prior artifacts were archived into the session archive dir. */
+  archivedCount?: number;
+  /** Unix ms of the last verify. */
+  verifiedAt?: number;
+}
+
+/** The persisted final-cut sidecar for one session. All fields optional on the
+ *  wire (legacy blobs round-trip as an absent sidecar → the UI re-seeds
+ *  defaults from the pipes), matching the sessionVideoOverlap pattern. */
+export interface SessionFinalCut {
+  /** Per-pipe source ranges (absent = full pipe, the classic default). */
+  ranges?: FinalCutRange[];
+  /** Junction transitions from the boundary chips (absent = match_cut all). */
+  transitions?: FinalCutTransition[];
+  /** The original-audio lane gain (dB). Absent = 0. */
+  originalGainDb?: number;
+  /** Sound lanes (original lane + added source-range tracks). */
+  tracks?: FinalCutTrack[];
+  /** Verify + archive state for the last Compose final. */
+  verify?: FinalCutVerifyState;
+}
+
+/**
  * Session data
  */
 export interface SessionData {
@@ -547,6 +644,12 @@ export interface SessionData {
    *  composed with (key = NEW pipe id; +head / −previous-tail frames).
    *  The playhead→pipe layout subtracts these trims. Null = untrimmed. */
   sessionVideoOverlap?: Record<string, number> | null;
+  /** Final-cut sidecar (R7 Cut tab, CUT1 form): per-pipe ranges, junction
+   *  transitions from the boundary chips, session-level sound lanes (original
+   *  + added source-range tracks), and the verify/archive state of the last
+   *  Compose final. Absent/legacy → null (the CutPanel re-seeds defaults from
+   *  the pipes). Persisted in the composer row like sessionVideoPath. */
+  sessionFinalCut?: SessionFinalCut | null;
 }
 
 /**
