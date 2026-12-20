@@ -2,7 +2,9 @@
 	// Cut page (final-presets R7 rev2): interactable compose list over the
 	// existing compose engine. Ranges/transitions/gains/tracks are local
 	// editor state; rendering/persistence lands with the audio rework (C6).
-	import type { PipeRow, SessionData } from '$types';
+	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, FinalCutRange, SessionFinalCut } from '$types';
+	import { setFinalCut } from '$lib/composerStore';
+	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import ChromeIcon from './ChromeIcon.svelte';
 
 	let {
@@ -19,12 +21,6 @@
 		done: boolean;
 		hasVideo: boolean;
 	}
-	interface AddedTrack {
-		id: string;
-		label: string;
-		span: string;
-		gain: number;
-	}
 	const fps = $derived(session?.fps ?? 24);
 	const rows = $derived<CutRow[]>(
 		(session?.pipes ?? []).map((p: PipeRow, i: number) => ({
@@ -35,11 +31,20 @@
 		}))
 	);
 
+	// ── Editor state, now seeded from + written back to the persisted
+	//    final-cut sidecar (session.sessionFinalCut). The local $state is the
+	//    live editor surface; `commit()` mirrors it up so a restart re-loads
+	//    exactly what the owner arranged (ranges / transitions / sound lanes).
 	let selectedIdx = $state(0);
 	let ranges = $state<Record<string, { in: number; out: number }>>({});
-	let transitions = $state<Record<string, string>>({});
-	let origGain = $state(-6);
-	let addedTracks = $state<AddedTrack[]>([]);
+	let transitions = $state<Record<string, FinalCutTransition>>({});
+	let origGain = $state(0);
+	// Only the ADDED source-range sound lanes; the original lane is origGain.
+	let tracks = $state<FinalCutTrack[]>([]);
+	// Re-seed the editor once per session identity (a new session or the first
+	// sidecar load), never on every write (that would clobber in-flight edits
+	// and drop focus). sessionFinalCut may arrive a tick after the session.
+	let seededFor = $state<string | null>(null);
 
 	const CROSSFADE_F = 12;
 	function rangeOf(p: PipeRow): { in: number; out: number } {
@@ -53,12 +58,20 @@
 				? { in: Math.min(Math.max(0, v), cur.out - 1), out: cur.out }
 				: { in: cur.in, out: Math.max(cur.in + 1, Math.min(len, v)) };
 		ranges = { ...ranges, [id]: next };
+		commit();
 	}
-	const transOf = (id: string) => transitions[id] ?? 'match_cut';
-	function setTrans(id: string, value: string) {
-		transitions = { ...transitions, [id]: value };
+	const transOf = (id: string): FinalCutTransition =>
+		transitions[id] ?? { pipeId: id, kind: 'match_cut', xfadeFrames: 0 };
+	function setTrans(id: string, value: FinalCutTransition['kind']) {
+		transitions = {
+			...transitions,
+			[id]: { pipeId: id, kind: value, xfadeFrames: value === 'crossfade' ? CROSSFADE_F : 0 },
+		};
+		commit();
 	}
 
+	// Master timeline (composed) length, from the per-pipe source ranges minus
+	// the crossfade overlaps — the placement space for the added sound lanes.
 	const usedFrames = $derived(
 		rows.map((r) => {
 			const rg = rangeOf(r.pipe);
@@ -68,7 +81,7 @@
 	const overlapFrames = $derived(
 		rows.reduce((acc: number, r, i: number) => {
 			if (i === 0) return acc;
-			return acc + (transOf(rows[i - 1].pipe.id) === 'crossfade' ? CROSSFADE_F : 0);
+			return acc + (transOf(rows[i - 1].pipe.id).kind === 'crossfade' ? CROSSFADE_F : 0);
 		}, 0)
 	);
 	const totalFramesUse = $derived(
@@ -77,21 +90,122 @@
 	const totalSec = $derived(totalFramesUse / fps);
 	const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
+	// Cumulative master start frame of each pipe (simple sum of the source
+	// ranges, overlap-approximate — the exact trim-aware placement lands with
+	// the S3 ffmpeg graph). Used to resolve a 'span' pick into a placement.
+	const pipeStartFrame = (idx: number): number =>
+		usedFrames.slice(0, idx).reduce((a: number, b: number) => a + b, 0);
+
+	function spanToPlacement(span: string): { at: number; len: number } {
+		if (span === 'whole') return { at: 0, len: totalFramesUse };
+		const idx = rows.findIndex((r) => r.pipe.id === span);
+		if (idx < 0) return { at: 0, len: totalFramesUse };
+		const start = pipeStartFrame(idx);
+		const len = usedFrames[idx] ?? 0;
+		return { at: start, len };
+	}
+
 	function addTrack() {
-		const n = addedTracks.length + 1;
-		addedTracks = [
-			...addedTracks,
-			{ id: `trk-${Date.now()}-${n}`, label: `Track ${n}`, span: 'whole', gain: -12 },
+		const n = tracks.length + 1;
+		tracks = [
+			...tracks,
+			{
+				id: `trk-${Date.now()}-${n}`,
+				source: 'added',
+				label: `Track ${n}`,
+				assetPath: '',
+				srcInSec: 0,
+				srcOutSec: 0, // 0 = whole file (refined on import in S2d/S2f)
+				placeAtFrame: 0,
+				placeLenFrames: totalFramesUse,
+				loop: true,
+				fadeInSec: 1,
+				fadeOutSec: 1,
+				gainDb: -12,
+				span: 'whole',
+			},
 		];
+		commit();
 	}
 	function removeTrack(id: string) {
-		addedTracks = addedTracks.filter((t) => t.id !== id);
+		tracks = tracks.filter((t) => t.id !== id);
+		commit();
+	}
+	function patchTrack(id: string, patch: Partial<FinalCutTrack>) {
+		tracks = tracks.map((t) => (t.id === id ? { ...t, ...patch } : t));
+		commit();
+	}
+
+	// Pick an audio file for an added track (source-range model: the file is
+	// the source, a SELECTED range of it is placed on the master). Records the
+	// absolute path + a filename label now; the physical copy into the session
+	// audio subfolder + the ffmpeg read lands with S2d/S3, so a picked file
+	// that isn't yet copied is honest-but-not-yet-renderable.
+	async function importAudio(trackId: string) {
+		try {
+			const picked = await openDialog({
+				multiple: false,
+				filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'] }],
+			});
+			if (typeof picked !== 'string') return; // cancelled
+			const file = String(picked);
+			patchTrack(trackId, { assetPath: file, label: file.split(/[\\/]/).pop() ?? file });
+		} catch {
+			// dialog unavailable (browser dev) — leave the row as-is.
+		}
 	}
 	function spanLabel(span: string): string {
 		if (span === 'whole') return 'whole film';
 		const idx = rows.findIndex((r) => r.pipe.id === span);
 		return idx >= 0 ? `P${idx + 1} · ${rows[idx].pipe.name}` : 'whole film';
 	}
+	// Picking a span resolves the master placement automatically (the owner
+	// still nudges the source range / fades on the row). Whole = the full
+	// composed master; a pipe = that pipe's composed span.
+	function setSpan(id: string, span: string) {
+		const { at, len } = spanToPlacement(span);
+		patchTrack(id, { span, placeAtFrame: at, placeLenFrames: len });
+	}
+
+	// ── Persist: mirror the editor into the session's final-cut sidecar. ────
+	function commit() {
+		if (!session?.id) return;
+		const rangesArr: FinalCutRange[] = rows.map((r) => {
+			const rg = rangeOf(r.pipe);
+			return { pipeId: r.pipe.id, in: rg.in, out: rg.out };
+		});
+		const transArr: FinalCutTransition[] = rows
+			.slice(0, Math.max(0, rows.length - 1))
+			.map((r) => transOf(r.pipe.id));
+		const sidecar: SessionFinalCut = {
+			ranges: rangesArr,
+			transitions: transArr,
+			originalGainDb: origGain,
+			tracks,
+		};
+		void setFinalCut(session.id, sidecar);
+	}
+	function seedFromSession() {
+		const fc = session?.sessionFinalCut;
+		ranges = {};
+		transitions = {};
+		tracks = [];
+		origGain = 0;
+		if (fc) {
+			for (const r of fc.ranges ?? []) ranges[r.pipeId] = { in: r.in, out: r.out };
+			for (const t of fc.transitions ?? []) transitions[t.pipeId] = t;
+			origGain = fc.originalGainDb ?? 0;
+			for (const t of fc.tracks ?? []) if (t.source === 'added') tracks.push({ ...t });
+		}
+	}
+
+	$effect(() => {
+		const id = session?.id ?? null;
+		if (id && id !== seededFor) {
+			seededFor = id;
+			seedFromSession();
+		}
+	});
 
 	const THUMBS = [
 		'linear-gradient(140deg,#3a2f3a,#5a4a52)',
@@ -177,10 +291,14 @@
 					<label class="cut-trans">
 						→
 						<select
-							value={transOf(r.pipe.id)}
+							value={transOf(r.pipe.id).kind}
 							onclick={(e) => e.stopPropagation()}
-							onchange={(e) => setTrans(r.pipe.id, e.currentTarget.value)}
-							title="Transition into the next pipe (proposal — rendering arrives with the audio rework)"
+							onchange={(e) =>
+								setTrans(
+									r.pipe.id,
+									e.currentTarget.value as FinalCutTransition['kind'],
+								)}
+							title="Transition into the next pipe — from the boundary chip; the crossfade feeds the S3 xfade graph"
 						>
 							<option value="match_cut">match_cut</option>
 							<option value="hard">hard cut</option>
@@ -206,38 +324,48 @@
 				<span class="tk-asset mono">pipe audio</span>
 				<span class="muted">follows video ranges</span>
 				<span style="flex:1"></span>
-				<input
-					type="range"
-					min="-30"
-					max="0"
-					step="1"
-					value={origGain}
-					aria-label="Original track gain"
-					oninput={(e) => (origGain = Number((e.currentTarget as HTMLInputElement).value))}
-				/>
+					<input
+						type="range"
+						min="-30"
+						max="0"
+						step="1"
+						value={origGain}
+						aria-label="Original track gain"
+						oninput={(e) => {
+							const v = Number((e.currentTarget as HTMLInputElement).value);
+							origGain = v;
+							commit();
+						}}
+					/>
 				<span class="mono muted tk-db">{origGain}dB</span>
 				<span class="tk-on">on</span>
 			</div>
-			{#each addedTracks as t (t.id)}
+			{#each tracks as t (t.id)}
 				<div class="tk-row">
+					<button
+						class="tk-import" title="Pick an audio file (source for the range below)"
+						onclick={() => importAudio(t.id)}>
+						🎵
+					</button>
 					<input
 						class="tk-label"
 						type="text"
 						value={t.label}
+						placeholder="track name"
 						aria-label="Track name"
 						onchange={(e) => {
 							const v = (e.currentTarget as HTMLInputElement).value;
-							addedTracks = addedTracks.map((x) => (x.id === t.id ? { ...x, label: v } : x));
+							patchTrack(t.id, { label: v });
 						}}
 					/>
+					{#if t.assetPath}
+						<span class="tk-file mono muted" title={t.assetPath}>{t.assetPath.split(/[\\/]/).pop()}</span>
+					{/if}
 					<label class="tk-span">
 						span
 						<select
 							value={t.span}
-							onchange={(e) => {
-								const v = e.currentTarget.value;
-								addedTracks = addedTracks.map((x) => (x.id === t.id ? { ...x, span: v } : x));
-							}}
+							 onchange={(e) => setSpan(t.id, e.currentTarget.value)}
 						>
 							<option value="whole">whole film</option>
 							{#each rows as r, i (r.pipe.id)}
@@ -246,20 +374,34 @@
 						</select>
 					</label>
 					<span class="muted tk-span-lbl">{spanLabel(t.span)}</span>
+					<span class="muted mono tk-place">@ {fmtTime(t.placeAtFrame / fps)}</span>
 					<span style="flex:1"></span>
-					<input
-						type="range"
-						min="-30"
-						max="0"
-						step="1"
-						value={t.gain}
-						aria-label="Track gain"
-						oninput={(e) => {
-							const v = Number((e.currentTarget as HTMLInputElement).value);
-							addedTracks = addedTracks.map((x) => (x.id === t.id ? { ...x, gain: v } : x));
-						}}
-					/>
-					<span class="mono muted tk-db">{t.gain}dB</span>
+					<span class="tk-mixer mono muted">
+						<span title="Fade in at the range enter (smooth scene enter)">IN
+							<input type="number" min="0" step="0.1" value={t.fadeInSec ?? 0}
+								aria-label="Fade in (s)" oninput={(e) =>
+									patchTrack(t.id, { fadeInSec: Number((e.currentTarget as HTMLInputElement).value) })}
+							/>
+						</span>
+						<span title="Fade out at the range exit (smooth scene exit)">OUT
+							<input type="number" min="0" step="0.1" value={t.fadeOutSec ?? 0}
+								aria-label="Fade out (s)" oninput={(e) =>
+									patchTrack(t.id, { fadeOutSec: Number((e.currentTarget as HTMLInputElement).value) })}
+							/>
+						</span>
+						<span title="Loop/tile the selected source range to fill the placement">×
+							<input type="checkbox" checked={!!t.loop} aria-label="Loop source range"
+								onchange={(e) => patchTrack(t.id, { loop: (e.currentTarget as HTMLInputElement).checked })} />
+						</span>
+						<span>GAIN
+							<input
+								type="range" min="-30" max="0" step="1" value={t.gainDb}
+								aria-label="Track gain" oninput={(e) =>
+									patchTrack(t.id, { gainDb: Number((e.currentTarget as HTMLInputElement).value) })}
+							/>
+						</span>
+						<span class="tk-db">{t.gainDb}dB</span>
+					</span>
 					<button
 						class="tk-rm"
 						title="Remove track"
@@ -267,8 +409,8 @@
 				</div>
 			{/each}
 			<div class="tk-addrow">
-				<button class="tk-add" onclick={addTrack}>+ add track</button>
-				<span class="muted">added tracks render with the audio rework — layout is final</span>
+				<button class="tk-add" onclick={addTrack}>+ add source track</button>
+				<span class="muted">an added track places a SELECTED range of an audio file onto the master — one file can back many rows. Waveform + fades render with the S3/S4 mix graph.</span>
 			</div>
 		</section>
 	{/if}
@@ -433,6 +575,42 @@
 		padding: 2px 8px;
 	}
 	.tk-db { font-size: 10.5px; min-width: 38px; text-align: right; }
+	.tk-import {
+		font: inherit;
+		width: 30px;
+		height: 30px;
+		flex: none;
+		border: 1px solid var(--border-light);
+		border-radius: 6px;
+		background: var(--bg-elevated);
+		color: var(--text-secondary);
+		cursor: pointer;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 13px;
+	}
+	.tk-import:hover { color: var(--accent-color, #7dd3fc); border-color: var(--accent-color, #7dd3fc); }
+	.tk-file {
+		max-width: 160px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: 10px;
+	}
+	.tk-place { font-size: 9.5px; min-width: 54px; }
+	.tk-mixer { display: inline-flex; align-items: center; gap: 10px; }
+	.tk-mixer > span { display: inline-flex; align-items: center; gap: 3px; font-size: 9px; }
+	.tk-mixer input[type='number'] {
+		width: 38px;
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		padding: 2px 4px;
+		color: var(--text-primary);
+		font-size: 10px;
+	}
+	.tk-mixer input[type='checkbox'] { accent-color: var(--accent-color, #7dd3fc); }
 	.tk-label {
 		font: inherit;
 		font-size: 11.5px;
