@@ -124,6 +124,15 @@ export interface AdapterArtifactSpec {
   fileIdPath?: string;
   /** retrieve: dot path to the URL in the retrieve response ("file.download_url"). */
   artifactPath?: string;
+  /** content mode + dynamic-filename route (ComfyUI /view): a wildcard path
+   *  into the terminal poll body to the filename VALUE — a bare string, or a
+   *  { filename, subfolder?, type? } object (the ComfyUI /view query shape).
+   *  `*` descends the single child at each level, which is how the self-keyed
+   *  `GET /history/{id}` record (`{ "<prompt_id>": { status, outputs } }`) and
+   *  its dynamic-node-id `outputs` map are reached. Absent = the legacy static
+   *  content endpoint (Sora-shaped). The engine builds the /view URL from it
+   *  and streams the bytes — no vendor-specific transport code. */
+  filenamePath?: string;
 }
 
 export interface AdapterEnvelopeSpec {

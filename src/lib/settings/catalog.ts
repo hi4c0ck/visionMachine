@@ -344,12 +344,24 @@ const LOCAL_VIDEO_ADAPTER: VideoAdapterSpec = {
   poll: { endpoint: '/history/{jobId}', intervalSecs: 5 },
   payload: {}, // per-model template required (adapterPayload) — graph data is Tier-B
   response: {
-    jobIdPath: 'prompt_id',
-    // {} while queued vs finished record — the Tier-B slice owns the
-    // mapping; reserved shape, not exercised.
-    statusPath: 'status.status_str',
+    jobIdPath: 'prompt_id', // POST /prompt -> { "prompt_id": "<uuid>" }
+    // Grounded in ComfyUI server.py + execution.py (2026-12-20):
+    // GET /history/{id} returns {} while queued/running, and when finished the
+    // record is SELF-KEYED under the dynamic prompt-id: { "<id>": { status:
+    // { status_str: 'success'|'error', completed, messages }, outputs: {...} } }.
+    // `*` descends that single dynamic key; the `*.status.status_str` read is
+    // None while {} (-> 'unknown' -> the poll loop's still-running band) and
+    // 'success'/'error' when the record lands. No live probe yet — shape is
+    // sourced from the public ComfyUI source, unverified-live.
+    statusPath: '*.status.status_str',
     statusMap: { success: 'succeeded', error: 'failed' },
-    artifact: { mode: 'content', endpoint: '/view' }, // filename query from outputs
+    // The finished record's outputs map is ALSO keyed by dynamic node id, so
+    // the artifact filename is reached by a second `*`: the SaveVideo/SaveWEBM
+    // terminal node -> outputs.<node>.videos[0] = { filename, subfolder, type }.
+    // `filenamePath` is fed to content_view_url to build the /view URL; the
+    // engine streams the bytes. Image terminals override to images.0.
+    artifact: { mode: 'content', endpoint: '/view',
+                filenamePath: '*.outputs.*.videos.0' },
   },
   media: {
     input: 'upload',

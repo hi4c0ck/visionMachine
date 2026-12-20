@@ -352,6 +352,43 @@ pub fn url_host(url: &str) -> String {
     url.trim().split('/').take(3).collect::<Vec<_>>().join("/")
 }
 
+// ── Probe plan (pure, unit-testable — B3 keyless local health probe) ────────
+// The non-MCP branch of test_provider as a pure decision: which URL to GET and
+// whether an auth header is attached + under which scheme. Keyless local
+// engines (ComfyUI's /system_stats: `auth: "none"` + no key) must resolve to a
+// BARE GET with no key header; a cloud preset with a key rides its scheme.
+// Factored out so the probe plan is provable without a live network (the
+// owner ships without probing a real engine) and guards against a key ever
+// leaking onto a keyless local route or the pingPath join regressing.
+/// The resolved non-MCP probe plan: target URL + whether a key header is sent
+/// and under which scheme. `scheme` is meaningful only when `send_key`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbePlan {
+    pub url: String,
+    /// Attach an Authorization / Key header at all (false for keyless local).
+    pub send_key: bool,
+    /// Header form when `send_key`: "bearer" | "key-header" | "x-api-key".
+    /// "none" (or an empty key) collapses to `send_key=false`.
+    pub scheme: String,
+}
+
+pub fn resolve_probe_plan(
+    base_url: &str,
+    ping_path: Option<&str>,
+    auth: Option<&str>,
+    api_key: &str,
+) -> ProbePlan {
+    let trimmed = base_url.trim();
+    let url = match ping_path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => format!("{}{}", trimmed.trim_end_matches('/'), p),
+        None => trimmed.to_string(),
+    };
+    let key = api_key.trim();
+    let scheme = auth.unwrap_or("bearer").to_string();
+    let send_key = !key.is_empty() && !scheme.eq_ignore_ascii_case("none");
+    ProbePlan { url, send_key, scheme }
+}
+
 /// Real reachability probe. GET the base URL (or the preset's kind-aware
 /// ping path) with the preset's auth scheme. Any HTTP response counts as
 /// reachable; a transport failure does not. `ping_path` / `auth` are
@@ -371,10 +408,9 @@ pub async fn test_provider(
     if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
         return Err("URL must start with http:// or https://".into());
     }
-    let url = match ping_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-        Some(p) => format!("{}{}", trimmed.trim_end_matches('/'), p),
-        None => trimmed.to_string(),
-    };
+
+    let plan = resolve_probe_plan(&base_url, ping_path.as_deref(), auth.as_deref(), &api_key);
+    let url = plan.url.clone();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
@@ -423,9 +459,9 @@ pub async fn test_provider(
         };
     }
     let mut req = client.get(&url);
-    let key = api_key.trim();
-    if !key.is_empty() {
-        req = match auth.as_deref().unwrap_or("bearer") {
+    if plan.send_key {
+        let key = api_key.trim();
+        req = match plan.scheme.as_str() {
             "key-header" => req.header(reqwest::header::AUTHORIZATION, format!("Key {key}")),
             "x-api-key" => req.header("x-api-key", key),
             "none" => req,
@@ -919,6 +955,61 @@ mod tests {
         for r in [ok, auth, bad_url, server, down] {
             assert!(!r.message.contains("sk-"));
         }
+    }
+
+    /// B3 — keyless local health probe plan (ComfyUI /system_stats). Pure,
+    /// so it proves the probe wiring WITHOUT a live engine: the keyless
+    /// `local-video` preset (`auth: "none"` + empty key + `/system_stats`
+    /// pingPath) resolves to a BARE GET on the joined URL with NO key header
+    /// (send_key=false) — a key must never leak onto a keyless local route.
+    /// The reachable/offline split is already in `describe_provider_status`
+    /// (Some(code)=up incl. a server 5xx; None=transport offline); this pins
+    /// that the PLAN the probe builds is correct so that split is meaningful.
+    #[test]
+    fn keyless_local_probe_plan_is_a_bare_get_with_no_key() {
+        // ComfyUI-class local video engine: keyless, /system_stats health route.
+        let plan = resolve_probe_plan(
+            "http://localhost:8188",
+            Some("/system_stats"),
+            Some("none"),
+            "", // no key
+        );
+        assert_eq!(plan.url, "http://localhost:8188/system_stats");
+        assert!(!plan.send_key, "a keyless local route must not send any key header");
+
+        // A key with a `none` scheme is STILL a bare GET (the scheme is the
+        // authority, not the key's mere presence) — no silent Bearer leak.
+        let none_scheme = resolve_probe_plan(
+            "http://localhost:8188",
+            None, Some("none"), "sk-leak-me-not",
+        );
+        assert!(!none_scheme.send_key, "`none` scheme must not send the key even if present");
+        assert_eq!(none_scheme.url, "http://localhost:8188");
+
+        // A cloud preset with a key rides its scheme: bearer + pingPath join.
+        let bearer = resolve_probe_plan(
+            "https://api.vendor.test/v1",
+            Some("/models"),
+            None, // auth: None -> default "bearer"
+            "sk-live-key",
+        );
+        assert!(bearer.send_key);
+        assert_eq!(bearer.scheme, "bearer");
+        assert_eq!(bearer.url, "https://api.vendor.test/v1/models");
+
+        // key-header + x-api-key schemes are preserved verbatim.
+        let kh = resolve_probe_plan(
+            "https://api.test", None, Some("key-header"), "k1",
+        );
+        assert!(kh.send_key && kh.scheme == "key-header");
+        let xak = resolve_probe_plan(
+            "https://api.test", None, Some("x-api-key"), "k2",
+        );
+        assert!(xak.send_key && xak.scheme == "x-api-key");
+
+        // Trailing-slash base is trimmed before the pingPath join (no "//").
+        let slashy = resolve_probe_plan("http://localhost:8188/", Some("/system_stats"), None, "");
+        assert_eq!(slashy.url, "http://localhost:8188/system_stats");
     }
 
     #[test]

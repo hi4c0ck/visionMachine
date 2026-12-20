@@ -3536,8 +3536,28 @@ impl ProviderEngine {
                                     "content artifact mode needs an endpoint".into(),
                                 )
                             })?;
-                            let content_url =
+                            let base_content =
                                 join(video_adapter::substitute(tpl, &job_id, &model, ""));
+                            // Dynamic-filename content route (ComfyUI /view):
+                            // resolve the terminal body's filename value (a bare
+                            // string or a {filename, subfolder?, type?} object
+                            // under the self-keyed history outputs map) and build
+                            // the fully-qualified view URL. Absent filenamePath
+                            // = the legacy static content endpoint (Sora-shaped).
+                            let content_url = match art.filename_path.as_deref() {
+                                Some(fp) => {
+                                    let val =
+                                        video_adapter::read_path(&artifact_body, fp)
+                                        .ok_or_else(|| {
+                                            EngineError::Failure(format!(
+                                                "content artifact filename not found at '{fp}' (body: {artifact_body})"
+                                            ))
+                                        })?;
+                                    video_adapter::content_view_url(&base_content, val)
+                                        .map_err(EngineError::Failure)?
+                                }
+                                None => base_content,
+                            };
                             self.http.download_auth(&content_url, &dest, &auth).await
                         }
                         _ => Err("no artifact source".into()),
@@ -4125,6 +4145,9 @@ mod tests {
         download_results: StdMutex<VecDeque<Result<(), String>>>,
         /// Records every download destination so tests can assert artifacts.
         downloads: StdMutex<Vec<String>>,
+        /// Records every download URL so content-mode tests can assert the
+        /// exact /view URL the engine built (dynamic filename + query).
+        download_urls: StdMutex<Vec<String>>,
         /// Records every scheme-aware request (method, url, auth) so adapter
         /// tests can assert remote-cancel fires + auth schemes.
         auth_requests: StdMutex<Vec<(String, String, RequestAuth)>>,
@@ -4147,6 +4170,7 @@ mod tests {
                 download_ok: StdMutex::new(true),
                 download_results: StdMutex::new(VecDeque::new()),
                 downloads: StdMutex::new(Vec::new()),
+                download_urls: StdMutex::new(Vec::new()),
                 auth_requests: StdMutex::new(Vec::new()),
                 posted_bodies: StdMutex::new(Vec::new()),
                 upload_results: StdMutex::new(VecDeque::new()),
@@ -4227,6 +4251,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(dest.to_string_lossy().into_owned());
+            self.download_urls
+                .lock()
+                .unwrap()
+                .push(url.to_string());
             // Per-attempt scripted result takes precedence (FIFO): lets a test
             // model "gate closed for the first N attempts, then lifted".
             if let Some(scripted) = self.download_results.lock().unwrap().pop_front() {
@@ -6092,6 +6120,175 @@ mod tests {
             .await
             .expect_err("upload mode without a descriptor must fail");
         assert!(err.contains("media.upload descriptor"), "{err}");
+        let _ = std::fs::remove_dir_all(&media);
+    }
+
+    /// B1 PROOF — ComfyUI-class protocol end-to-end through the REAL
+    /// `run_video_adapter` transport, no live engine: a mock ComfyUI server
+    /// (upload route + /prompt + self-keyed /history + dynamic /view).
+    ///
+    /// Grounded in ComfyUI's own source (server.py / execution.py, read
+    /// 2026-12-20):
+    ///   POST /prompt            -> { "prompt_id": "<uuid>" }
+    ///   GET  /history/{promptid}-> {} while queued/running (empty object);
+    ///                               when finished, the record is SELF-KEYED
+    ///                               under the dynamic prompt-id key:
+    ///                               { "<id>": { status: { status_str:
+    ///                               "success"|"error", completed, messages },
+    ///                               outputs: { "<node_id>": { videos: [
+    ///                               { filename, subfolder, type } ] } } } }
+    ///   GET  /view?filename=…&subfolder=…&type=…  -> artifact bytes
+    ///   GET  /upload/image      -> { "name": "<engine-side filename>" }
+    ///
+    /// This exercises, on the generic adapter transport: the `*` wildcard
+    /// descent (the dynamic-keyed history record AND the dynamic node-id
+    /// outputs map), the content artifact's dynamic-filename resolution via
+    /// `filenamePath` -> `content_view_url`, the upload media-input swap, and
+    /// the media-tree + output.json landing. It is the B1/B2 ship-prove gate
+    /// that ships WITHOUT the owner: it proves the wire is valid; the owner's
+    /// one live run on a real engine flips `pending` -> live-verified.
+    #[tokio::test]
+    async fn b1_comfyui_class_protocol_is_valid_end_to_end() {
+        let (db, media) = db_with_slots("", "").await; // keyless local engine
+        std::fs::create_dir_all(&media).unwrap();
+        let kf = media.join("first_frame.png");
+        std::fs::write(&kf, vec![1u8, 2u8, 3u8, 4u8]).unwrap();
+
+        // The real reserved LOCAL_VIDEO_ADAPTER shape (catalog.ts), with a
+        // per-model graph template standing in for the Tier-B workflow graph
+        // (ComfyUI's /prompt body is { "prompt": { <node_id>: { class_type,
+        // inputs } } } — the token only fills the prompt text; the graph node
+        // ids + class types are the per-preset template, not the transport).
+        let spec = json!({
+            "id": "wan-2.2-14b-fp8", "kind": "video",
+            "endpoint": "/prompt", "sync": false, "requestFormat": "video-adapter",
+            "auth": "none",
+            "adapter": {
+                "create": { "endpoint": "/prompt" },
+                "poll": { "endpoint": "/history/{jobId}", "intervalSecs": 0 },
+                "payload": {
+                    "prompt": {
+                        "3": { "class_type": "WanVideoTextEncode", "inputs": { "text": "{{prompt}}" } },
+                        "5": { "class_type": "WanVideoSample", "inputs": { "first_frame": "{{media:first}}" } },
+                        "7": { "class_type": "SaveVideo", "inputs": { "filename_prefix": "vm" } }
+                    }
+                },
+                "response": {
+                    "jobIdPath": "prompt_id",
+                    "statusPath": "*.status.status_str",
+                    "statusMap": { "success": "succeeded", "error": "failed" },
+                    "errorPath": "*.status.messages",
+                    "artifact": { "mode": "content", "endpoint": "/view",
+                                  "filenamePath": "*.outputs.*.videos.0" }
+                },
+                "media": { "input": "upload",
+                           "upload": { "endpoint": "/upload/image", "field": "image", "namePath": "name" } }
+            }
+        });
+
+        // Mock ComfyUI: upload -> /prompt -> {} (queued) -> self-keyed record
+        // -> the engine then builds the /view URL and streams the bytes.
+        let http = Arc::new(
+            StubHttp::new()
+                .queue_upload(200, json!({ "name": "first_frame.png", "subfolder": "", "type": "temp" }))
+                .queue_post(Ok((200, json!({ "prompt_id": "uuid-1" }))))
+                .queue_get(Ok((200, json!({})))) // queued — {} — wildcard finds nothing -> running
+                .queue_get(Ok((200, json!({
+                    "uuid-1": {
+                        "status": { "status_str": "success", "completed": true, "messages": [] },
+                        "outputs": { "7": { "videos": [
+                            { "filename": "vm_00001.mp4", "subfolder": "", "type": "output" }
+                        ] } }
+                    }
+                })))),
+        );
+        let engine = engine_with(db, media.clone(), http.clone(), [0, 0, 0]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut input = adapter_input(&media, spec);
+        input.upstream[0].primary = kf.to_string_lossy().into();
+        input.upstream[0].kind = "keyframe".into();
+
+        let out = engine
+            .run(&input, &cancel, &|_p| {}, &|_l| {})
+            .await
+            .expect("ComfyUI-class run must succeed end-to-end");
+
+        // Media-tree landing: video.mp4 + output.json under pipe/task.
+        let task_dir = media.join("pipe1").join("task1");
+        assert_eq!(out.local_path, task_dir.join("video.mp4").to_string_lossy().into_owned());
+        assert!(task_dir.join("video.mp4").is_file(), "artifact must land");
+        let out_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(task_dir.join("output.json")).unwrap()).unwrap();
+        assert_eq!(out_json["status"], "done");
+        assert_eq!(out_json["providerTaskId"], "uuid-1");
+
+        // The upload route was hit with the local keyframe; the create body
+        // carries the engine-side name, not the local path.
+        let up_calls = http.upload_calls.lock().unwrap();
+        assert!(up_calls.iter().any(|(u, f, n)| u.ends_with("/upload/image") && f == "image" && n == "first_frame.png"),
+            "upload must POST the local keyframe, got {up_calls:?}");
+        let bodies = http.posted_bodies.lock().unwrap();
+        assert!(bodies.iter().any(|b| b
+            .pointer("/prompt/5/inputs/first_frame")
+            .and_then(|v| v.as_str())
+            .map(|s| s == "first_frame.png")
+            .unwrap_or(false)),
+            "create graph must reference the engine-side name, got {bodies:?}");
+
+        // The engine built the dynamic /view URL from the record's filename
+        // value (type=output kept, empty subfolder omitted) and downloaded it.
+        let dls = http.download_urls.lock().unwrap();
+        assert!(
+            dls.iter().any(|u| u == "https://api.test/view?filename=vm_00001.mp4&type=output"),
+            "content download must target the resolved /view URL, got {dls:?}"
+        );
+        let _ = std::fs::remove_dir_all(&media);
+    }
+
+    /// B1 failure half: a self-keyed /history record that reports an error
+    /// status is a concrete failure (the wildcard reaches status_str='error'),
+    /// and the errorPath (the record's status.messages is a List[str]) is
+    /// surfaced via the `*.status.messages.0` first-error string.
+    #[tokio::test]
+    async fn b1_comfyui_history_error_status_is_a_concrete_failure() {
+        let (db, media) = db_with_slots("", "").await;
+        std::fs::create_dir_all(&media).unwrap();
+        let spec = json!({
+            "id": "ltx-video-2b", "kind": "video",
+            "endpoint": "/prompt", "sync": false, "requestFormat": "video-adapter",
+            "auth": "none",
+            "adapter": {
+                "create": { "endpoint": "/prompt" },
+                "poll": { "endpoint": "/history/{jobId}", "intervalSecs": 0 },
+                "payload": { "prompt": { "3": { "class_type": "WanVideoTextEncode", "inputs": { "text": "{{prompt}}" } } } },
+                "response": {
+                    "jobIdPath": "prompt_id", "statusPath": "*.status.status_str",
+                    "statusMap": { "success": "succeeded", "error": "failed" },
+                    "errorPath": "*.status.messages.0",
+                    "artifact": { "mode": "content", "endpoint": "/view", "filenamePath": "*.outputs.*.videos.0" }
+                },
+                "media": { "input": "url-only" }
+            }
+        });
+        let http = Arc::new(
+            StubHttp::new()
+                .queue_post(Ok((200, json!({ "prompt_id": "uuid-2" }))))
+                .queue_get(Ok((200, json!({
+                    "uuid-2": { "status": { "status_str": "error", "completed": false,
+                        "messages": ["Model not found: 'ltx2' in models folder", "at node 5"] },
+                        "outputs": {} }
+                })))),
+        );
+        let engine = engine_with(db, media.clone(), http.clone(), [0, 0, 0]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let input = adapter_input(&media, spec);
+        let err = engine
+            .run(&input, &cancel, &|_p| {}, &|_l| {})
+            .await
+            .expect_err("an error-status ComfyUI record must fail concretely");
+        // The FIRST message string is surfaced (not the whole record body).
+        assert!(err.contains("Model not found: 'ltx2'"), "first errorPath message must surface, got {err}");
+        assert!(!err.contains("at node 5"), "only messages[0] is the errorPath, got {err}");
         let _ = std::fs::remove_dir_all(&media);
     }
 

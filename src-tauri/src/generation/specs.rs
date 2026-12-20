@@ -118,6 +118,17 @@ pub struct AdapterArtifactWire {
     pub file_id_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_path: Option<String>,
+    /// content mode ONLY: wildcard path into the terminal poll body to the
+    /// DYNAMIC filename value (a bare string, or a {filename, subfolder?,
+    /// type?} object — the ComfyUI /view query shape). `*` descends the
+    /// single child at each level, which is how ComfyUI's self-keyed
+    /// `GET /history/{id}` record (`{ "<prompt_id>": { status, outputs } }`)
+    /// and its dynamic-node-id `outputs` map are reached. The value is fed
+    /// to `content_view_url` to build the fully-qualified /view URL. Generic:
+    /// any content-mode preset that streams bytes from a dynamic-filename
+    /// route declares `filenamePath` here; no transport code is vendor-specific.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

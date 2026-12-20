@@ -285,16 +285,32 @@ pub fn resolve_payload(template: &Value, p: &ResolvedParams) -> Result<Value, St
 
 // ── Response interpretation (dot paths; numeric segments index arrays) ─────
 
+/// Read a value at a dot path. Numeric segments index arrays. A `*`
+/// segment descends into the SINGLE child at that level — the first member
+/// of an object / the first element of an array. ComfyUI's `GET /history/{id}`
+/// is self-keyed: the finished record is wrapped under the dynamic prompt-id
+/// key (and its `outputs` map is keyed by dynamic node id), so a flat path
+/// can't name it. `*` is the generic "first child" descent: while the record
+/// is still `{}` (queued/running) the descent finds nothing and the caller
+/// treats the status as not-yet-terminal (running); when the record lands, the
+/// single-key descent reaches it. Multiple `*` segments are allowed.
 pub fn read_path<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
     let mut cur = v;
     for seg in path.split('.') {
         if seg.is_empty() {
             return None;
         }
-        cur = match cur {
-            Value::Object(m) => m.get(seg)?,
-            Value::Array(a) => a.get(seg.parse::<usize>().ok()?)?,
-            _ => return None,
+        cur = match seg {
+            "*" => match cur {
+                Value::Object(m) if !m.is_empty() => m.values().next()?,
+                Value::Array(a) if !a.is_empty() => &a[0],
+                _ => return None,
+            },
+            _ => match cur {
+                Value::Object(m) => m.get(seg)?,
+                Value::Array(a) => a.get(seg.parse::<usize>().ok()?)?,
+                _ => return None,
+            },
         };
     }
     Some(cur)
@@ -363,6 +379,72 @@ pub fn substitute(template: &str, job_id: &str, model: &str, file_id: &str) -> S
         .replace("{jobId}", job_id)
         .replace("{model}", model)
         .replace("{fileId}", file_id)
+}
+
+// ── Content (local /view-shaped) artifact URL builder ────────────────────────
+// ComfyUI-class local engines stream the artifact bytes from a /view route
+// whose `filename` query value is DYNAMIC (it lives under the self-keyed
+// history `outputs` map, so it is resolved per-run, not a static template).
+// `content_view_url` takes the resolved filename VALUE (a bare string, or a
+// {filename, subfolder?, type?} object — the ComfyUI /view query shape) and
+// builds the fully-qualified view URL. Generic: any content-mode preset that
+// streams bytes from a dynamic-filename route declares its filenamePath +
+// view endpoint in the catalog and rides this builder; no transport code is
+// ComfyUI-specific.
+pub fn content_view_url(view_base: &str, filename_value: &Value) -> Result<String, String> {
+    let (file, sub, ty) = match filename_value {
+        Value::String(s) if !s.is_empty() => (s.clone(), None, None),
+        Value::Object(m) => {
+            let f = m
+                .get("filename")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .ok_or_else(|| "view filename value has no non-empty 'filename'".to_string())?;
+            let s = m
+                .get("subfolder")
+                .and_then(|v| v.as_str())
+                .filter(|x| !x.is_empty())
+                .map(String::from);
+            let t = m
+                .get("type")
+                .and_then(|v| v.as_str())
+                .filter(|x| !x.is_empty())
+                .map(String::from);
+            (f, s, t)
+        }
+        _ => return Err("view filename value is neither a string nor a {filename} object".to_string()),
+    };
+    let mut q = vec![format!("filename={}", query_escape(&file))];
+    if let Some(s) = &sub {
+        q.push(format!("subfolder={}", query_escape(s)));
+    }
+    if let Some(t) = &ty {
+        q.push(format!("type={}", query_escape(t)));
+    }
+    // A view base may already carry its own query (e.g. "/view?type=output")
+    // — join with & so we never emit a second '?'.
+    let sep = if view_base.contains('?') { "&" } else { "?" };
+    Ok(format!("{}{}{}", view_base, sep, q.join("&")))
+}
+
+/// Percent-encode a query value (RFC-3986 unreserved set kept literal). ComfyUI
+/// filenames can carry `:` (blake3: asset hashes) and `/`-free subfolders must
+/// not inject path separators, so all non-unreserved bytes are %XX-encoded.
+fn query_escape(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                let _ = write!(out, "{}", b as char);
+            }
+            _ => {
+                let _ = write!(out, "%{:02X}", b);
+            }
+        }
+    }
+    out
 }
 
 /// Provider-reported cost + compute-time usage → the portable `cost` block
@@ -726,5 +808,91 @@ mod tests {
             substitute("/v1/files/retrieve?file_id={fileId}", "", "", "999"),
             "/v1/files/retrieve?file_id=999"
         );
+    }
+
+    // ── wildcard descent (`*` = single child; ComfyUI dynamic keys) ──
+
+    #[test]
+    fn wildcard_descends_single_key_object() {
+        // ComfyUI GET /history/{id} terminal body: the finished record is
+        // wrapped under the dynamic prompt-id key.
+        let body = json!({
+            "pid-1": {
+                "status": { "status_str": "success", "completed": true, "messages": [] },
+                "outputs": {}
+            }
+        });
+        assert_eq!(read_path(&body, "*.status.status_str"), Some(&json!("success")));
+        // While queued the body is {} — the descent finds nothing → the poll
+        // loop's "unknown status" = still running (not an error).
+        let queued = json!({});
+        assert_eq!(read_path(&queued, "*.status.status_str"), None);
+    }
+
+    #[test]
+    fn multi_wildcard_reaches_dynamic_node_outputs() {
+        // SaveVideo-shaped record: outputs keyed by dynamic node id, video
+        // entry is {filename, subfolder, type}.
+        let body = json!({
+            "pid-1": {
+                "status": { "status_str": "success", "completed": true, "messages": [] },
+                "outputs": {
+                    "10": { "videos": [ { "filename": "video_00001.mp4", "subfolder": "", "type": "output" } ] }
+                }
+            }
+        });
+        let v = read_path(&body, "*.outputs.*.videos.0").unwrap();
+        assert_eq!(v["filename"], "video_00001.mp4");
+        assert_eq!(v["type"], "output");
+    }
+
+    #[test]
+    fn wildcard_first_child_of_array_and_scalar_terminal_is_none() {
+        let arr = json!({ "a": [ { "x": 1 }, { "x": 2 } ] });
+        assert_eq!(read_path(&arr, "a.*.x"), Some(&json!(1)));
+        let scalar = json!({ "a": "leaf" });
+        assert_eq!(read_path(&scalar, "a.*.x"), None);
+        // A `*` over an EMPTY container also yields nothing (not an error).
+        assert_eq!(read_path(&json!({ "a": [] }), "a.*.x"), None);
+        assert_eq!(read_path(&json!({ "a": {} }), "a.*.x"), None);
+    }
+
+    // ── content (/view) artifact URL builder ──
+
+    #[test]
+    fn content_view_url_bare_string_filename() {
+        let url = content_view_url("http://127.0.0.1:8188/view", &json!("video_00001.mp4")).unwrap();
+        assert_eq!(url, "http://127.0.0.1:8188/view?filename=video_00001.mp4");
+    }
+
+    #[test]
+    fn content_view_url_object_form_omits_empty_subfolder_and_keeps_type() {
+        // The exact SaveVideo outputs.<node>.videos[0] entry: subfolder "" is
+        // ComfyUI's default (the server default) → omitted, not sent empty.
+        let v = json!({ "filename": "video_00001.mp4", "subfolder": "", "type": "output" });
+        let url = content_view_url("http://127.0.0.1:8188/view", &v).unwrap();
+        assert_eq!(url, "http://127.0.0.1:8188/view?filename=video_00001.mp4&type=output");
+    }
+
+    #[test]
+    fn content_view_url_object_form_with_subfolder() {
+        let v = json!({ "filename": "out/clip.mp4", "subfolder": "renders", "type": "output" });
+        let url = content_view_url("http://127.0.0.1:8188/view", &v).unwrap();
+        // The ':' in a blake3: asset hash must not leak a raw query separator.
+        assert_eq!(url, "http://127.0.0.1:8188/view?filename=out%2Fclip.mp4&subfolder=renders&type=output");
+    }
+
+    #[test]
+    fn content_view_url_appends_to_an_existing_query() {
+        let url = content_view_url("http://127.0.0.1:8188/view?type=output", &json!("a.mp4")).unwrap();
+        assert_eq!(url, "http://127.0.0.1:8188/view?type=output&filename=a.mp4");
+    }
+
+    #[test]
+    fn content_view_url_rejects_empty_or_malformed() {
+        assert!(content_view_url("http://v", &json!("")).is_err());
+        assert!(content_view_url("http://v", &json!({ "subfolder": "x" })).is_err());
+        assert!(content_view_url("http://v", &json!(42)).is_err());
+        assert!(content_view_url("http://v", &json!(null)).is_err());
     }
 }

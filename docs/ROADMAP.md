@@ -142,19 +142,52 @@ The ComfyUI-class workflow server is the concrete local image/video path and
 **must work validly for this release**. It fronts many models × presets, so
 the v0.7.12 scope is protocol correctness on the shared metrics:
 
-- [ ] **B1 — ComfyUI run is valid end-to-end** — create / poll / terminal
-      job protocol, artifact download + atomic-rename, media-tree landing; the
-      concrete config-error gates hold on the ComfyUI preset.
-- [ ] **B2 — Protocol on the common metrics** — the request/response wire
-      shape and the shared job metrics (progress, terminal status, cost/unit)
-      are stable and model/preset-agnostic; per-model/preset variance rides
-      the catalog, never the transport.
-- [ ] **B3 — Settings: keyless endpoint + health probe** for the ComfyUI
-      server (URL, probe, clear offline/error states distinct from provider
-      outages).
+**B1/B2/B3 shipped 2026-12-20 on `fix/upload-media-mode` (mock-proven, no live
+engine required — the owner does not probe local engines):**
+
+- [x] **B1 — ComfyUI run is valid end-to-end (transport level)** — the
+      reserved `LOCAL_VIDEO_ADAPTER` is now the REAL ComfyUI wire, grounded in
+      ComfyUI's own source (`server.py` + `execution.py`, fetched 2026-12-20):
+      `POST /prompt {prompt: graph} → {prompt_id}`; `GET /history/{id}` returns
+      `{}` while queued/running and, when finished, the record is **SELF-KEYED**
+      under the dynamic prompt-id (`{ "<id>": { status: { status_str, completed,
+      messages }, outputs: { "<node>": { videos: [{filename, subfolder, type}] } } }`);
+      `GET /view?filename=…&subfolder=…&type=…` streams the bytes. Two GENERIC
+      transport primitives were added (no vendor-specific code in the engine):
+      a `*` "single-child" wildcard in the adapter dot-paths (descends one dynamic
+      key level — the history record + the dynamic node-id `outputs` map), and a
+      `content` artifact `filenamePath` → `content_view_url` builder for the
+      dynamic `/view` URL. Proven WITHOUT a live engine by two mock-ComfyUI
+      tests through the REAL `run_video_adapter` (`b1_comfyui_class_protocol_is_
+      valid_end_to_end` + the error-status half): upload-media swap → `/prompt` →
+      self-keyed `/history` poll (queued `{}` = still running, terminal record =
+      success/error) → dynamic `/view` download → media-tree + `output.json`
+      landing. The per-preset WORKFLOW GRAPH (node ids + class types) remains
+      the Tier-B slice — the transport proves the protocol; the graph is preset
+      data. The owner's single live run on a real engine flips the rows
+      `pending` → live-verified (F-style, no mocks shipped).
+- [x] **B2 — Protocol on the common metrics** — progress/terminal/cost ride
+      the SAME shared `VideoAdapterSpecWire` as every cloud adapter (the
+      re-scope rule: per-model/preset variance rides the catalog, never the
+      transport). ComfyUI adds nothing to the transport beyond the two
+      generic primitives above; its variance (graph payload, `/view` filename
+      path, upload route) is catalog data.
+- [x] **B3 — Settings: keyless endpoint + health probe** — the `local-video`
+      preset is keyless (`auth: "none"`) and its health route is the kind-aware
+      `pingPath.video = /system_stats` (ComfyUI's public device/queue JSON, no
+      auth), wired through `ProviderCard`'s `testProvider({pingPath, auth,
+      transport})`. The probe plan is a pure unit-tested seam
+      (`resolve_probe_plan` in `commands/settings.rs`): keyless + `/system_stats`
+      = a bare GET that sends NO key header (a `none` scheme never leaks a
+      present key), and `describe_provider_status` already splits
+      transport-offline (`None` = "cannot reach") from server-up incl. 5xx
+      (`Some(code)` = reachable) — distinct from provider outages. Verified by
+      `keyless_local_probe_plan_is_a_bare_get_with_no_key`.
 - *Deferred to a later release:* full local-text abstraction (Ollama / LM
-      Studio / llama.cpp), hardware-aware catalog + capability limits,
-      sync-vs-queue-polled generation semantics.
+      Studio / llama.cpp), hardware-aware catalog + capability limits, and the
+      per-preset ComfyUI WORKFLOW GRAPH templates (node ids / class types /
+      input links — the Tier-B slice; the transport is proven, the graph data
+      ships per-preset when a preset owner verifies it live).
 
 ### Backlog (carried, not leading)
 
