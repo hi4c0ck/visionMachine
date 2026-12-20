@@ -117,6 +117,28 @@ export const AGNES_PRESET: PresetSpec = {
       supportsSeed: true,
       media: { modes: ['keyframes', 'reference'], dual: true,
                maxKeyframes: 2, maxRefs: 8, maxAudios: 3, maxVideos: 1 } },
+    // Agnes Video 3.0 Preview (docs fetched 2026-12-20): next-gen text-to-video
+    // at native 1080P, $0.08/s, Agent-Plan priority access. t2v-only today
+    // (mode:"text"); i2v / multi-asset reference + full 3.0 GA are announced
+    // for later. Wire-compatible with the video-job-seconds route (POST /v1/videos
+    // + /agnesapi poll). Max clip 15 s is public-confirmed; the minimum is a
+    // family assumption (4 s, matching the 2.5 series) — live-verify on first
+    // run. pending:true until owner live-verifies. frameGrid stays the app
+    // default (8n+1): a seconds model rides the seconds gate, not a custom cadence.
+    { id: 'agnes-video-3.0-preview', kind: 'video', label: 'Agnes Video 3.0 Preview',
+      endpoint: '/v1/videos', sync: false,
+      capabilities: { modes: ['t2v'] }, // source: docs mode "text" — t2v-only
+      pollEndpoint: '/agnesapi?video_id={videoId}&model_name=agnes-video-3.0-preview',
+      requestFormat: 'video-job-seconds',
+      limits: { seconds: [4, 15],
+                resolutions: ['1080P'],
+                sizeMap: { '480p': '1080P', '720p': '1080P', '1080p': '1080P' } },
+      pending: true,
+      media: { modes: ['text'] },
+      pricing: { unit: 'per-video-second', currency: 'USD',
+                 source: 'https://agnes-ai.com/en/docs/agnes-video-30-preview',
+                 rates: { base: 0.08 }, verifiedAt: '2026-12-20',
+                 note: 'list $0.08/s @1080P; Agent Plan priority access; t2v-only preview, i2v/multi-asset announced for later' } },
   ],
 };
 
@@ -766,7 +788,9 @@ export const FAL_PRESET: PresetSpec = {
       endpoint: '/fal-ai/wan/v2.2-a14b/text-to-video', sync: false,
       capabilities: { modes: ['t2v'] }, // source: endpoint text-to-video
       requestFormat: 'video-adapter',
-      limits: {}, pending: true,
+      // Frame cap: Wan 2.2 A14B 81-frame "best results" length (Wan-AI HF
+      // model card, public). fps/seconds stay unverified-live for the fal route.
+      limits: { maxFrames: 81 }, pending: true,
       adapterPayload: { prompt: '{{prompt}}' },
       pricing: { unit: 'per-video-second', currency: 'USD',
                  source: 'https://fal.ai/models/fal-ai/wan/v2.2-a14b/text-to-video',
@@ -778,7 +802,9 @@ export const FAL_PRESET: PresetSpec = {
       endpoint: '/fal-ai/wan/v2.2-a14b/image-to-video', sync: false,
       capabilities: { modes: ['i2v'] }, // source: endpoint image-to-video
       requestFormat: 'video-adapter',
-      limits: {}, pending: true, media: { modes: ['keyframes'], maxKeyframes: 1 },
+      // Frame cap: Wan 2.2 A14B 81-frame "best results" length (public model
+      // card). fps/seconds unverified-live for the fal route.
+      limits: { maxFrames: 81 }, pending: true, media: { modes: ['keyframes'], maxKeyframes: 1 },
       adapterPayload: { prompt: '{{prompt}}', image_url: '{{media:first}}' },
       pricing: { unit: 'per-video-second', currency: 'USD',
                  source: 'https://fal.ai/models/fal-ai/wan/v2.2-a14b/image-to-video',
@@ -790,10 +816,21 @@ export const FAL_PRESET: PresetSpec = {
       endpoint: '/fal-ai/veo3.1/fast/image-to-video', sync: false,
       capabilities: { modes: ['i2v'] }, // source: endpoint image-to-video
       requestFormat: 'video-adapter',
-      limits: {}, pending: true, media: { modes: ['keyframes'], maxKeyframes: 1 },
-      adapterPayload: { prompt: '{{prompt}}', image_url: '{{media:first}}' },
-      pricing: { unit: 'per-video-second', currency: 'USD', source: 'https://fal.ai/models',
-                 verifiedAt: null, note: 'id + schema + rates live-verify' } },
+      // fal llms.txt input schema (public, fetched 2026-12-20): duration is a
+      // discrete 4s/6s/8s enum (default 8s), 720p/1080p (4k tier separate),
+      // aspect 16:9 or 9:16 only. The {{seconds:enum}} token + "s" suffix
+      // yields the "4s"/"6s"/"8s" wire values.
+      limits: { seconds: [4, 8], secondsEnum: [4, 6, 8],
+                resolutions: ['720p', '1080p'],
+                sizeMap: { '480p': '720p', '720p': '720p', '1080p': '1080p' },
+                ratios: ['16:9', '9:16'],
+                ratioMap: { horizontal: '16:9', vertical: '9:16', square: '16:9' } },
+      pending: true, media: { modes: ['keyframes'], maxKeyframes: 1 },
+      adapterPayload: { prompt: '{{prompt}}', image_url: '{{media:first}}',
+                        duration: '{{seconds:enum}}s' },
+      pricing: { unit: 'per-video-second', currency: 'USD', source: 'https://fal.ai/models/fal-ai/veo3.1/fast/image-to-video',
+                 rates: { '720p': 0.10, '1080p': 0.15, base: 0.10 }, verifiedAt: '2026-12-20',
+                 note: 'fal llms.txt: $0.10/s no-audio / $0.15/s with-audio at 720p/1080p; 4k tier $0.30/s not in limits' } },
     // fal hosts MiniMax H3 Max (fal.ai/pricing 2026-11-21: $0.05/s; turbo
     // $0.025/s). h3-max caps are DOC-SOURCED (fal public API-reference page,
     // fetched 2026-11-22, no auth): duration 5-15 s (default 5); resolution
@@ -837,11 +874,19 @@ export const FAL_PRESET: PresetSpec = {
       endpoint: '/minimax/h3-max-turbo/image-to-video', sync: false,
       capabilities: { modes: ['i2v'] }, // source: endpoint image-to-video
       requestFormat: 'video-adapter',
-      limits: {}, pending: true, media: { modes: ['keyframes'], maxKeyframes: 1 },
-      adapterPayload: { prompt: '{{prompt}}', image_url: '{{media:first}}', duration: '{{seconds:int}}' },
-      pricing: { unit: 'per-video-second', currency: 'USD', source: 'https://fal.ai/pricing',
-                 rates: { base: 0.025 }, verifiedAt: '2026-11-21',
-                 note: 'public pages only; per-model live pricing needs a key (probed public paths 404, 2026-11-22)' } },
+      // fal llms.txt input schema (public, fetched 2026-12-20): duration
+      // 0.92-15 s (default 5), resolution 480P/768P/1080P (1080P = latent
+      // refinement of a native 768P source); i2v canvas follows the input
+      // image but a `resolution` param is still accepted.
+      limits: { seconds: [2, 15],
+                resolutions: ['480P', '768P', '1080P'],
+                sizeMap: { '480p': '480P', '720p': '768P', '1080p': '1080P' } },
+      pending: true, media: { modes: ['keyframes'], maxKeyframes: 1 },
+      adapterPayload: { prompt: '{{prompt}}', image_url: '{{media:first}}', duration: '{{seconds:int}}',
+                        resolution: '{{size}}' },
+      pricing: { unit: 'per-video-second', currency: 'USD', source: 'https://fal.ai/models/minimax/h3-max-turbo/image-to-video',
+                 rates: { '480p': 0.025, '768p': 0.04, '1080p': 0.08, base: 0.025 }, verifiedAt: '2026-12-20',
+                 note: 'fal llms.txt: $0.025/0.04/0.08 per s at 480P/768P/1080P' } },
   ],
 };
 
@@ -1025,6 +1070,53 @@ export const KLING_PRESET: PresetSpec = {
       pricing: { unit: 'per-unit', currency: 'units', source: 'https://kling.ai/dev/pricing',
                  rates: { usdPerUnit: 0.14 }, verifiedAt: '2026-11-21',
                  note: 'provider reports final_unit_deduction; video 1 Unit = $0.14 LIST' } },
+    // Kling 4.5 (Kuaishou 2026-12 flagship — the hyped tier). The 4.5-SPECIFIC
+    // caps and list price were NOT public-verified as of 2026-12-20: the
+    // kling.ai developer docs are JS-gated and the fal kling v4.5 endpoint 404s
+    // (checked 2026-12-20). So the limits below are the confirmed Kling 4.x
+    // FAMILY public envelope (Replicate public, fetched 2026-12-20: 3-30 s, up
+    // to 1080p; 4.0 Flash 3-20 s 720p at $0.094/s text/image/first-frame and
+    // $0.063/s with any video input) used as a SAFE SUPERSET guard, and the
+    // row ships pending:true (D1: no mocks) — it stays out of generation until
+    // the owner live-verifies the 4.5-specific wire + rates, then this comment
+    // is replaced with the verified numbers.
+    { id: 'kling-v4-5', kind: 'video', label: 'Kling 4.5 (image-to-video, flagship)',
+      endpoint: '/v1/videos/image2video', sync: false, requestFormat: 'video-adapter',
+      capabilities: { modes: ['i2v'] }, // source: Kling 4.x i2v family endpoint
+      limits: { seconds: [3, 30],
+                resolutions: ['720p', '1080p'],
+                sizeMap: { '480p': '720p', '720p': '720p', '1080p': '1080p' },
+                ratios: ['16:9', '9:16', '1:1', '21:9'],
+                ratioMap: { horizontal: '16:9', vertical: '9:16', square: '1:1' } },
+      pending: true, media: { modes: ['keyframes'], maxKeyframes: 2 },
+      adapterPayload: {
+        model_name: '{{model}}', prompt: '{{prompt}}',
+        duration: '{{seconds:int}}', mode: 'pro', aspect_ratio: '{{ratio}}',
+        image: '{{media:first}}', image_tail: '{{media:last}}',
+      },
+      pricing: { unit: 'per-video-second', currency: 'USD', source: 'https://replicate.com/kwaivgi/kling-v4-flash',
+                 rates: { '720p': 0.094, base: 0.094 }, verifiedAt: '2026-12-20',
+                 note: '4.5-specific rate unverified (kling docs JS-gated 2026-12-20); rate quoted is the confirmed Kling 4.0-flash 720p list $0.094/s text/image, $0.063/s with video input — re-verify on live' } },
+    { id: 'kling-v4-5-t2v', kind: 'video', label: 'Kling 4.5 (text-to-video, flagship)',
+      endpoint: '/v1/videos/text2video', sync: false, requestFormat: 'video-adapter',
+      capabilities: { modes: ['t2v'] }, // source: Kling 4.x t2v family endpoint
+      limits: { seconds: [3, 30],
+                resolutions: ['720p', '1080p'],
+                sizeMap: { '480p': '720p', '720p': '720p', '1080p': '1080p' },
+                ratios: ['16:9', '9:16', '1:1', '21:9'],
+                ratioMap: { horizontal: '16:9', vertical: '9:16', square: '1:1' } },
+      pending: true,
+      adapterOverrides: {
+        create: { endpoint: '/v1/videos/text2video' },
+        poll: { endpoint: '/v1/videos/text2video/{jobId}' },
+      },
+      adapterPayload: {
+        model_name: 'kling-v4-5', prompt: '{{prompt}}',
+        duration: '{{seconds:int}}', mode: 'pro', aspect_ratio: '{{ratio}}',
+      },
+      pricing: { unit: 'per-video-second', currency: 'USD', source: 'https://replicate.com/kwaivgi/kling-v4-flash',
+                 rates: { '720p': 0.094, base: 0.094 }, verifiedAt: '2026-12-20',
+                 note: '4.5-specific rate unverified; quoted = confirmed Kling 4.0-flash 720p list $0.094/s — re-verify on live' } },
   ],
 };
 
@@ -1121,7 +1213,11 @@ export const MINIMAX_PRESET: PresetSpec = {
     { id: 'MiniMax-H3', kind: 'video', label: 'H3 (t2v)',
       endpoint: '/v1/video_generation', sync: false, requestFormat: 'video-adapter',
       capabilities: { modes: ['t2v'] }, // source: no media descriptor — t2v
-      limits: { resolutions: ['768P', '2K'],
+      // MiniMax official docs (fetched 2026-12-20): MiniMax-H3 outputs 768P/2K,
+      // 4-15 s, integer seconds only. The seconds gate bounds our pipe length
+      // before the {{seconds:int}} token reaches the wire.
+      limits: { seconds: [4, 15],
+                resolutions: ['768P', '2K'],
                 sizeMap: { '480p': '768P', '720p': '768P', '1080p': '2K' } },
       pending: true,
       adapterPayload: { model: '{{model}}', prompt: '{{prompt}}',
@@ -1132,7 +1228,10 @@ export const MINIMAX_PRESET: PresetSpec = {
     { id: 'MiniMax-H3-i2v', kind: 'video', label: 'H3 (i2v)',
       endpoint: '/v1/video_generation', sync: false, requestFormat: 'video-adapter',
       capabilities: { modes: ['i2v'] }, // source: id -i2v + media.modes ['keyframes']
-      limits: { resolutions: ['768P', '2K'],
+      // MiniMax official docs (fetched 2026-12-20): H3 outputs 768P/2K, 4-15 s
+      // integer. Same seconds gate as the t2v H3 row.
+      limits: { seconds: [4, 15],
+                resolutions: ['768P', '2K'],
                 sizeMap: { '480p': '768P', '720p': '768P', '1080p': '2K' } },
       pending: true, media: { modes: ['keyframes'], maxKeyframes: 1 },
       adapterPayload: { model: '{{model}}', prompt: '{{prompt}}',
@@ -1144,7 +1243,9 @@ export const MINIMAX_PRESET: PresetSpec = {
     { id: 'MiniMax-H3-Highspeed', kind: 'video', label: 'H3 Highspeed (t2v)',
       endpoint: '/v1/video_generation', sync: false, requestFormat: 'video-adapter',
       capabilities: { modes: ['t2v'] }, // source: no media descriptor — t2v
-      limits: { resolutions: ['480P', '768P'],
+      // H3 family duration gate (MiniMax docs 2026-12-20): 4-15 s integer.
+      limits: { seconds: [4, 15],
+                resolutions: ['480P', '768P'],
                 sizeMap: { '480p': '480P', '720p': '768P' } },
       pending: true,
       adapterPayload: { model: '{{model}}', prompt: '{{prompt}}',
@@ -1155,7 +1256,9 @@ export const MINIMAX_PRESET: PresetSpec = {
     { id: 'MiniMax-H3-Lite', kind: 'video', label: 'H3 Lite (t2v)',
       endpoint: '/v1/video_generation', sync: false, requestFormat: 'video-adapter',
       capabilities: { modes: ['t2v'] }, // source: no media descriptor — t2v
-      limits: { resolutions: ['480P', '768P'],
+      // H3 family duration gate (MiniMax docs 2026-12-20): 4-15 s integer.
+      limits: { seconds: [4, 15],
+                resolutions: ['480P', '768P'],
                 sizeMap: { '480p': '480P', '720p': '768P' } },
       pending: true,
       adapterPayload: { model: '{{model}}', prompt: '{{prompt}}',
@@ -1166,7 +1269,9 @@ export const MINIMAX_PRESET: PresetSpec = {
     { id: 'MiniMax-H3-Max', kind: 'video', label: 'H3 Max (t2v, multi-asset)',
       endpoint: '/v1/video_generation', sync: false, requestFormat: 'video-adapter',
       capabilities: { modes: ['t2v'] }, // source: no media descriptor — t2v
-      limits: { resolutions: ['480P', '768P'],
+      // H3 family duration gate (MiniMax docs 2026-12-20): 4-15 s integer.
+      limits: { seconds: [4, 15],
+                resolutions: ['480P', '768P'],
                 sizeMap: { '480p': '480P', '720p': '768P' } },
       pending: true,
       adapterPayload: { model: '{{model}}', prompt: '{{prompt}}',

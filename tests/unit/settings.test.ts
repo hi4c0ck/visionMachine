@@ -373,18 +373,23 @@ describe('catalog', () => {
   });
 
   it('filters models by kind', () => {
-    // The legacy V2.0 video model was removed (P1-7): the video list is now
-    // the 2.5-flash generable default + the paid 2.5 generable tier (read-only
-    // lifted, Q3 unlock).
+    // The legacy V2.0 video model was removed (P1-7): the video list is the
+    // 2.5-flash generable default + the paid 2.5 generable tier (read-only
+    // lifted, Q3 unlock) + the 3.0-preview t2v row (pending until live-verified).
     expect(modelsFor(AGNES_PRESET, 'video').map((m) => m.id)).toEqual([
       'agnes-video-2.5-flash',
       'agnes-video-2.5',
+      'agnes-video-3.0-preview',
     ]);
     expect(modelsFor(CUSTOM_PRESET, 'text').map((m) => m.id)).toEqual(['custom-text']);
   });
 
   it('ships concrete Agnes specs — the P2 placeholders are filled', () => {
-    expect(AGNES_PRESET.models.every((m: ModelSpec) => !m.pending)).toBe(true);
+    // Production Agnes models are concrete (non-pending); the 3.0-preview is
+    // the single pending exception, gated until the owner live-verifies it.
+    const prodAgnes = AGNES_PRESET.models.filter((m: ModelSpec) => m.id !== 'agnes-video-3.0-preview');
+    expect(prodAgnes.every((m) => !m.pending)).toBe(true);
+    expect(getModel(AGNES_PRESET, 'agnes-video-3.0-preview')?.pending).toBe(true);
     const cv = getModel(CUSTOM_PRESET, 'custom-video');
     expect(cv?.pending).toBe(true); // custom async video shape still unknown
     expect(getModel(CUSTOM_PRESET, 'custom-text')?.pending).toBeFalsy();

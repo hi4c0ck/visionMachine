@@ -57,8 +57,12 @@ describe('expanded catalog', () => {
 				expect(m.adapterPayload, `${id}/${m.id} payload`).toBeDefined();
 			}
 		}
-		// Agnes models are NOT pending (production path untouched).
-		expect(AGNES_PRESET.models.every((m) => !m.pending)).toBe(true);
+		// Agnes production models are NOT pending (the free 2.5-flash default +
+		// the generable paid 2.5 tier). The 3.0-preview t2v row is the single
+		// pending exception, gated until the owner live-verifies it (D1: no mocks).
+		const agnesProd = AGNES_PRESET.models.filter((m) => m.id !== 'agnes-video-3.0-preview');
+		expect(agnesProd.every((m) => !m.pending)).toBe(true);
+		expect(getModel(AGNES_PRESET, 'agnes-video-3.0-preview')?.pending).toBe(true);
 	});
 
 	it('free-form presets carry the flag + model listing surface', () => {
