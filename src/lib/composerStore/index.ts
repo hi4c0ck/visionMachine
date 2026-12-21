@@ -734,7 +734,15 @@ class ComposerStoreImpl implements ComposerStore {
    *  composer row. null clears the sidecar (an untouched session). */
   async setFinalCut(sessionId: string, cut: SessionFinalCut | null): Promise<ServiceResult> {
     const session = this.resolveSession(sessionId);
-    session.sessionFinalCut = cut;
+    // The Cut-tab hands us its live Svelte `$state` sidecar (a reactive
+    // proxy). structuredClone (used by recordHistory → notifyUpdate) cannot
+    // clone a proxy, so a raw pass-through crashed "add track" / any commit
+    // the moment history recorded the session. The sidecar is pure JSON data
+    // (ranges / transitions / sound lanes + numbers/strings), so a lossless
+    // JSON round-trip strips the proxy wrapper and stores a plain object the
+    // clone path can copy. null stays null (an untouched session).
+    session.sessionFinalCut =
+      cut === null ? null : (JSON.parse(JSON.stringify(cut)) as SessionFinalCut);
     this.notifyUpdate(sessionId);
     return { errors: [] };
   }
