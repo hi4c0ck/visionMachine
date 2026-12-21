@@ -5,6 +5,7 @@
 	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, FinalCutRange, SessionFinalCut } from '$types';
 	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { invoke } from '@tauri-apps/api/core';
+	import { toMediaUrl } from '$lib/mediaUrl';
 	import ChromeIcon from './ChromeIcon.svelte';
 
 	let {
@@ -178,6 +179,23 @@
 		tracks = tracks.map((t) => (t.id === id ? { ...t, ...patch } : t));
 		commit();
 	}
+	// Bound a source in/out edit to the file's decoded duration and keep in <
+	// out when both are explicit (0 out = run to the file end). Without this
+	// the two range inputs were unbounded dead numbers before a file decoded,
+	// which is why "the track ranges couldn't be set".
+	function setSrcEdge(id: string, edge: 'in' | 'out', raw: number) {
+		const t = tracks.find((x) => x.id === id);
+		if (!t) return;
+		const ceil = durOf(t) ?? Infinity;
+		let v = Number.isFinite(raw) ? raw : (edge === 'in' ? (t.srcInSec ?? 0) : (t.srcOutSec ?? 0));
+		v = Math.max(0, Math.min(ceil, v));
+		const patch: Partial<FinalCutTrack> = {};
+		patch[edge === 'in' ? 'srcInSec' : 'srcOutSec'] = Math.round(v * 10) / 10;
+		if (edge === 'in' && (t.srcOutSec ?? 0) > 0 && patch.srcInSec! >= t.srcOutSec!) {
+			patch.srcInSec = Math.max(0, Math.round((t.srcOutSec! - 0.1) * 10) / 10);
+		}
+		patchTrack(id, patch);
+	}
 
 	// Pick an audio file for an added track (source-range model: the file is
 	// the source, a SELECTED range of it is placed on the master). The picked
@@ -333,11 +351,39 @@
 		}
 	});
 
-	const THUMBS = [
-		'linear-gradient(140deg,#3a2f3a,#5a4a52)',
-		'linear-gradient(140deg,#24333a,#3a4f55)',
-		'linear-gradient(140deg,#33302a,#544e42)',
-	];
+	// Real shot media per pipe: the generated clip (lastGeneration.videoPath),
+	// else the first keyframe's generated preview. Resolved to a media:// URL
+	// so the compose row shows the ACTUAL shot, never a placeholder gradient.
+	const mediaSrcFor = (p: PipeRow): { kind: 'video' | 'image'; path: string } | null => {
+		const clip = p.lastGeneration?.videoPath;
+		if (clip) return { kind: 'video', path: clip };
+		const kf0 = p.keyframes[0];
+		const img = kf0?.previewLocalPath || kf0?.previewRemoteUrl;
+		if (img) return { kind: 'image', path: img };
+		return null;
+	};
+	let mediaUrls = $state<Record<string, { kind: 'video' | 'image'; url: string }>>({});
+	$effect(() => {
+		let cancelled = false;
+		const jobs = rows
+			.map((r) => ({ id: r.pipe.id, src: mediaSrcFor(r.pipe) }))
+			.filter((x): x is { id: string; src: { kind: 'video' | 'image'; path: string } } => !!x.src);
+		void Promise.all(
+			jobs.map(async ({ id, src }) => {
+				const url = await toMediaUrl(src.path, { variant: 'preview' });
+				if (!cancelled && url) mediaUrls = { ...mediaUrls, [id]: { kind: src.kind, url } };
+			}),
+		);
+		return () => {
+			cancelled = true;
+		};
+	});
+	const mediaOf = (id: string) => mediaUrls[id];
+	// A track's decoded source duration — the bound for the in/out range inputs.
+	const durOf = (t: FinalCutTrack): number | null => {
+		const w = wave[t.id];
+		return w && !w.loading && w.duration > 0 ? w.duration : null;
+	};
 </script>
 
 <div class="cut-panel">
@@ -371,7 +417,14 @@
 					}
 				}}
 			>
-				<div class="cut-thumb" style="background:{THUMBS[i % THUMBS.length]}">
+				<div class="cut-thumb" data-shot={r.pipe.id}>
+					{#if mediaOf(r.pipe.id)?.kind === 'video'}
+						<video class="cut-shot" src={mediaOf(r.pipe.id)!.url} muted playsinline preload="metadata" tabindex="-1" aria-hidden="true"></video>
+					{:else if mediaOf(r.pipe.id)?.kind === 'image'}
+						<img class="cut-shot" src={mediaOf(r.pipe.id)!.url} alt="" loading="lazy" />
+					{:else}
+						<span class="cut-noshot">no shot yet</span>
+					{/if}
 					<span class="cut-ftag mono">P{i + 1}</span>
 				</div>
 				<div class="cut-main">
@@ -543,7 +596,8 @@
 							class="cut-inp mono"
 							type="number" min="0" step="0.1" value={t.srcInSec ?? 0}
 							aria-label="Source in (s)"
-							onchange={(e) => patchTrack(t.id, { srcInSec: Number((e.currentTarget as HTMLInputElement).value) })}
+							onchange={(e) =>
+								setSrcEdge(t.id, 'in', Number((e.currentTarget as HTMLInputElement).value))}
 						/>
 						s –
 						<input
@@ -551,9 +605,10 @@
 							type="number" min="0" step="0.1" value={t.srcOutSec ?? 0}
 							placeholder="whole"
 							aria-label="Source out (s, 0 = whole file)"
-							onchange={(e) => patchTrack(t.id, { srcOutSec: Number((e.currentTarget as HTMLInputElement).value) })}
+							onchange={(e) =>
+								setSrcEdge(t.id, 'out', Number((e.currentTarget as HTMLInputElement).value))}
 						/>
-						s of {wave[t.id]?.duration ? wave[t.id]!.duration.toFixed(1) : '—'}s file
+						s of {durOf(t) != null ? durOf(t)!.toFixed(1) : (wave[t.id]?.duration ? wave[t.id]!.duration.toFixed(1) : '—')}s file
 					</span>
 				</div>
 			{/each}
@@ -626,6 +681,28 @@
 		flex: none;
 		border: 1px solid var(--border);
 		position: relative;
+		overflow: hidden;
+		background: var(--bg-elevated);
+	}
+	.cut-shot {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		pointer-events: none;
+	}
+	.cut-noshot {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 9px;
+		letter-spacing: .06em;
+		color: var(--text-muted);
+		background:
+			repeating-linear-gradient(45deg, transparent, transparent 6px, rgba(255,255,255,.03) 6px, rgba(255,255,255,.03) 12px);
 	}
 	.cut-ftag {
 		position: absolute;
