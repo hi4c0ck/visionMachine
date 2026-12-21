@@ -563,6 +563,8 @@ pub fn run() {
             commands::sessions::duplicate_session,
             commands::composer::get_composer,
             commands::composer::save_composer,
+            commands::composer::get_final_cut,
+            commands::composer::save_final_cut,
             commands::director::director_run_flow,
             commands::director::director_list_flows,
             commands::director::director_load_flow,

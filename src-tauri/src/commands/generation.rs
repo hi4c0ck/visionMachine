@@ -2498,6 +2498,22 @@ pub async fn read_audio_peaks(
     if path.is_empty() {
         return Err("no audio path given".into());
     }
+    // Media-root guard (the same check as read_media_file): the waveform is
+    // decoded only for a file that is already inside a known media tree — i.e.
+    // the session-audio copy registered by copy_audio_to_session. Never an
+    // arbitrary filesystem path.
+    let requested = std::path::PathBuf::from(&path);
+    let inside_root = {
+        let db = &state.db.lock().await;
+        let roots = media_roots(db).await;
+        roots.iter().any(|root| requested.starts_with(root))
+    };
+    if !inside_root {
+        return Err(format!("path not inside a known media root: {path}"));
+    }
+    if !requested.is_file() {
+        return Err(format!("audio file not found: {path}"));
+    }
     let buckets = (input.buckets.clamp(24, 1000)).max(24) as usize;
 
     // The decode is CPU-bound; run it off the async runtime so a long file

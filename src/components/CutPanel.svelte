@@ -3,7 +3,6 @@
 	// existing compose engine. Ranges/transitions/gains/tracks are local
 	// editor state; rendering/persistence lands with the audio rework (C6).
 	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, FinalCutRange, SessionFinalCut } from '$types';
-	import { setFinalCut } from '$lib/composerStore';
 	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { invoke } from '@tauri-apps/api/core';
 	import ChromeIcon from './ChromeIcon.svelte';
@@ -32,10 +31,14 @@
 		}))
 	);
 
-	// ── Editor state, now seeded from + written back to the persisted
-	//    final-cut sidecar (session.sessionFinalCut). The local $state is the
-	//    live editor surface; `commit()` mirrors it up so a restart re-loads
-	//    exactly what the owner arranged (ranges / transitions / sound lanes).
+	// ── Editor state. The cut is a SEPARATE session slice — its own
+	//    composers.final_cut_json column, loaded via get_final_cut on a session
+	//    switch and written back via save_final_cut on commit. It never enters
+	//    the shared session store or the undo/redo history (which
+	//    structuredClone can't carry a Svelte proxy), so there is nothing to
+	//    clobber. The local $state is the live editor surface, and "what the
+	//    owner arranged" (ranges / transitions / sound lanes) survives a
+	//    restart through that slice.
 	let selectedIdx = $state(0);
 	let ranges = $state<Record<string, { in: number; out: number }>>({});
 	let transitions = $state<Record<string, FinalCutTransition>>({});
@@ -81,8 +84,9 @@
 		})();
 	}
 	// Re-seed the editor once per session identity (a new session or the first
-	// sidecar load), never on every write (that would clobber in-flight edits
-	// and drop focus). sessionFinalCut may arrive a tick after the session.
+	// Load the slice (get_final_cut) once per session identity (a new session
+	// or the first load), never on every write (that would clobber in-flight
+	// edits and drop focus). The fetch is async and deduped per session id.
 	let seededFor = $state<string | null>(null);
 
 	const CROSSFADE_F = 12;
@@ -261,9 +265,18 @@
 		return `<svg class='wave' width='${WAVE_W}' height='${H}' viewBox='0 0 ${WAVE_W} ${H}' preserveAspectRatio='none' aria-hidden='true'><line x1='0' y1='${mid}' x2='${WAVE_W}' y2='${mid}' stroke='var(--border-light,#3a3a4a)' stroke-dasharray='2 3'/>${body}</svg>`;
 	}
 
-	// ── Persist: mirror the editor into the session's final-cut sidecar. ────
+	// ── Persist: the Cut is a SEPARATE session slice — its own
+	//    composers.final_cut_json column, written through save_final_cut,
+	//    NEVER through the shared session store / undo-redo history (whose
+	//    structuredClone can't carry a live Svelte proxy). commit() mirrors the
+	//    editor down; a restart re-loads it via get_final_cut.
+	let commitTimer: ReturnType<typeof setTimeout> | undefined;
 	function commit() {
-		if (!session?.id) return;
+		const sid = session?.id;
+		if (!sid) return;
+		// Freeze the sidecar NOW (plain data, before a later session switch can
+		// mutate the reactive editor state) so the debounced flush always writes
+		// the session that triggered it, not a switched-to one.
 		const rangesArr: FinalCutRange[] = rows.map((r) => {
 			const rg = rangeOf(r.pipe);
 			return { pipeId: r.pipe.id, in: rg.in, out: rg.out };
@@ -275,12 +288,24 @@
 			ranges: rangesArr,
 			transitions: transArr,
 			originalGainDb: origGain,
-			tracks,
+			tracks: tracks.map((t) => ({ ...t })),
 		};
-		void setFinalCut(session.id, sidecar);
+		if (commitTimer) clearTimeout(commitTimer);
+		// Debounce: a gain/slicer drag fires many oninput ticks; collapse them
+		// into one DB write. invoke serializes args through JSON, so the
+		// (possibly proxy-derived) sidecar crosses cleanly to the backend — no
+		// structuredClone.
+		commitTimer = setTimeout(() => {
+			void invoke('save_final_cut', { input: { session_id: sid, cut: sidecar } });
+		}, 250);
 	}
-	function seedFromSession() {
-		const fc = session?.sessionFinalCut;
+	async function loadCut() {
+		const id = session?.id;
+		if (!id) return;
+		const fc = await invoke<SessionFinalCut | null>('get_final_cut', { sessionId: id });
+		// The session may have switched while the fetch was in flight — only
+		// apply to the session we actually loaded.
+		if (id !== session?.id) return;
 		ranges = {};
 		transitions = {};
 		tracks = [];
@@ -298,13 +323,13 @@
 		}
 	}
 
-	// Re-seed the editor once per session identity — a fresh Cut-tab open or a
+	// Load the slice once per session identity — a fresh Cut-tab open or a
 	// session switch. Decode-on-load is separate (per assetPath, deduped).
 	$effect(() => {
 		const id = session?.id ?? null;
 		if (id && id !== seededFor) {
 			seededFor = id;
-			seedFromSession();
+			void loadCut();
 		}
 	});
 

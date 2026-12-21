@@ -29,16 +29,69 @@ pub struct SaveInput {
     pub video_ratio: Option<String>,
     #[serde(default, alias = "totalGeneratedFrames")]
     pub total_generated_frames: Option<u32>,
-    /// Final-cut sidecar (R7 Cut tab, CUT1 form). Generic JSON round-trip —
-    /// the shape is owned by the frontend (`SessionFinalCut`). Absent on a
-    /// save that doesn't carry it (a legacy/pipe-only re-save) → the
-    /// existing blob's value is preserved, mirroring session_video_path.
-    #[serde(default, alias = "sessionFinalCut")]
-    pub session_final_cut: Option<serde_json::Value>,
 }
 
 fn default_fps() -> u32 {
     24
+}
+
+// ── R7 Cut-tab slice: its OWN piece ──────────────────────────────────────
+// The final-cut model (per-pipe source ranges, junction transitions, session
+// level sound lanes, verify/archive state) is a separate save piece: the Cut
+// tab reads/writes it through these two commands, and the pipe save path above
+// NEVER touches it. This keeps the Cut data out of the composer `config_json`
+// blob and out of the session object that undo/redo `structuredClone()`s —
+// a live Svelte $state sidecar routed through the shared session object is not
+// cloneable (DataCloneError), so a dedicated piece is the root fix, not a
+// JSON-band-aid on the store boundary (owner decision 2026-12-21: "save by
+// pieces").
+
+/// The Cut slice's generic payload. The SHAPE is owned by the frontend
+/// (`SessionFinalCut`); Rust round-trips it as a JSON document. Tauri's
+/// `invoke` serializes command arguments through JSON (a $state proxy reads
+/// cleanly) — NOT `structuredClone` — so a reactive sidecar crosses into the
+/// backend without the clone the shared-session history path would hit.
+#[derive(Debug, Deserialize)]
+pub struct SaveFinalCutInput {
+    pub session_id: String,
+    #[serde(default, alias = "cut")]
+    pub cut: Option<serde_json::Value>,
+}
+
+/// Read a session's final-cut slice. Returns the stored JSON document, or null
+/// when the session has not arranged a Cut yet (the CutPanel re-seeds defaults
+/// from the pipes).
+#[tauri::command]
+pub async fn get_final_cut(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let db = &state.db.lock().await;
+    let raw = db.get_final_cut(&session_id).await.map_err(|e| e.to_string())?;
+    match raw {
+        Some(s) => s
+            .parse::<serde_json::Value>()
+            .map_err(|e| format!("parse final_cut_json: {e}")),
+        None => Ok(serde_json::Value::Null),
+    }
+}
+
+/// Write (upsert) a session's final-cut slice as a separate piece. A `null`
+/// cut clears the slice (an untouched session); a composer row is created on
+/// demand so arranging a Cut before the first pipe save never fails.
+#[tauri::command]
+pub async fn save_final_cut(
+    input: SaveFinalCutInput,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let db = &state.db.lock().await;
+    let payload = match input.cut {
+        Some(v) if !v.is_null() => Some(v.to_string()),
+        _ => None,
+    };
+    db.save_final_cut(&input.session_id, payload.as_deref())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ── Commands ─────────────────────────────────────────────────────────────────
@@ -93,9 +146,6 @@ pub async fn get_composer(
         // Item 10: the signed boundary map the video was composed with —
         // the playhead→pipe layout subtracts these trims (trim-aware starts).
         "sessionVideoOverlap": composer.session_video_overlap,
-        // Final-cut sidecar (R7 Cut tab, CUT1 form): generic JSON round-trip
-        // — the shape is owned by the frontend (SessionFinalCut).
-        "sessionFinalCut": composer.session_final_cut,
         "directoryPath": directory_path,
     }))
 }
@@ -151,13 +201,6 @@ pub async fn save_composer(input: SaveInput, state: State<'_, AppState>) -> Resu
         session_video_overlap: existing
             .as_ref()
             .and_then(|e| e.session_video_overlap.clone()),
-        // Final-cut sidecar: the frontend owns it (the Cut tab sends it on
-        // compose/verify); an explicit null clears it, otherwise fall back to
-        // the existing blob's value so a pipe re-save never wipes it.
-        session_final_cut: match input.session_final_cut {
-            Some(v) => Some(v),
-            None => existing.as_ref().and_then(|e| e.session_final_cut.clone()),
-        },
         created_at: None,
         updated_at: None,
     };

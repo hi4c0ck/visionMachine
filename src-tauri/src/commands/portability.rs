@@ -197,6 +197,9 @@ pub async fn run_export_project_zip(
 
     // Composer config blobs, keyed by (old) session id; null when absent.
     let mut composers: BTreeMap<String, Value> = BTreeMap::new();
+    // Final-cut slices (R7 Cut tab), keyed by (old) session id; a separate
+    // piece — the cut JSON document, null when the session has none.
+    let mut final_cuts: BTreeMap<String, Value> = BTreeMap::new();
     for s in &sessions {
         let sid = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
         let config: Option<String> = sqlx::query_scalar(
@@ -211,6 +214,23 @@ pub async fn run_export_project_zip(
             sid.to_string(),
             config.map(Value::String).unwrap_or(Value::Null),
         );
+        let cut: Option<String> = sqlx::query_scalar(
+            "SELECT final_cut_json FROM composers WHERE session_id = ?",
+        )
+        .bind(sid)
+        .fetch_optional(&db.pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .flatten();
+        final_cuts.insert(
+            sid.to_string(),
+            match cut {
+                Some(raw) => raw
+                    .parse::<Value>()
+                    .unwrap_or(Value::Null),
+                None => Value::Null,
+            },
+        );
     }
 
     let manifest = json!({
@@ -220,6 +240,7 @@ pub async fn run_export_project_zip(
         "project": project,
         "sessions": sessions,
         "composers": composers,
+        "finalCuts": final_cuts,
     });
     let manifest_bytes = serde_json::to_vec(&manifest)
         .map_err(|e| format!("Failed to serialize manifest: {e}"))?;
@@ -523,6 +544,14 @@ pub async fn run_import_project_zip(
         .and_then(|v| v.as_object())
         .cloned()
         .unwrap_or_default();
+    // Final-cut slices (R7 Cut tab), keyed by (old) session id — a separate
+    // piece in the manifest; absent in legacy zips so an empty map means
+    // "no cut was carried" (the import skips it).
+    let final_cuts_obj: Map<String, Value> = manifest
+        .get("finalCuts")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
 
     // Name clash within the target profile: append " (imported)".
     let clash: bool = sqlx::query_scalar(
@@ -700,6 +729,31 @@ pub async fn run_import_project_zip(
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| format!("Failed to insert imported composer: {e}"))?;
+            }
+
+            // Final-cut slice (R7 Cut tab) — a separate piece in the manifest.
+            // Upserted with ON CONFLICT(session_id): it either fills the
+            // final_cut_json on the row the composer block just created, or
+            // creates a minimal composer row when the export carried a cut but
+            // no blob. The cut's assetPath refs are repointed at the new root
+            // with the same rewrite the composer config gets.
+            if let Some(cut) = final_cuts_obj.get(&old_session_id) {
+                if !cut.is_null() {
+                    let rewritten =
+                        rewrite_paths_in_json_text(&cut.to_string(), &old_root, &new_root_string);
+                    sqlx::query(
+                        "INSERT INTO composers (id, session_id, name, config_json, final_cut_json, created_at, updated_at) \
+                         VALUES (?, ?, 'Untitled', '{}', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) \
+                         ON CONFLICT(session_id) DO UPDATE SET \
+                         final_cut_json = excluded.final_cut_json, updated_at = CURRENT_TIMESTAMP",
+                    )
+                    .bind(Uuid::new_v4().to_string())
+                    .bind(&new_session_id)
+                    .bind(&rewritten)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| format!("Failed to upsert imported final cut: {e}"))?;
+                }
             }
             imported += 1;
         }

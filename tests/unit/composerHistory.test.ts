@@ -19,9 +19,8 @@ import {
   redo,
   canUndo,
   canRedo,
-  setFinalCut,
 } from '../../src/lib/composerStore';
-import type { SessionData, PipeRow, SessionFinalCut } from '../../src/types/app';
+import type { SessionData, PipeRow } from '../../src/types/app';
 
 let counter = 0;
 function uniqueId(prefix: string): string {
@@ -72,44 +71,20 @@ function snapshot(id: string): SessionData {
 }
 
 describe('Composer store undo/redo history', () => {
-  it('setFinalCut stores a detached plain sidecar that the history clone path can copy', async () => {
+  it('the final-cut slice is NOT part of the shared session object (separate save piece)', async () => {
     const id = uniqueId('hist-cut');
-    await seed(id);
-    const sidecar: SessionFinalCut = {
-      ranges: [],
-      transitions: [],
-      originalGainDb: -6,
-      tracks: [
-        {
-          id: 'trk-1',
-          source: 'added',
-          label: 'rain',
-          assetPath: 'C:/media/s1/audio/rain.wav',
-          srcInSec: 0,
-          srcOutSec: 12,
-          placeAtFrame: 40,
-          placeLenFrames: 120,
-          loop: true,
-          fadeInSec: 0.5,
-          fadeOutSec: 0.5,
-          gainDb: -12,
-        },
-      ],
-    };
-    await setFinalCut(id, sidecar);
-    const stored = sessions.get(id)!.sessionFinalCut!;
-    // The store must hold a PLAIN object, not the caller's (possibly a Svelte
-    // $state) reference: otherwise recordHistory's structuredClone(session)
-    // throws "could not be cloned" on the next commit (the add-track crash).
-    expect(stored).not.toBe(sidecar);
-    expect(stored).toEqual(sidecar);
-    // The exact production path that used to crash: clone the whole session
-    // (what recordHistory does) must succeed with the sidecar stored.
+    const session = await seed(id);
+    // Architectural invariant (owner decision 2026-12-21: "save by pieces"): the
+    // R7 Cut-tab model lives in its OWN composers.final_cut_json column, read /
+    // written through get_final_cut / save_final_cut. It is NOT a key on the
+    // shared SessionData, so the store's session object — the one undo/redo
+    // structuredClone()s — can never carry a live Svelte proxy and therefore
+    // never hits the DataCloneError the earlier embedded-sidecar build did.
+    expect('sessionFinalCut' in session).toBe(false);
+    // The shared object is cloneable by construction (the history path).
     const cloned = structuredClone(sessions.get(id)!);
-    expect(cloned.sessionFinalCut?.tracks?.[0]?.assetPath).toBe('C:/media/s1/audio/rain.wav');
-    // null clears the sidecar (an untouched session).
-    await setFinalCut(id, null);
-    expect(sessions.get(id)!.sessionFinalCut).toBeNull();
+    expect(cloned.id).toBe(session.id);
+    expect(cloned.pipes).toEqual(session.pipes);
   });
 
   it('addPipe -> canUndo -> undo restores seeded 0 pipes -> redo brings the pipe back', async () => {

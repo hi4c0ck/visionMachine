@@ -518,9 +518,16 @@ export interface TrashItem {
 }
 
 /**
- * Final-Cut model (R7 Cut tab, CUT1 form). One source-of-truth sidecar per
- * session (persisted in the composer row as `sessionFinalCut`, riding the same
- * JSON blob as sessionVideoPath / sessionVideoOverlap — no DB migration).
+ * Final-Cut model (R7 Cut tab, CUT1 form). One source-of-truth slice per
+ * session, stored as a SEPARATE piece — its own `composers.final_cut_json`
+ * column, read/written through the dedicated `get_final_cut` / `save_final_cut`
+ * commands (owner decision 2026-12-21: "save by pieces, never break the
+ * shared structure"). It is NOT a key on `SessionData` and NOT inside the
+ * composer `config_json` pipes blob: the Cut-tab editor is live Svelte $state,
+ * and routing that proxy through the shared session object would reach the
+ * undo/redo `structuredClone` that cannot clone a proxy (DataCloneError).
+ * A dedicated slice keeps the Cut data out of the pipe save path and the
+ * history entirely.
  *
  * Audio is SESSION-LEVEL: imported tracks live in the session subfolder
  * (`<session>/audio/`) and each added track attaches a SOURCE-LENGTH RANGE of a
@@ -644,12 +651,6 @@ export interface SessionData {
    *  composed with (key = NEW pipe id; +head / −previous-tail frames).
    *  The playhead→pipe layout subtracts these trims. Null = untrimmed. */
   sessionVideoOverlap?: Record<string, number> | null;
-  /** Final-cut sidecar (R7 Cut tab, CUT1 form): per-pipe ranges, junction
-   *  transitions from the boundary chips, session-level sound lanes (original
-   *  + added source-range tracks), and the verify/archive state of the last
-   *  Compose final. Absent/legacy → null (the CutPanel re-seeds defaults from
-   *  the pipes). Persisted in the composer row like sessionVideoPath. */
-  sessionFinalCut?: SessionFinalCut | null;
 }
 
 /**

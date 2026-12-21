@@ -115,7 +115,6 @@ impl Database {
                             total_generated_frames,
                             session_video_path: None,
                             session_video_overlap: None,
-                            session_final_cut: None,
                             created_at: None,
                             updated_at: None,
                         })
@@ -168,6 +167,71 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
 
+        Ok(())
+    }
+
+    // ── R7 Cut-tab slice: its OWN piece, not inside the pipes blob ────────
+    // The final-cut model (per-pipe source ranges, junction transitions,
+    // session-level sound lanes, verify/archive state) is stored as a
+    // separate column so the Cut data never rides the `config_json` pipes
+    // blob or the session object that undo/redo `structuredClone()`s. A Svelte
+    // $state proxy routed through the shared session object is not
+    // structuredClone-able (DataCloneError) — a dedicated piece avoids that
+    // class of bug entirely (owner decision 2026-12-21).
+
+    /// Read the session's final-cut slice as the raw JSON document the
+    /// frontend owns. `None` when the session has no stored cut yet.
+    pub async fn get_final_cut(&self, session_id: &str) -> Result<Option<String>, String> {
+        use sqlx::Row;
+        let row = sqlx::query("SELECT final_cut_json FROM composers WHERE session_id = ?")
+            .bind(session_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        match row {
+            Some(r) => Ok(r.try_get::<Option<String>, _>("final_cut_json").ok().flatten()),
+            None => Ok(None),
+        }
+    }
+
+    /// Write (upsert) the session's final-cut slice as a separate piece. A
+    /// composer row is created on demand (the same fallback shape `get_composer`
+    /// uses) so a cut can exist before the first pipe save. `None` clears the
+    /// slice (an untouched session).
+    pub async fn save_final_cut(&self, session_id: &str, cut: Option<&str>) -> Result<(), String> {
+        use sqlx::Row;
+        let existing = sqlx::query("SELECT id FROM composers WHERE session_id = ?")
+            .bind(session_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        let now = Utc::now();
+        if let Some(row) = existing {
+            let id: String = row.get(0);
+            sqlx::query("UPDATE composers SET final_cut_json = ?, updated_at = ? WHERE id = ?")
+                .bind(cut)
+                .bind(&now)
+                .bind(&id)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        } else {
+            // No composer row yet: create a minimal one (the pipes blob stays
+            // empty — the pipe save path fills it in). A new session that
+            // only ever arranged a Cut must not 500 on the first save.
+            sqlx::query(
+                "INSERT INTO composers (id, session_id, name, config_json, final_cut_json, created_at, updated_at) \
+                 VALUES (?, ?, 'Untitled', '{}', ?, ?, ?)",
+            )
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(session_id)
+            .bind(cut)
+            .bind(&now)
+            .bind(&now)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 

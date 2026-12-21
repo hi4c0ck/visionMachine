@@ -192,6 +192,11 @@ impl Database {
         // and tolerant like 0011/0012 — duplicate-column errors on
         // already-migrated DBs are ignored.
         self.run_additive_soft_delete_columns().await?;
+        // 0014 (R7 Cut tab): the final-cut slice as its own composer column,
+        // read/written through its own commands — additive + tolerant like
+        // 0011/0012/0013. Keeps the Cut data out of the config_json blob and
+        // the session object undo/redo structuredClone()s.
+        self.run_additive_final_cut_columns().await?;
 
         log::info!("[DB] All migrations completed");
         Ok(())
@@ -227,6 +232,21 @@ impl Database {
             .execute(&self.pool)
             .await;
         let _ = sqlx::query("ALTER TABLE sessions ADD COLUMN deleted_at TEXT")
+            .execute(&self.pool)
+            .await;
+        Ok(())
+    }
+
+    /// 0014 (R7 Cut tab): the final-cut slice lives in its OWN column on the
+    /// one-row-per-session `composers` table, so the Cut-tab model (per-pipe
+    /// source ranges, junction transitions, session-level sound lanes,
+    /// verify/archive state) is saved as a separate piece — never inside the
+    /// `config_json` pipes blob and never on the session object that undo/redo
+    /// `structuredClone()`. Tolerant: duplicate-column errors on
+    /// already-migrated DBs are ignored (the composers table already exists by
+    /// the time this runs — 0004 creates it).
+    async fn run_additive_final_cut_columns(&self) -> Result<(), String> {
+        let _ = sqlx::query("ALTER TABLE composers ADD COLUMN final_cut_json TEXT")
             .execute(&self.pool)
             .await;
         Ok(())

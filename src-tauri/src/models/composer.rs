@@ -632,18 +632,14 @@ pub struct ComposerConfig {
     /// legacy blobs / untrimmed composes (None).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_video_overlap: Option<std::collections::HashMap<String, i32>>,
-    /// Final-cut sidecar (R7 Cut tab, CUT1 form): the session's composed-master
-    /// model — per-pipe source ranges, junction transitions from the boundary
-    /// chips, session-level sound lanes (original + added source-range tracks),
-    /// and the verify/archive state of the last Compose final. Stored as a
-    /// generic JSON document: the shape is owned by the frontend
-    /// (`SessionFinalCut`), so Rust round-trips it verbatim in the composer
-    /// blob (same seam as session_video_path / session_video_overlap — no DB
-    /// migration). Absent on legacy blobs / an untouched session (None); the
-    /// CutPanel re-seeds defaults from the pipes. Typed S3/S4 reads (the
-    /// transition + audio-mix ffmpeg graph) will parse this Value then.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_final_cut: Option<serde_json::Value>,
+    // The R7 final-cut sidecar deliberately does NOT ride this blob: it is a
+    // separate session slice stored in the `final_cuts` table (owner decision
+    // 2026-12-21 — "save by pieces, keep the shared structure intact"), so
+    // the composer blob + its undo/redo history never carry Cut-tab data.
+    // Legacy blobs written by the embedded sidecar build (S2, same day) carry
+    // a `sessionFinalCut` key; serde ignores unknown keys on read and the
+    // value is dropped on the next save — pinned by
+    // `composer_legacy_session_final_cut_key_is_ignored`.
     pub created_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
 }
@@ -685,7 +681,6 @@ impl ComposerConfig {
             total_generated_frames: 0,
             session_video_path: None,
             session_video_overlap: None,
-            session_final_cut: None,
             created_at: Some(now),
             updated_at: Some(now),
         }
@@ -1057,38 +1052,33 @@ mod tests {
     }
 
     /// Final-cut sidecar (R7 Cut tab): a legacy blob (no sessionFinalCut key)
-    /// deserializes with None; a blob carrying the generic JSON round-trips it
-    /// verbatim; the field is skipped on serialize when None so legacy shape
-    /// stays byte-identical.
+    /// The embedded-sidecar build (S2) briefly stored the final-cut model as
+    /// a `sessionFinalCut` key INSIDE the composer blob; it now lives in the
+    /// separate `final_cuts` table slice. A blob written by that build must
+    /// still deserialize (serde ignores unknown keys) and the key is dropped
+    /// on re-serialize — the data is orphaned by design: the new slice starts
+    /// empty and the CutPanel re-seeds from the pipes.
     #[test]
-    fn composer_session_final_cut_legacy_and_round_trip() {
-        let legacy = json!({
+    fn composer_legacy_session_final_cut_key_is_ignored() {
+        let legacy_embedded = json!({
+            "id": "s1", "sessionId": "s1", "name": "S", "pipes": [],
+            "fps": 24, "resolution": "720p", "orientation": "horizontal",
+            "cropMode": "center", "totalGeneratedFrames": 0,
+            "sessionFinalCut": { "tracks": [{ "id": "t1", "label": "bed" }] }
+        });
+        let c: ComposerConfig =
+            serde_json::from_value(legacy_embedded).expect("legacy embedded-sidecar blob deserializes");
+        let out = serde_json::to_value(&c).expect("serialize");
+        assert!(
+            out.get("sessionFinalCut").is_none(),
+            "the embedded sidecar key must not survive a re-save"
+        );
+        // And a plain legacy blob without the key is unaffected.
+        let plain = json!({
             "id": "s1", "sessionId": "s1", "name": "S", "pipes": [],
             "fps": 24, "resolution": "720p", "orientation": "horizontal",
             "cropMode": "center", "totalGeneratedFrames": 0
         });
-        let mut c: ComposerConfig = serde_json::from_value(legacy).expect("legacy blob deserializes");
-        assert!(c.session_final_cut.is_none());
-        let out = serde_json::to_value(&c).expect("serialize");
-        assert!(out.get("sessionFinalCut").is_none(), "None is skipped on serialize");
-
-        // The sidecar is a generic JSON document the frontend owns:
-        c.session_final_cut = Some(json!({
-            "transitions": [ { "pipeId": "pipe-a", "kind": "crossfade", "xfadeFrames": 12 } ],
-            "tracks": [
-                { "id": "t1", "source": "added", "label": "bed_music.mp3",
-                  "srcInSec": 12.0, "srcOutSec": 48.0, "placeAtFrame": 0,
-                  "placeLenFrames": 864, "fadeInSec": 1.2, "fadeOutSec": 1.8,
-                  "gainDb": -12, "span": "whole" }
-            ],
-            "verify": { "verified": true, "archivedCount": 2 }
-        }));
-        let out = serde_json::to_value(&c).expect("serialize with sidecar");
-        assert_eq!(out["sessionFinalCut"]["tracks"][0]["srcInSec"], 12.0);
-        let back: ComposerConfig = serde_json::from_value(out).expect("round-trip");
-        let fc = back.session_final_cut.as_ref().expect("sidecar present");
-        assert_eq!(fc["transitions"][0]["kind"], "crossfade");
-        assert_eq!(fc["tracks"][0]["label"], "bed_music.mp3");
-        assert_eq!(fc["verify"]["archivedCount"], 2);
+        assert!(serde_json::from_value::<ComposerConfig>(plain).is_ok());
     }
 }

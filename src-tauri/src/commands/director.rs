@@ -1168,7 +1168,6 @@ async fn merge_and_save_composer(
             total_generated_frames: existing.total_generated_frames,
             session_video_path: existing.session_video_path.clone(),
             session_video_overlap: existing.session_video_overlap.clone(),
-            session_final_cut: existing.session_final_cut.clone(),
             created_at: None,
             updated_at: None,
         }
