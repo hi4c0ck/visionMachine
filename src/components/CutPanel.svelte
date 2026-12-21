@@ -66,7 +66,7 @@
 			try {
 				const res = (await invoke<{ peaks: number[]; duration: number }>(
 					'read_audio_peaks',
-					{ path: assetPath, buckets: 128 },
+					{ input: { path: assetPath, buckets: 128 } },
 				)) ?? null;
 				if (res && res.peaks.length) {
 					wave = { ...wave, [trackId]: { peaks: res.peaks, duration: res.duration, loading: false } };
@@ -173,8 +173,13 @@
 	}
 	function removeTrack(id: string) {
 		tracks = tracks.filter((t) => t.id !== id);
+		delete importErr[id];
 		commit();
 	}
+	// Concrete import failures, surfaced inline on the track row. The previous
+	// silent catch made a failed import read as "uploaded audio, nothing
+	// happened" — now every failure has a visible, actionable reason.
+	let importErr = $state<Record<string, string>>({});
 	function patchTrack(id: string, patch: Partial<FinalCutTrack>) {
 		tracks = tracks.map((t) => (t.id === id ? { ...t, ...patch } : t));
 		commit();
@@ -206,25 +211,34 @@
 	// mix graph land with S2f/S3/S4; until then a copied track is honest-
 	// ready but not yet rendered.
 	async function importAudio(trackId: string) {
+		let picked: string | string[] | null;
 		try {
-			const picked = await openDialog({
+			picked = await openDialog({
 				multiple: false,
 				filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'] }],
 			});
-			if (typeof picked !== 'string') return; // cancelled
-			const file = String(picked);
-			if (!session?.id) return;
-			// Copy into the session subfolder; on success the track's assetPath
-			// points at the in-session copy (stable across restarts).
-			const copied = await invoke('copy_audio_to_session', {
-				session_id: session.id,
-				source_path: file,
+		} catch {
+			return; // dialog plugin unavailable (browser dev) — nothing to import
+		}
+		if (typeof picked !== 'string') return; // cancelled
+		const file = String(picked);
+		if (!session?.id) return;
+		importErr = { ...importErr, [trackId]: '' };
+		// Copy into the session subfolder; on success the track's assetPath points
+		// at the in-session copy (stable across restarts). Rust takes ONE struct
+		// argument named `input` (CopyAudioInput) — nest the fields under `input`,
+		// the same convention as read_media_file / start_session_generation. The
+		// previous flat {session_id, source_path} call was rejected by the backend
+		// and the silent catch hid it: the "uploaded audio, nothing happened" bug.
+		try {
+			const copied = await invoke<string>('copy_audio_to_session', {
+				input: { session_id: session.id, source_path: file },
 			});
 			const target = typeof copied === 'string' && copied ? copied : file;
 			patchTrack(trackId, { assetPath: target, label: target.split(/[\\/]/).pop() ?? target });
 			decodePeaks(trackId, target); // S2f: draw the real envelope under the row
-		} catch {
-			// dialog or copy unavailable (browser dev / backend off) — no-op.
+		} catch (e) {
+			importErr = { ...importErr, [trackId]: String(e).replace(/^Error:\s*/, '').slice(0, 180) };
 		}
 	}
 	function spanLabel(span: string): string {
@@ -540,6 +554,9 @@
 					{#if t.assetPath}
 						<span class="tk-file mono muted" title={t.assetPath}>{t.assetPath.split(/[\\/]/).pop()}</span>
 					{/if}
+					{#if importErr[t.id]}
+						<span class="tk-err mono" title={importErr[t.id]}>{importErr[t.id].length > 60 ? importErr[t.id].slice(0, 60) + '…' : importErr[t.id]}</span>
+					{/if}
 					<label class="tk-span">
 						span
 						<select
@@ -842,6 +859,14 @@
 		font-size: 13px;
 	}
 	.tk-import:hover { color: var(--accent-color, #7dd3fc); border-color: var(--accent-color, #7dd3fc); }
+	.tk-err {
+		max-width: 240px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: 10px;
+		color: var(--danger-color, #ff6b6b);
+	}
 	.tk-file {
 		max-width: 160px;
 		overflow: hidden;
