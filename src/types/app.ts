@@ -615,10 +615,58 @@ export interface SessionFinalCut {
   transitions?: FinalCutTransition[];
   /** The original-audio lane gain (dB). Absent = 0. */
   originalGainDb?: number;
+  /** Whether to include the original pipe audio in the final mix. Absent = true (legacy). */
+  includeOriginalAudio?: boolean;
   /** Sound lanes (original lane + added source-range tracks). */
   tracks?: FinalCutTrack[];
   /** Verify + archive state for the last Compose final. */
   verify?: FinalCutVerifyState;
+}
+
+/**
+ * The mastering / sound-engineering preset for a session — a SEPARATE save
+ * piece (its own composers.composition_preset_json column, read/written through
+ * get_composition_preset / save_composition_preset). The owner arranges these
+ * on the Cut tab's "Sound / Mastering" panel; `compose_final_cut` reads them
+ * and drives the per-lane tone + the bus (compressor → limiter → loudnorm).
+ * All fields optional on the wire: an absent/legacy preset falls back to a
+ * sensible production default in Rust (target −14 LUFS).
+ */
+export interface CompositionPreset {
+  /** Target integrated loudness (EBU R128, LUFS). */
+  targetLufs?: number;
+  /** True-peak ceiling (dB, e.g. −1.5). */
+  truePeakDb?: number;
+  /** Loudness-range target (LU). */
+  lra?: number;
+  /** Whether to normalize to the target (off = no loudnorm). */
+  normalizeEnabled?: boolean;
+  /** Bus compressor (on the summed mix before the limiter). */
+  busCompressEnabled?: boolean;
+  /** Compressor threshold in dB (negative, e.g. −20). */
+  busThresholdDb?: number;
+  busRatio?: number;
+  busAttackMs?: number;
+  busReleaseMs?: number;
+  /** Soft-knee width, expressed in dB. */
+  busKneeDb?: number;
+  /** Gain make-up, in dB. */
+  busMakeupDb?: number;
+  /** True-peak limiter (after the bus compressor). */
+  limiterEnabled?: boolean;
+  /** Limiter ceiling in dB (negative, e.g. −1.5). */
+  limiterThresholdDb?: number;
+  /** Per-lane tone (applied to each ADDED lane before the mix). */
+  laneHighpassHz?: number;
+  laneLowShelfDb?: number;
+  laneLowShelfHz?: number;
+  laneMidDb?: number;
+  laneMidHz?: number;
+  laneMidQ?: number;
+  laneHighShelfDb?: number;
+  laneHighShelfHz?: number;
+  /** Keep the mix stereo (off = fold to mono). */
+  stereoEnabled?: boolean;
 }
 
 /**

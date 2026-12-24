@@ -235,6 +235,71 @@ impl Database {
         Ok(())
     }
 
+    // ── R7 mastering / composition preset slice: its OWN piece (0015) ──
+    // Mirrors the final-cut slice above: a dedicated column read/written
+    // through its own commands, kept out of the config_json blob and the
+    // session object undo/redo structuredClone()s.
+
+    /// Read the session's mastering / composition preset as the raw JSON
+    /// document the frontend owns. `None` when the session has no stored
+    /// preset yet (the UI re-seeds defaults).
+    pub async fn get_composition_preset(&self, session_id: &str) -> Result<Option<String>, String> {
+        use sqlx::Row;
+        let row = sqlx::query("SELECT composition_preset_json FROM composers WHERE session_id = ?")
+            .bind(session_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        match row {
+            Some(r) => Ok(r.try_get::<Option<String>, _>("composition_preset_json").ok().flatten()),
+            None => Ok(None),
+        }
+    }
+
+    /// Write (upsert) the session's mastering / composition preset as a
+    /// separate piece. A composer row is created on demand (same fallback
+    /// shape as `save_final_cut`) so a preset can exist before the first
+    /// pipe save. `None` clears the preset (an untouched session).
+    pub async fn save_composition_preset(
+        &self,
+        session_id: &str,
+        preset: Option<&str>,
+    ) -> Result<(), String> {
+        use sqlx::Row;
+        let existing = sqlx::query("SELECT id FROM composers WHERE session_id = ?")
+            .bind(session_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        let now = Utc::now();
+        if let Some(row) = existing {
+            let id: String = row.get(0);
+            sqlx::query(
+                "UPDATE composers SET composition_preset_json = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(preset)
+            .bind(&now)
+            .bind(&id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        } else {
+            sqlx::query(
+                "INSERT INTO composers (id, session_id, name, config_json, composition_preset_json, created_at, updated_at) \
+                 VALUES (?, ?, 'Untitled', '{}', ?, ?, ?)",
+            )
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(session_id)
+            .bind(preset)
+            .bind(&now)
+            .bind(&now)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     // ── Helper functions ─────────────────────────────────────────────────────────
 
     pub async fn get_pipe(&self, session_id: &str, pipe_id: &str) -> Result<Option<Pipe>, String> {

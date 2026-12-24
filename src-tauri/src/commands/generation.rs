@@ -48,7 +48,7 @@ fn now_unix_ms() -> i64 {
 /// 1. the session's own `directory_path` (the "open folder" action, 0009),
 /// 2. the owning project's `directory_path`,
 /// 3. the default media tree under the app-data dir (created lazily).
-async fn resolve_media_root(db: &crate::storage::db::Database, session_id: &str) -> Option<String> {
+pub(crate) async fn resolve_media_root(db: &crate::storage::db::Database, session_id: &str) -> Option<String> {
     // 1. session's own directory (0009).
     let session_dir = sqlx::query("SELECT directory_path FROM sessions WHERE id = ?")
         .bind(session_id)
@@ -1901,11 +1901,20 @@ pub async fn compose_session_video(
     input: ComposeSessionVideoInput,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    let db = &state.db.lock().await;
-    let composer = db
-        .get_composer(&input.session_id)
-        .await
-        .map_err(|e| e.to_string())?;
+    let composer = {
+        let db = &state.db.lock().await;
+        db.get_composer(&input.session_id)
+            .await
+            .map_err(|e| e.to_string())?
+    };
+    // The media root needs the db too; keep it in the same scoped block so the
+    // guard is released before the (long) ffmpeg work and before the persist
+    // re-lock below. tokio's Mutex is NOT re-entrant — re-locking it in the
+    // same task is a self-deadlock (the "stuck in finalizing for hours" bug).
+    let media_root = {
+        let db = &state.db.lock().await;
+        resolve_media_root(db, &input.session_id).await
+    };
 
     // Collect source clips: explicit ids (as given) or all pipes with a
     // last-gen video, ordered by `order_index` (timeline order).
@@ -2098,7 +2107,6 @@ pub async fn compose_session_video(
     // (same precedence as the provider engine: session dir → project dir →
     // default app-data tree, then the session-name folder).
     let session_name = composer.name.clone();
-    let media_root = resolve_media_root(db, &input.session_id).await;
     let session_root = match media_root.clone().filter(|r| !r.trim().is_empty()) {
         Some(r) => std::path::Path::new(r.trim()).join(safe_session_name(&session_name)),
         None => {
@@ -2213,8 +2221,16 @@ pub async fn compose_session_video(
     // a failure for a compose that actually succeeded, and the progress
     // badge would be left stranded). Log + continue; re-persistence happens
     // naturally on the next composer save for that session.
+    //
+    // NB: the `state.db` guard taken at the top of this function lives to the
+    // function's end (a temporary borrow), and `tokio::sync::Mutex` is NOT
+    // re-entrant — re-locking it here from the same task is a self-deadlock
+    // (the compose hangs forever on "finalizing" with ffmpeg already done).
+    // The persist must therefore go through a FRESH, scoped lock: a
+    // short-lived `match { … }` block whose guard drops on the block's end,
+    // which is what this block does.
     match {
-        let db = &state.db.lock().await;
+        let db = state.db.lock().await;
         let mut composer = db
             .get_composer(&input.session_id)
             .await

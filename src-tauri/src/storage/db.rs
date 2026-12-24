@@ -197,6 +197,12 @@ impl Database {
         // 0011/0012/0013. Keeps the Cut data out of the config_json blob and
         // the session object undo/redo structuredClone()s.
         self.run_additive_final_cut_columns().await?;
+        // 0015 (R7 mastering/composition preset): the mastering settings
+        // (target LUFS, bus compressor, true-peak limiter, per-lane EQ
+        // shelves, stereo) live in their OWN composer column, read/written
+        // through their own commands (get/save_composition_preset).
+        // Additive + tolerant like 0014.
+        self.run_additive_composition_preset_column().await?;
 
         log::info!("[DB] All migrations completed");
         Ok(())
@@ -247,6 +253,18 @@ impl Database {
     /// the time this runs — 0004 creates it).
     async fn run_additive_final_cut_columns(&self) -> Result<(), String> {
         let _ = sqlx::query("ALTER TABLE composers ADD COLUMN final_cut_json TEXT")
+            .execute(&self.pool)
+            .await;
+        Ok(())
+    }
+
+    /// 0015 (R7 mastering/composition preset): the mastering settings live in
+    /// their OWN composer column (not the final-cut slice, not the pipes blob,
+    /// not the session object undo/redo clones). Tolerant: duplicate-column
+    /// errors on already-migrated DBs are ignored (the composers table exists
+    /// by 0004).
+    async fn run_additive_composition_preset_column(&self) -> Result<(), String> {
+        let _ = sqlx::query("ALTER TABLE composers ADD COLUMN composition_preset_json TEXT")
             .execute(&self.pool)
             .await;
         Ok(())

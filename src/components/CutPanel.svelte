@@ -2,7 +2,7 @@
 	// Cut page (final-presets R7 rev2): interactable compose list over the
 	// existing compose engine. Ranges/transitions/gains/tracks are local
 	// editor state; rendering/persistence lands with the audio rework (C6).
-	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, FinalCutRange, SessionFinalCut } from '$types';
+	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, FinalCutRange, SessionFinalCut, CompositionPreset } from '$types';
 	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { invoke } from '@tauri-apps/api/core';
 	import { toMediaUrl } from '$lib/mediaUrl';
@@ -11,9 +11,12 @@
 	let {
 		session,
 		onCompose = undefined,
+		onComposeCut = undefined,
 	} = $props<{
 		session: SessionData | null;
 		onCompose?: () => void;
+		// Cut-mode compose (video backbone + mixed sound lanes via compose_final_cut).
+		onComposeCut?: (cut: SessionFinalCut, mastering?: CompositionPreset) => void;
 	}>();
 
 	interface CutRow {
@@ -44,6 +47,8 @@
 	let ranges = $state<Record<string, { in: number; out: number }>>({});
 	let transitions = $state<Record<string, FinalCutTransition>>({});
 	let origGain = $state(0);
+	// Whether to include the original pipe audio in the final mix.
+	let includeOrigAudio = $state(true);
 	// Only the ADDED source-range sound lanes; the original lane is origGain.
 	let tracks = $state<FinalCutTrack[]>([]);
 	// Real decoded amplitude envelopes (S2f), keyed by track id. Transient
@@ -89,6 +94,54 @@
 	// or the first load), never on every write (that would clobber in-flight
 	// edits and drop focus). The fetch is async and deduped per session id.
 	let seededFor = $state<string | null>(null);
+
+	// ── Mastering / composition preset (0015): a SEPARATE save piece.
+	//    Its own composers.composition_preset_json column, loaded via
+	//    get_composition_preset and written via save_composition_preset — never
+	//    through the cut sidecar or the shared session object. The owner arranges
+	//    the sound-engineering settings on the "Sound / Mastering" panel; an
+	//    absent/legacy preset falls back to a production default (−14 LUFS).
+	function defaultPreset(): CompositionPreset {
+		return {
+			targetLufs: -14, truePeakDb: -1.5, lra: 11, normalizeEnabled: true,
+			busCompressEnabled: true, busThresholdDb: -20, busRatio: 2, busAttackMs: 30,
+			busReleaseMs: 250, busKneeDb: 6, busMakeupDb: 0,
+			limiterEnabled: true, limiterThresholdDb: -1.5,
+			laneHighpassHz: 40, laneLowShelfDb: 0, laneLowShelfHz: 80, laneMidDb: 0,
+			laneMidHz: 3000, laneMidQ: 1, laneHighShelfDb: 0, laneHighShelfHz: 12000,
+			stereoEnabled: true,
+		};
+	}
+	let preset = $state<CompositionPreset>(defaultPreset());
+	let presetSeedFor = $state<string | null>(null);
+	let presetTimer: ReturnType<typeof setTimeout> | undefined;
+	function buildPreset(): CompositionPreset { return { ...preset }; }
+	function presetCommit() {
+		const sid = session?.id;
+		if (!sid) return;
+		const snap = buildPreset();
+		if (presetTimer) clearTimeout(presetTimer);
+		presetTimer = setTimeout(() => {
+			void invoke('save_composition_preset', { input: { session_id: sid, preset: snap } });
+		}, 250);
+	}
+	async function loadPreset() {
+		const id = session?.id;
+		if (!id) return;
+		preset = { ...defaultPreset(), ...(await invoke<CompositionPreset | null>('get_composition_preset', { sessionId: id })) ?? {} };
+	}
+	$effect(() => {
+		const id = session?.id ?? null;
+		if (id && id !== presetSeedFor) {
+			presetSeedFor = id;
+			void loadPreset();
+		}
+	});
+	// Patch the live preset state and debounced-persist it.
+	function patchPreset(patch: Partial<CompositionPreset>) {
+		preset = { ...preset, ...patch };
+		presetCommit();
+	}
 
 	const CROSSFADE_F = 12;
 	function rangeOf(p: PipeRow): { in: number; out: number } {
@@ -303,12 +356,10 @@
 	//    structuredClone can't carry a live Svelte proxy). commit() mirrors the
 	//    editor down; a restart re-loads it via get_final_cut.
 	let commitTimer: ReturnType<typeof setTimeout> | undefined;
-	function commit() {
-		const sid = session?.id;
-		if (!sid) return;
-		// Freeze the sidecar NOW (plain data, before a later session switch can
-		// mutate the reactive editor state) so the debounced flush always writes
-		// the session that triggered it, not a switched-to one.
+	// Build the full final-cut sidecar from the live editor state (no side
+	// effects). Shared by commit() (persist) and "Compose final" (send to the
+	// backend cut-graph).
+	function buildCut(): SessionFinalCut {
 		const rangesArr: FinalCutRange[] = rows.map((r) => {
 			const rg = rangeOf(r.pipe);
 			return { pipeId: r.pipe.id, in: rg.in, out: rg.out };
@@ -316,12 +367,21 @@
 		const transArr: FinalCutTransition[] = rows
 			.slice(0, Math.max(0, rows.length - 1))
 			.map((r) => transOf(r.pipe.id));
-		const sidecar: SessionFinalCut = {
+		return {
 			ranges: rangesArr,
 			transitions: transArr,
 			originalGainDb: origGain,
+			includeOriginalAudio: includeOrigAudio,
 			tracks: tracks.map((t) => ({ ...t })),
 		};
+	}
+	function commit() {
+		const sid = session?.id;
+		if (!sid) return;
+		// Freeze the sidecar NOW (plain data, before a later session switch can
+		// mutate the reactive editor state) so the debounced flush always writes
+		// the session that triggered it, not a switched-to one.
+		const sidecar = buildCut();
 		if (commitTimer) clearTimeout(commitTimer);
 		// Debounce: a gain/slicer drag fires many oninput ticks; collapse them
 		// into one DB write. invoke serializes args through JSON, so the
@@ -342,6 +402,7 @@
 		transitions = {};
 		tracks = [];
 		origGain = 0;
+		includeOrigAudio = fc?.includeOriginalAudio ?? true;
 		if (fc) {
 			for (const r of fc.ranges ?? []) ranges[r.pipeId] = { in: r.in, out: r.out };
 			for (const t of fc.transitions ?? []) transitions[t.pipeId] = t;
@@ -408,7 +469,9 @@
 			{#if overlapFrames > 0}(−{overlapFrames}f xfades){/if}
 		</span>
 		<span style="flex:1"></span>
-		{#if onCompose}
+		{#if onComposeCut}
+			<button class="cut-compose" onclick={() => onComposeCut(buildCut(), buildPreset())}>Compose final</button>
+		{:else if onCompose}
 			<button class="cut-compose" onclick={onCompose}>Compose final</button>
 		{/if}
 	</div>
@@ -516,22 +579,33 @@
 				<span class="tk-name">ORIGINAL</span>
 				<span class="tk-asset mono">pipe audio</span>
 				<span class="muted">follows video ranges</span>
-				<span style="flex:1"></span>
+				<label class="tk-toggle">
 					<input
-						type="range"
-						min="-30"
-						max="0"
-						step="1"
-						value={origGain}
-						aria-label="Original track gain"
-						oninput={(e) => {
-							const v = Number((e.currentTarget as HTMLInputElement).value);
-							origGain = v;
+						type="checkbox"
+						checked={includeOrigAudio}
+						onchange={(e) => {
+							includeOrigAudio = (e.currentTarget as HTMLInputElement).checked;
 							commit();
 						}}
 					/>
+					<span>on</span>
+				</label>
+				<span style="flex:1"></span>
+				<input
+					type="range"
+					min="-30"
+					max="0"
+					step="1"
+					value={origGain}
+					aria-label="Original track gain"
+					class:disabled={!includeOrigAudio}
+					oninput={(e) => {
+						const v = Number((e.currentTarget as HTMLInputElement).value);
+						origGain = v;
+						commit();
+					}}
+				/>
 				<span class="mono muted tk-db">{origGain}dB</span>
-				<span class="tk-on">on</span>
 			</div>
 			{#each tracks as t (t.id)}
 				<div class="tk-row">
@@ -634,6 +708,124 @@
 				<span class="muted">an added track places a SELECTED range of an audio file onto the master — one file can back many rows. Waveform + fades render with the S3/S4 mix graph.</span>
 			</div>
 		</section>
+
+		<section class="mst">
+			<div class="snd-head">
+				<span>SOUND · MASTERING</span>
+				<span class="muted">{preset.targetLufs} LUFS · {preset.stereoEnabled ? 'stereo' : 'mono'}</span>
+			</div>
+
+			<!-- Loudness / normalize -->
+			<div class="mst-row">
+				<span class="mst-name">Loudness</span>
+				<label class="mst-toggle" title="Normalize the summed mix to the target LUFS (EBU R128)">
+					<input type="checkbox" checked={!!preset.normalizeEnabled}
+						onchange={(e) => patchPreset({ normalizeEnabled: (e.currentTarget as HTMLInputElement).checked })} />
+					<span>normalize</span>
+				</label>
+				<span class="mst-field">Target
+					<input class="cut-inp mono" type="number" min="-40" max="0" step="0.5" value={preset.targetLufs}
+						aria-label="Target LUFS" oninput={(e) => patchPreset({ targetLufs: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">LUFS</span>
+				</span>
+				<span class="mst-field">True-peak
+					<input class="cut-inp mono" type="number" min="-6" max="0" step="0.5" value={preset.truePeakDb}
+						aria-label="True-peak ceiling (dB)" oninput={(e) => patchPreset({ truePeakDb: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">dB</span>
+				</span>
+			</div>
+
+			<!-- Bus compressor -->
+			<div class="mst-row">
+				<span class="mst-name">Bus comp</span>
+				<label class="mst-toggle">
+					<input type="checkbox" checked={!!preset.busCompressEnabled}
+						onchange={(e) => patchPreset({ busCompressEnabled: (e.currentTarget as HTMLInputElement).checked })} />
+					<span>on</span>
+				</label>
+				<span class="mst-field" title="Compressor threshold (dB)">Thr
+					<input class="cut-inp mono" type="number" min="-60" max="0" step="1" value={preset.busThresholdDb}
+						aria-label="Compressor threshold (dB)" oninput={(e) => patchPreset({ busThresholdDb: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">dB</span>
+				</span>
+				<span class="mst-field" title="Compressor ratio">Ratio
+					<input class="cut-inp mono" type="number" min="1" max="20" step="0.5" value={preset.busRatio}
+						aria-label="Compressor ratio" oninput={(e) => patchPreset({ busRatio: Number((e.currentTarget as HTMLInputElement).value) })} />
+				</span>
+				<span class="mst-field" title="Attack (ms)">Atk
+					<input class="cut-inp mono" type="number" min="1" max="2000" step="1" value={preset.busAttackMs}
+						aria-label="Compressor attack (ms)" oninput={(e) => patchPreset({ busAttackMs: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">ms</span>
+				</span>
+				<span class="mst-field" title="Release (ms)">Rel
+					<input class="cut-inp mono" type="number" min="1" max="9000" step="1" value={preset.busReleaseMs}
+						aria-label="Compressor release (ms)" oninput={(e) => patchPreset({ busReleaseMs: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">ms</span>
+				</span>
+				<span class="mst-field" title="Make-up gain (dB)">Makeup
+					<input class="cut-inp mono" type="number" min="-12" max="12" step="0.5" value={preset.busMakeupDb}
+						aria-label="Makeup gain (dB)" oninput={(e) => patchPreset({ busMakeupDb: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">dB</span>
+				</span>
+			</div>
+
+			<!-- Limiter -->
+			<div class="mst-row">
+				<span class="mst-name">Limiter</span>
+				<label class="mst-toggle">
+					<input type="checkbox" checked={!!preset.limiterEnabled}
+						onchange={(e) => patchPreset({ limiterEnabled: (e.currentTarget as HTMLInputElement).checked })} />
+					<span>on</span>
+				</label>
+				<span class="mst-field" title="True-peak limiter ceiling (dB)">Ceiling
+					<input class="cut-inp mono" type="number" min="-6" max="0" step="0.5" value={preset.limiterThresholdDb}
+						aria-label="Limiter ceiling (dB)" oninput={(e) => patchPreset({ limiterThresholdDb: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">dB</span>
+				</span>
+			</div>
+
+			<!-- Per-lane tone / harmonic shaping -->
+			<div class="mst-row">
+				<span class="mst-name">Lane tone</span>
+				<span class="mst-field" title="High-pass cutoff (Hz) — removes rumble/DC from each added lane">HP
+					<input class="cut-inp mono" type="number" min="0" max="500" step="5" value={preset.laneHighpassHz}
+						aria-label="Lane high-pass (Hz)" oninput={(e) => patchPreset({ laneHighpassHz: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">Hz</span>
+				</span>
+				<span class="mst-field" title="Low shelf (bass control) — gain in dB">Bass
+					<input class="cut-inp mono" type="number" min="-12" max="12" step="0.5" value={preset.laneLowShelfDb}
+						aria-label="Lane low-shelf gain (dB)" oninput={(e) => patchPreset({ laneLowShelfDb: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">dB @</span>
+					<input class="cut-inp mono" type="number" min="20" max="500" step="5" value={preset.laneLowShelfHz}
+						aria-label="Lane low-shelf frequency (Hz)" oninput={(e) => patchPreset({ laneLowShelfHz: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">Hz</span>
+				</span>
+				<span class="mst-field" title="Presence / mid peak — gain in dB">Mid
+					<input class="cut-inp mono" type="number" min="-12" max="12" step="0.5" value={preset.laneMidDb}
+						aria-label="Lane mid gain (dB)" oninput={(e) => patchPreset({ laneMidDb: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">dB @</span>
+					<input class="cut-inp mono" type="number" min="100" max="8000" step="50" value={preset.laneMidHz}
+						aria-label="Lane mid frequency (Hz)" oninput={(e) => patchPreset({ laneMidHz: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">Hz</span>
+				</span>
+				<span class="mst-field" title="High shelf (air / top) — gain in dB">Air
+					<input class="cut-inp mono" type="number" min="-12" max="12" step="0.5" value={preset.laneHighShelfDb}
+						aria-label="Lane high-shelf gain (dB)" oninput={(e) => patchPreset({ laneHighShelfDb: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">dB</span>
+				</span>
+			</div>
+
+			<!-- Output width -->
+			<div class="mst-row">
+				<span class="mst-name">Output</span>
+				<label class="mst-toggle" title="Keep the mix stereo (off = fold to mono — not recommended for music)">
+					<input type="checkbox" checked={!!preset.stereoEnabled}
+						onchange={(e) => patchPreset({ stereoEnabled: (e.currentTarget as HTMLInputElement).checked })} />
+					<span>stereo</span>
+				</label>
+				<span class="mono muted mst-note">per-lane tone + bus comp/limiter/loudnorm ride the S4 graph</span>
+			</div>
+		</section>
 	{/if}
 </div>
 
@@ -646,6 +838,49 @@
 		min-height: 100%;
 		min-width: 0;
 	}
+	/* ── Mastering / composition preset panel (0015) ── */
+	.mst {
+		border: 1px solid var(--border);
+		border-radius: 0;
+		background: var(--bg-secondary);
+		padding: 10px 12px;
+		display: flex;
+		flex-direction: column;
+		gap: 9px;
+	}
+	.mst-row {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		flex-wrap: wrap;
+		font-size: 11px;
+	}
+	.mst-name {
+		font-weight: 700;
+		font-size: 10px;
+		letter-spacing: .08em;
+		color: var(--accent-color, #7dd3fc);
+		min-width: 70px;
+	}
+	.mst-toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		font-size: 10.5px;
+		color: var(--text-secondary);
+		cursor: pointer;
+		user-select: none;
+	}
+	.mst-toggle input { accent-color: var(--accent-color, #7dd3fc); }
+	.mst-field {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		font-size: 10.5px;
+		color: var(--text-muted);
+	}
+	.mst-field .cut-inp { width: 54px; }
+	.mst-note { font-size: 9.5px; margin-left: auto; }
 	.cut-head {
 		display: flex;
 		align-items: center;
@@ -817,6 +1052,21 @@
 		border-radius: 999px;
 		padding: 2px 8px;
 	}
+	.tk-toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		font-size: 10px;
+		font-weight: 700;
+		color: var(--text-muted, #6b6b80);
+		cursor: pointer;
+		user-select: none;
+	}
+	.tk-toggle input {
+		accent-color: var(--accent-color, #f59e0b);
+		cursor: pointer;
+	}
+	.tk-row .disabled { opacity: .4; }
 	.tk-db { font-size: 10.5px; min-width: 38px; text-align: right; }
 	.tk-wave {
 		display: flex;

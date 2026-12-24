@@ -54,6 +54,7 @@ import CutPanel from './CutPanel.svelte';
 		onMetaChange,
 		onApplied,
 		onCompose = undefined,
+		onComposeCut = undefined,
 		onemptyprimary = undefined,
 		emptyPrimaryLabel = undefined,
 		ontrsample = undefined,
@@ -86,6 +87,9 @@ import CutPanel from './CutPanel.svelte';
 		onMetaChange: (meta: { extractSections: number; stale: boolean }) => void;
 		onApplied: (sessionId: string) => void;
 		onCompose?: () => void;
+		// Cut-mode compose (video backbone + mixed sound lanes): receives the live
+		// final-cut sidecar the owner arranged, and runs compose_final_cut.
+		onComposeCut?: (cut: import('$types').SessionFinalCut, mastering?: import('$types').CompositionPreset) => void;
 		// S6: empty-state CTAs (create project/session, try the sample run).
 		onemptyprimary?: () => void;
 		emptyPrimaryLabel?: string;
@@ -144,7 +148,7 @@ import CutPanel from './CutPanel.svelte';
 		/>
 	</div>
 	<div class="harness-mount" class:harness-hidden={composerTab !== 'cut'}>
-		<CutPanel {session} {onCompose} />
+		<CutPanel {session} {onCompose} {onComposeCut} />
 	</div>
 {:else}
 	<div class="composer-empty">

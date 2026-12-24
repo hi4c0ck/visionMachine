@@ -13,6 +13,8 @@ pub use storage::db::Database;
 
 pub mod generation;
 
+
+
 #[derive(Clone)]
 pub struct AppState {
     pub username: Arc<tokio::sync::Mutex<Option<String>>>,
@@ -565,6 +567,8 @@ pub fn run() {
             commands::composer::save_composer,
             commands::composer::get_final_cut,
             commands::composer::save_final_cut,
+            commands::composer::get_composition_preset,
+            commands::composer::save_composition_preset,
             commands::director::director_run_flow,
             commands::director::director_list_flows,
             commands::director::director_load_flow,
@@ -601,6 +605,7 @@ commands::generation::extract_pipe_last_frame,
             commands::generation::reveal_media_folder,
             commands::generation::copy_audio_to_session,
             commands::generation::read_audio_peaks,
+            commands::final_cut::compose_final_cut,
             commands::generation::backfill_media_proxies,
             commands::generation::retry_failed_video_downloads,
             // Settings & provider system (Phase 1)

@@ -51,6 +51,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	import { invoke, isTauri } from '@tauri-apps/api/core';
 	import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
 	import { listen } from '@tauri-apps/api/event';
+	import { swallow } from '$lib/swallow';
 
 	let {
 		userName,
@@ -448,7 +449,10 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		// the new ones start → 669MB GPU process spike → AMD driver
 		// watchdog crash. If no proxy sibling exists the media handler
 		// serves the original (backfill creates proxies on session open).
-		const url = await toMediaUrl(path, { variant: 'preview' }).catch(() => null);
+		const url = await toMediaUrl(path, { variant: 'preview' }).catch((e) => {
+			swallow('attach-toMediaUrl preview resolve failed — falling back to no preview', e);
+			return null;
+		});
 		logComponentEndpoint(`[GEN] step ${selectedSessionId ?? '-'} attach-toMediaUrl-done url=${url ? 'yes' : 'null'}`);
 		if (url && before !== selectedSessionId) {
 			// The user switched sessions mid-flight: only honor the attach when
@@ -784,8 +788,9 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		dismissedFor = userName;
 		try {
 			onboardingDismissed = localStorage.getItem(onboardingKey()) === '1';
-		} catch {
+		} catch (e) {
 			// Storage unavailable (private mode / no DOM): checklist just shows.
+			swallow('onboarding: localStorage unavailable — checklist shows every mount', e);
 		}
 	});
 	const onboardingSteps = $derived.by(() => {
@@ -807,8 +812,9 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		onboardingDismissed = true;
 		try {
 			localStorage.setItem(onboardingKey(), '1');
-		} catch {
+		} catch (e) {
 			// Storage unavailable: dismissal lasts for this mount only.
+			swallow('onboarding: localStorage unavailable — dismissal lasts this mount only', e);
 		}
 	}
 	// S11: pinned projects/sessions for the panel's Pinned section.
@@ -827,8 +833,9 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 				pinnedProjectIds = Array.isArray(parsed?.projects) ? parsed.projects : [];
 				pinnedSessionIds = Array.isArray(parsed?.sessions) ? parsed.sessions : [];
 			}
-		} catch {
+		} catch (e) {
 			// Storage unavailable / corrupt: pins start empty this mount.
+			swallow('pins: localStorage unavailable/corrupt — pins start empty this mount', e);
 		}
 	});
 	function togglePin(kind: 'project' | 'session', id: string) {
@@ -846,8 +853,9 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 				`vm-pinned-${userName}`,
 				JSON.stringify({ projects: pinnedProjectIds, sessions: pinnedSessionIds }),
 			);
-		} catch {
+		} catch (e) {
 			// Storage unavailable: pins last for this mount only.
+			swallow('pins: localStorage unavailable — pins last this mount only', e);
 		}
 	}
 	// S13/S20: panel layout (resizable/collapsible, persisted per user)
@@ -1239,7 +1247,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 					if (progressMinimized) pillTerminal = (g.status ?? 'done') === 'done' ? 'done' : 'error';
 					if (selectedSession) localStorage.removeItem(`visionmachine:generation-group:${selectedSession.id}`);
 				}
-			}).catch(() => {});
+			}).catch((e) => swallow('group poll tick failed (fetchGenerationGroup) — retrying next interval', e));
 		}, 2000);
 	}
 	// Group event watcher (extracted from `confirmSessionGenerate` so the
@@ -1255,7 +1263,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 		void subscribeGroupEvent(gid, (event) => {
 			if (event.pipeId && event.taskId) {
 				groupPipeTaskIds[event.pipeId] = event.taskId;
-				void fetchGenerationTask(event.taskId).then((view) => { groupTaskViews[event.pipeId!] = view; }).catch(() => {});
+				void fetchGenerationTask(event.taskId).then((view) => { groupTaskViews[event.pipeId!] = view; }).catch((e) => swallow('fetchGenerationTask failed (group event pipe update)', e));
 			}
 			if (event.kind === 'pipe-started' && event.pipeId && event.taskId) {
 				groupTaskId = event.taskId;
@@ -1266,14 +1274,14 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 					groupLog.groupId = event.groupId;
 					void writeGenerationLogStart(groupLog);
 				}
-				void fetchGenerationTask(event.taskId).then((view) => { activeTask = view; groupTaskViews[event.pipeId!] = view; }).catch(() => {});
+				void fetchGenerationTask(event.taskId).then((view) => { activeTask = view; groupTaskViews[event.pipeId!] = view; }).catch((e) => swallow('fetchGenerationTask failed (pipe-started event)', e));
 			}
 			if (event.kind === 'pipe-terminal' && event.taskId && event.pipeId) {
 				void fetchGenerationTask(event.taskId).then((view) => {
 					groupTaskViews[event.pipeId!] = view;
 					if (view.taskId === activeTaskId) activeTask = view; // keep pill/modal live after the poller stopped
 					void reconcileTerminal(view);
-				}).catch(() => {});
+				}).catch((e) => swallow('fetchGenerationTask failed (pipe-terminal event)', e));
 			}
 			if (event.kind === 'compose-terminal') {
 				if (activeGroupId) {
@@ -1295,7 +1303,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 						if (g.composeState === 'done' && g.sessionVideoPath && selectedSession) {
 							void attachSessionVideo(g.sessionVideoPath, `${selectedSession.name} — session video`);
 						}
-					}).catch(() => {});
+					}).catch((e) => swallow('fetchGenerationGroup failed (compose-terminal event)', e));
 				}
 				return;
 			}
@@ -1320,7 +1328,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 						if (g.composeState === 'done' && g.sessionVideoPath && selectedSession) {
 							void attachSessionVideo(g.sessionVideoPath, `${selectedSession.name} — session video`);
 						}
-					}).catch(() => {});
+					}).catch((e) => swallow('fetchGenerationGroup failed (group-terminal syncCompose)', e));
 				};
 				syncCompose();
 				setTimeout(syncCompose, 1500);
@@ -1419,7 +1427,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 		// force-close watchdog (it would otherwise cancel the live tasks
 		// 60 s after the original X-click despite this explicit "stay"
 		// choice).
-		if (isTauri()) void invoke('close_dismissed').catch(() => {});
+		if (isTauri()) void invoke('close_dismissed').catch((e) => swallow('close_dismissed invoke failed (watchdog not disarmed)', e));
 	}
 
 	// Settings modal (Phase 3): opened from the profile panel (Defaults tab)
@@ -1996,7 +2004,10 @@ let closeFlushUnlisten: (() => void) | undefined;
 				const w = inner.width / scale;
 				const h = inner.height / scale;
 				prePortraitSize = { width: w, height: h };
-				await win.unmaximize().catch(() => undefined);
+				await win.unmaximize().catch((e) => {
+					swallow('portrait window unmaximize failed (fallback size may not fit)', e);
+					return undefined;
+				});
 				await win.setSize(new LogicalSize(Math.max(360, Math.round((h * 9) / 16)), h));
 				await win.center();
 			} catch (e) {
@@ -2251,7 +2262,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 					if (group.groupId !== activeGroupId) return; // a newer session took over mid-flight
 					if (view.pipeId) groupTaskViews[view.pipeId] = view;
 					if (view.taskId === activeTaskId) activeTask = view;
-				}).catch(() => {});
+				}).catch((e) => swallow('fetchGenerationTask failed (session switch rehydrate)', e));
 			}
 		}
 		groupComposeState = group.composeState ?? null;
@@ -3037,7 +3048,10 @@ let closeFlushUnlisten: (() => void) | undefined;
 		const dest = await saveDialog({
 			defaultPath: `${safeName}.vmproject.zip`,
 			filters: [{ name: 'VisionMachine project', extensions: ['zip'] }],
-		}).catch(() => null);
+		}).catch((e) => {
+			swallow('saveDialog failed (project export)', e);
+			return null;
+		});
 		if (!dest || Array.isArray(dest)) return;
 		exportingProjectId = projectId;
 		try {
@@ -3058,7 +3072,10 @@ let closeFlushUnlisten: (() => void) | undefined;
 		const picked = await openDialog({
 			multiple: false,
 			filters: [{ name: 'VisionMachine project', extensions: ['zip'] }],
-		}).catch(() => null);
+		}).catch((e) => {
+			swallow('openDialog failed (project import)', e);
+			return null;
+		});
 		if (!picked || Array.isArray(picked)) return;
 		importingProject = true;
 		try {
@@ -3335,6 +3352,48 @@ let closeFlushUnlisten: (() => void) | undefined;
 			flashToast(e instanceof Error ? e.message : String(e), 'error');
 		})
 		.finally(() => { composing = false; });
+	}
+
+	/** Cut-mode "Compose final": build the plain video backbone (the session
+	 *  splice), then run the cut audio-mix graph over it (compose_final_cut)
+	 *  with the live final-cut sidecar the owner arranged in the Cut tab. The
+	 *  cut's added sound lanes + original-audio gain land on the new master;
+	 *  the result is attached to the top panel and persisted. */
+	function composeFinalCut(cut: import('$types').SessionFinalCut, mastering?: import('$types').CompositionPreset) {
+		if (!selectedSession || composing) return;
+		const sessionId = selectedSession.id;
+		const hasSources = selectedSession.pipes?.some((p: any) => p.lastGeneration?.videoPath);
+		if (!hasSources) { flashToast(APP_CONSTANTS.strings.composeSessionNoSources, 'info'); return; }
+		if (ffmpegCapability?.source === 'none') { flashToast(APP_CONSTANTS.strings.composeSessionNoFfmpeg, 'error'); return; }
+		composing = true;
+		compositionProgress = { phase: 'preparing', progress: 0, detail: 'Composing final cut…' };
+		// 1. Build the plain video backbone (the session splice) — the cut graph
+		//    mixes audio over this spine.
+		invoke<{ outputPath: string }>('compose_session_video', {
+			input: { session_id: sessionId, pipe_ids: null, trim_boundary: null, overlap_frames: null },
+		})
+			.then((r) => {
+				compositionProgress = { phase: 'reencode', progress: 0.5, detail: 'Mixing sound…' };
+				// 2. Run the cut audio-mix graph over the backbone + the owner's
+				//    arranged sound lanes (added tracks + original-audio gain),
+				//    driving the mastering preset (loudnorm -14 LUFS + bus
+				//    compressor/limiter + per-lane tone).
+				return invoke<{ finalPath: string; tracks: number }>('compose_final_cut', {
+					input: { session_id: sessionId, cut, video_backbone: r.outputPath, mastering: mastering || undefined },
+				});
+			})
+			.then((r) => {
+				compositionProgress = { phase: 'complete', progress: 1, detail: 'Complete' };
+				flashToast(`Final cut ready (${r.tracks} sound lane${r.tracks === 1 ? '' : 's'})`, 'success');
+				void attachSessionVideo(r.finalPath, `${selectedSession?.name ?? 'Session'} — final`);
+				groupComposeSnapshot = null;
+				void loadSession(sessionId);
+			})
+			.catch((e) => {
+				flashToast(e instanceof Error ? e.message : String(e), 'error');
+				compositionProgress = null;
+			})
+			.finally(() => { composing = false; });
 	}
 
 	// ── Pipe-level generation flow (D1–D9) ──────────────────────────────────
@@ -3899,15 +3958,19 @@ let closeFlushUnlisten: (() => void) | undefined;
 					for (const p of g.pipes) if (p.taskId) lastTaskId = p.taskId;
 					if (lastTaskId) {
 						activeTaskId = lastTaskId;
-						activeTask = await fetchGenerationTask(lastTaskId).catch(() => null);
+						activeTask = await fetchGenerationTask(lastTaskId).catch((e) => {
+							swallow('fetchGenerationTask failed (reopen progress modal)', e);
+							return null;
+						});
 					}
 					// Closing the modal stopped the group poller — re-arm the
 					// terminal-detection safety net, so a lost event watcher can't
 					// leave `activeGroupId` set (and the Generate button no-op'ing)
 					// forever.
 					startGroupPoll();
-				} catch {
+				} catch (e) {
 					// The group is gone (evicted/closed) — nothing to re-open.
+					swallow('progress modal re-hydrate: group gone (evicted/closed)', e);
 				}
 			}
 			if (!activeTaskId && !activeTask) return;
@@ -4339,6 +4402,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 				onMetaChange={(meta: { extractSections: number; stale: boolean }) => (tabMeta = meta)}
 				onApplied={(id: string) => touchSession(id)}
 				onCompose={composeSessionVideo}
+				onComposeCut={composeFinalCut}
 				onemptyprimary={handleEmptyPrimary}
 				emptyPrimaryLabel={emptyPrimaryLabel}
 				ontrsample={handleTrySample}

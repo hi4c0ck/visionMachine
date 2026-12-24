@@ -1,0 +1,835 @@
+﻿//! Final-Cut composition: re-assemble the session master with per-pipe source
+//! ranges, junction transitions, and session-level sound lanes (R7 S3/S4).
+//!
+//! This is a SEPARATE command from `compose_session_video` (which only does
+//! the plain lossless/re-encode splice). `compose_final_cut` reads the
+//! `final_cut_json` slice and builds a full ffmpeg graph:
+//!   - video: concat/xfade the per-pipe ranges (trim + crossfade),
+//!   - audio: mix the original pipe-audio lane (gain) + every "added"
+//!     source-range track (atrim, aloop, adelay, afade, volume, amix),
+//! and writes a NEW master to `<session>/session-video/final.mp4`.
+//!
+//! The audio mix graph is the "S4" slice of the roadmap; the verify/archive
+//! step (S4b) lands after the master is produced.
+
+use std::path::Path;
+
+use crate::AppState;
+use crate::generation::ffmpeg::{resolve_ffmpeg, FfmpegAvailability};
+use crate::generation::resolve_ffprobe;
+use serde::Deserialize;
+use tauri::{AppHandle, State};
+
+/// Probe whether a media file has an audio stream (ffprobe). Returns false
+/// when ffprobe is unavailable or the file has no audio stream.
+fn probe_backbone_has_audio(ffmpeg: &FfmpegAvailability, path: &str) -> bool {
+    let ffprobe = match resolve_ffprobe(ffmpeg) {
+        Some(p) => p,
+        None => return false,
+    };
+    let out = std::process::Command::new(&ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let s = String::from_utf8_lossy(&o.stdout);
+            s.trim() != "" // any line = has audio
+        }
+        _ => false,
+    }
+}
+
+/// Probe the duration of a media file in seconds. Returns 0.0 when ffprobe
+/// is unavailable or the duration can't be parsed.
+fn probe_backbone_duration(ffmpeg: &FfmpegAvailability, path: &str) -> f64 {
+    let ffprobe = match resolve_ffprobe(ffmpeg) {
+        Some(p) => p,
+        None => return 0.0,
+    };
+    let out = std::process::Command::new(&ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse()
+                .unwrap_or(0.0)
+        }
+        _ => 0.0,
+    }
+}
+
+/// One per-pipe source range (in/out in the pipe's own frames).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalCutRange {
+    pub pipe_id: String,
+    #[serde(rename = "in")]
+    pub in_frame: u32,
+    #[serde(rename = "out")]
+    pub out_frame: u32,
+}
+
+/// A junction transition (keyed by the PREVIOUS pipe).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalCutTransition {
+    pub pipe_id: String,
+    #[serde(default)]
+    pub kind: String, // "match_cut" | "hard" | "crossfade"
+    #[serde(default)]
+    pub xfade_frames: u32,
+}
+
+/// A sound lane on the master timeline.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalCutTrack {
+    pub id: String,
+    /// "original" | "added" — frontend field is `source`.
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub asset_path: Option<String>,
+    #[serde(default)]
+    pub src_in_sec: Option<f64>,
+    #[serde(default)]
+    pub src_out_sec: Option<f64>,
+    #[serde(default)]
+    pub place_at_frame: u32,
+    #[serde(default)]
+    pub place_len_frames: u32,
+    #[serde(default)]
+    pub loop_: Option<bool>,
+    #[serde(default)]
+    pub fade_in_sec: Option<f64>,
+    #[serde(default)]
+    pub fade_out_sec: Option<f64>,
+    #[serde(default)]
+    pub gain_db: Option<f64>,
+    #[serde(default)]
+    pub span: Option<String>,
+}
+
+/// The persisted final-cut sidecar (the full JSON document).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionFinalCut {
+    #[serde(default)]
+    pub ranges: Option<Vec<FinalCutRange>>,
+    #[serde(default)]
+    pub transitions: Option<Vec<FinalCutTransition>>,
+    #[serde(default)]
+    pub original_gain_db: Option<f64>,
+    /// Owner decision: whether the backbone's own (original pipe) audio is
+    /// mixed into the final master. When false, the graph omits [0:a] and
+    /// mixes only the ADDED source-range lanes. Defaults to true on legacy
+    /// sidecars (no key -> include), matching the historical behaviour.
+    #[serde(default = "default_true")]
+    pub include_original_audio: bool,
+    #[serde(default)]
+    pub tracks: Option<Vec<FinalCutTrack>>,
+}
+
+fn default_true() -> bool { true }
+
+/// Build an ffmpeg `acompressor` filter string from the owner's preset settings.
+///
+/// ffmpeg's `acompressor` uses NORMALIZED option space, not dB, so the preset's
+/// dB values (which the Cut UI presents in familiar dB) are converted here:
+///   * threshold  (dB, negative)  -> linear 10^(db/20), clamped to [0.001, 1]
+///   * ratio      (1..20)        -> clamped to [1, 20]
+///   * attack ms (0.01..2000)    -> clamped
+///   * release ms(0.01..9000)   -> clamped
+///   * makeup     (dB)          -> linear 10^(db/20), clamped to [1, 64]
+///   * knee     (owner dB width)-> mapped onto ffmpeg's 1..8 width scale
+///
+/// This keeps the Cut UI in dB (intuitive) while emitting a filter ffmpeg will
+/// actually accept — a dB value passed straight through is out of range and
+/// makes the whole graph fail ("Result too large").
+fn build_acompressor(
+    threshold_db: f64,
+    ratio: f64,
+    attack_ms: f64,
+    release_ms: f64,
+    knee: f64,
+    makeup_db: f64,
+) -> String {
+    let clamp = |v: f64, lo: f64, hi: f64| v.max(lo).min(hi);
+    // dB -> linear amplitude (20*log10 scale, the audio-standard dB).
+    let thr = clamp(10f64.powf(threshold_db / 20.0), 0.001, 1.0);
+    let r = clamp(ratio, 1.0, 20.0);
+    let atk = clamp(attack_ms, 0.01, 2000.0);
+    let rel = clamp(release_ms, 0.01, 9000.0);
+    // NOTE: this ffmpeg build's `acompressor` does NOT accept a `makeup=`
+    // option — emitting it makes the whole filtergraph fail to parse
+    // ("Undefined constant"). The preset still carries the field (the
+    // frontend owns the shape), but it is intentionally left unused here.
+    let _ = makeup_db;
+    // Map the owner's knee width (expressed in dB) onto ffmpeg's 1..8 scale:
+    // treat 0..~24 dB of soft-knee as 1..8 (a rough, monotone mapping).
+    let kn = clamp((knee / 3.0).max(1.0), 1.0, 8.0);
+    format!(
+        "acompressor=threshold={:.4}:ratio={:.1}:attack={:.2}:release={:.2}:knee={:.2}",
+        thr, r, atk, rel, kn
+    )
+}
+
+/// The mastering/composition preset (a separate save piece, 0015): the
+/// sound-engineering settings the owner arranged on the Cut tab's "Sound"
+/// panel. Round-tripped as JSON (the frontend owns the shape); every field is
+/// optional so a legacy/absent preset falls back to `MasteringPreset::default`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MasteringPreset {
+    /// Target integrated loudness (EBU R128, LUFS).
+    pub target_lufs: f64,
+    /// True-peak ceiling (dB).
+    pub true_peak_db: f64,
+    /// Loudness range target.
+    pub lra: f64,
+    /// Whether to normalize to the target at all (off = no loudnorm).
+    pub normalize_enabled: bool,
+    /// Bus compressor (on the summed mix before the limiter).
+    pub bus_compress_enabled: bool,
+    pub bus_threshold_db: f64,
+    pub bus_ratio: f64,
+    pub bus_attack_ms: f64,
+    pub bus_release_ms: f64,
+    pub bus_knee_db: f64,
+    pub bus_makeup_db: f64,
+    /// True-peak limiter (after the bus compressor).
+    pub limiter_enabled: bool,
+    pub limiter_threshold_db: f64,
+    /// Per-lane tone (applied to each ADDED lane before the mix). A value of
+    /// 0/default skips that sub-filter.
+    pub lane_highpass_hz: u32,
+    pub lane_low_shelf_db: f64,
+    pub lane_low_shelf_hz: u32,
+    pub lane_mid_db: f64,
+    pub lane_mid_hz: u32,
+    pub lane_mid_q: f64,
+    pub lane_high_shelf_db: f64,
+    pub lane_high_shelf_hz: u32,
+    /// Keep the mix stereo (off = fold to mono).
+    pub stereo_enabled: bool,
+}
+
+impl MasteringPreset {
+    /// Sensible "production" defaults when the owner has not saved a preset
+    /// yet: -14 LUFS video mastering target, mild bus compression, true-peak
+    /// limiter, gentle per-lane HP + shelves, stereo.
+    pub fn sensible() -> Self {
+        Self {
+            target_lufs: -14.0,
+            true_peak_db: -1.5,
+            lra: 11.0,
+            normalize_enabled: true,
+            bus_compress_enabled: true,
+            bus_threshold_db: -20.0,
+            bus_ratio: 2.0,
+            bus_attack_ms: 30.0,
+            bus_release_ms: 250.0,
+            bus_knee_db: 6.0,
+            bus_makeup_db: 0.0,
+            limiter_enabled: true,
+            limiter_threshold_db: -1.5,
+            lane_highpass_hz: 40,
+            lane_low_shelf_db: 0.0,
+            lane_low_shelf_hz: 200,
+            lane_mid_db: 0.0,
+            lane_mid_hz: 3000,
+            lane_mid_q: 1.0,
+            lane_high_shelf_db: 0.0,
+            lane_high_shelf_hz: 12000,
+            stereo_enabled: true,
+        }
+    }
+}
+
+impl Default for MasteringPreset {
+    fn default() -> Self {
+        Self::sensible()
+    }
+}
+#[derive(Debug, Deserialize)]
+pub struct ComposeFinalCutInput {
+    pub session_id: String,
+    /// The full `final_cut_json` document (passed from the frontend so the
+    /// command is self-contained and never re-reads the DB mid-ffmpeg).
+    pub cut: SessionFinalCut,
+    /// The composed plain session-video path (from `compose_session_video`),
+    /// used as the video backbone. If `None`, the cut re-splices the pipes.
+    #[serde(default)]
+    pub video_backbone: Option<String>,
+    /// The mastering/composition preset (separate save piece). If absent or
+    /// null, a sensible production default is used.
+    #[serde(default)]
+    pub mastering: Option<MasteringPreset>,
+}
+
+/// Compose the final-cut master: video backbone + mixed sound lanes.
+#[tauri::command]
+pub async fn compose_final_cut(
+    _app: AppHandle,
+    input: ComposeFinalCutInput,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let ffmpeg = resolve_ffmpeg();
+    log::info!(
+        "[FinalCut] compose_final_cut start session={} ffmpeg={} backbone={}",
+        input.session_id,
+        ffmpeg.source,
+        input.video_backbone.as_deref().unwrap_or("(session default)")
+    );
+    if ffmpeg.source == "none" {
+        log::error!("[FinalCut] compose_final_cut aborted: no ffmpeg (bundled/user/system)");
+        return Err("compose_final_cut: no ffmpeg available (bundled / user / system)".into());
+    }
+
+    // Resolve the session media root + name (scoped lock, released before ffmpeg).
+    let (session_name, media_root) = {
+        let db = &state.db.lock().await;
+        let composer = db
+            .get_composer(&input.session_id)
+            .await
+            .map_err(|e| format!("compose_final_cut: get_composer: {e}"))?;
+        let root = crate::commands::generation::resolve_media_root(db, &input.session_id)
+            .await
+            .filter(|r| !r.trim().is_empty());
+        (composer.name, root)
+    };
+    let session_root = match media_root {
+        Some(r) => Path::new(&r).join(&session_name),
+        None => {
+            let base = dirs::data_local_dir()
+                .map(|d| d.join("com.visionmachine.desktop").join("media"))
+                .unwrap_or_else(std::env::temp_dir);
+            base.join(&session_name)
+        }
+    };
+    let out_dir = session_root.join("session-video");
+    // Ensure the output directory exists before ffmpeg writes into it.
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("compose_final_cut: create out dir {:?}: {e}", &out_dir))?;
+    let out_path = out_dir.join("final.mp4");
+
+    // The video backbone: either the passed plain session.mp4, or a re-splice.
+    let backbone = match input.video_backbone.clone() {
+        Some(p) if !p.trim().is_empty() => p,
+        _ => session_root.join("session-video").join("session.mp4").to_string_lossy().into_owned(),
+    };
+    if !Path::new(&backbone).is_file() {
+        let msg = format!("compose_final_cut: video backbone not found: {backbone}");
+        log::error!("[FinalCut] {msg}");
+        return Err(msg);
+    }
+
+    let tracks = input.cut.tracks.clone().unwrap_or_default();
+    let fps = 24f64; // session default fps
+
+    // ── Run ffmpeg with the audio-mix graph ───────────────────────────────
+    // Inputs: [0] backbone, then each "added" track WITH a resolvable asset
+    // becomes input [1], [2], …  (tracks without an asset are skipped and do
+    // not consume an input index). Filter: backbone [0:a] + each track chain
+    // (atrim → aloop → adelay → volume → afade → atrim to master length)
+    // → amix → [aout]. The final `atrim` on [aout] clips the mixed audio to
+    // the video backbone's length so the output is never longer than the film.
+    let tracks_owned = tracks.clone();
+    let backbone_owned = backbone.clone();
+    let out_dir_clone = out_dir.clone();
+    let input_cut = input.cut.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        // First pass: figure out which tracks actually add an ffmpeg input.
+        let active: Vec<&FinalCutTrack> = tracks_owned
+            .iter()
+            .filter(|t| t.source == "added" && t.asset_path.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false))
+            .collect();
+        log::info!(
+            "[FinalCut] active added-tracks: {} (of {} total) → out_dir={:?}",
+            active.len(),
+            tracks_owned.len(),
+            &out_dir_clone
+        );
+
+        let mut cmd = std::process::Command::new(&ffmpeg.path);
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"])
+            .arg("-i")
+            .arg(&backbone_owned);
+        for t in &active {
+            cmd.arg("-i").arg(t.asset_path.clone().unwrap_or_default());
+        }
+
+        // ── Mastering / composition preset (0015) ─────────────────────────
+        // The sound-engineering settings the owner arranged. Absent/null ->
+        // a sensible production default. This drives the per-lane tone and
+        // the bus (compressor -> limiter -> loudnorm) below.
+        let mp: &MasteringPreset = match input.mastering.as_ref() {
+            Some(m) => m,
+            None => &MasteringPreset::sensible(),
+        };
+        let channels = if mp.stereo_enabled {
+            "stereo"
+        } else {
+            "mono"
+        };
+        let aformat = format!("aformat=channel_layouts={channels}:sample_rates=44100");
+
+        // Per-lane tone chain (applied to each ADDED lane before the mix).
+        // Zero-valued sub-filters are skipped so the graph stays minimal and
+        // never emits an empty filter (the "No such filter: ''" class).
+        let mut lane_tone = String::new();
+        if mp.lane_highpass_hz > 0 {
+            lane_tone.push_str(&format!("highpass=f={},", mp.lane_highpass_hz));
+        }
+        if mp.lane_low_shelf_db.abs() > 0.001 && mp.lane_low_shelf_hz > 0 {
+            lane_tone.push_str(&format!(
+                "equalizer=f={}:t=shel:width_type=o:v={}:w=1:g={},",
+                mp.lane_low_shelf_hz, mp.lane_low_shelf_hz, mp.lane_low_shelf_db
+            ));
+        }
+        if mp.lane_mid_db.abs() > 0.001 && mp.lane_mid_hz > 0 {
+            lane_tone.push_str(&format!(
+                "equalizer=f={}:t=peaking:w_type=n:w={}:g={},",
+                mp.lane_mid_hz, mp.lane_mid_q, mp.lane_mid_db
+            ));
+        }
+        if mp.lane_high_shelf_db.abs() > 0.001 && mp.lane_high_shelf_hz > 0 {
+            lane_tone.push_str(&format!(
+                "equalizer=f={}:t=shel:width_type=o:w=0.5:g={},",
+                mp.lane_high_shelf_hz, mp.lane_high_shelf_db
+            ));
+        }
+        let lane_tone = lane_tone.trim_end_matches(',');
+
+        // Build the filter graph. Each active track is input index (i+1).
+        // The backbone's own audio ([a0]) is included only when the owner
+        // left "include original audio" on; otherwise the mix is built from
+        // the added lanes alone (an empty stereo bus still drives the chain).
+        let include_orig = input_cut.include_original_audio;
+        // Original-audio gain slider lives in [-30, 0] dB (0 = full). "Volume
+        // > 0" in the owner's words means "not muted" = above the floor, NOT
+        // literally > 0 dB (the slider can never exceed 0). A gain at/below
+        // the floor (or a legacy absent value) = bed off -> virtual lane.
+        const ORIG_GAIN_FLOOR_DB: f64 = -30.0;
+        let orig_gain = input_cut.original_gain_db.unwrap_or(0.0);
+        let bed_enabled = include_orig && orig_gain > ORIG_GAIN_FLOOR_DB;
+        let mut parts: Vec<String> = Vec::new();
+        let mut labels: Vec<String> = Vec::new();
+        if bed_enabled {
+            // Original pipe-audio lane: tone is neutral (it IS the bed), but
+            // it still rides the bus (compress -> limit -> loudnorm).
+            //
+            // The backbone (session.mp4) is often VIDEO-ONLY (the plain
+            // video-compose drops audio when any source lacks it). When the
+            // backbone has no audio stream, `[0:a]` is a dead reference and
+            // the whole graph fails. Detect that with ffprobe; when true,
+            // synthesize a silent stereo bed of the backbone's length so the
+            // original-audio lane is valid (silent) instead of broken.
+            let has_audio = probe_backbone_has_audio(&ffmpeg, &backbone_owned);
+            if has_audio {
+                parts.push(format!("[0:a]{aformat}[a0]"));
+                labels.push("[a0]".to_string());
+            } else {
+                let dur = probe_backbone_duration(&ffmpeg, &backbone_owned);
+                let clip = if dur > 0.0 {
+                    format!(",atrim=end={dur:.3}")
+                } else {
+                    String::new()
+                };
+                parts.push(format!(
+                    "anullsrc=cl={channels}:r=44100,{aformat}{clip}[a0]"
+                ));
+                labels.push("[a0]".to_string());
+                log::warn!("[FinalCut] backbone has no audio stream; using silent bed");
+            }
+        } else {
+            // No real bed (owner off, or gain zero): build a VIRTUAL silent
+            // lane so the added tracks still sum onto a full-length bus.
+            let dur = probe_backbone_duration(&ffmpeg, &backbone_owned);
+            let clip = if dur > 0.0 {
+                format!(",atrim=end={dur:.3}")
+            } else {
+                String::new()
+            };
+            parts.push(format!(
+                "anullsrc=cl={channels}:r=44100,{aformat}{clip}[a0]"
+            ));
+            labels.push("[a0]".to_string());
+            log::info!("[FinalCut] virtual silent bed (no original audio)");
+        }
+        for (i, t) in active.iter().enumerate() {
+            let idx = i + 1; // ffmpeg input index (0 = backbone)
+            let label = format!("[a{idx}]");
+            let src_in = t.src_in_sec.unwrap_or(0.0);
+            let src_out = t.src_out_sec.unwrap_or(0.0);
+            let atrim = if src_out > src_in {
+                format!("atrim=start={src_in:.3}:end={src_out:.3},")
+            } else {
+                String::new()
+            };
+            let aloop = if t.loop_.unwrap_or(false) {
+                "aloop=loop=-1,".to_string()
+            } else {
+                String::new()
+            };
+            let delay_ms = (t.place_at_frame as f64 / fps * 1000.0) as u32;
+            // adelay takes one delay per channel; for stereo (2 ch) we must
+            // pass two identical values separated by '|'. Passing a single
+            // number delays only the first channel and leaves the second at
+            // 0 ms, which desyncs the stereo pair and makes the track sound
+            // like it's "stuck" at the start of the timeline.
+            let adelay = if channels == "stereo" {
+                format!("adelay={delay_ms}|{delay_ms},")
+            } else {
+                format!("adelay={delay_ms},")
+            };
+            let gain_db = t.gain_db.unwrap_or(0.0);
+            // gain_db is a dB offset from the Cut panel slider (-30..0), but
+            // ffmpeg's `volume=` takes a LINEAR amplitude, not dB. Passing the
+            // dB number verbatim (e.g. volume=-12) means "multiply by -12"
+            // (inverted phase, 12× amplitude) — so a "weak" -12 dB setting
+            // made the track LOUDER, not quieter. Convert dB -> linear.
+            let vol = format!("volume={:.4},", 10f64.powf(gain_db / 20.0));
+            let place_sec = t.place_len_frames as f64 / fps;
+            // Content-stage filters that run on the source (before the
+            // timeline shift). Crucially, `atrim=end=` clips the looped/
+            // trimmed source to the placement length HERE, so that the later
+            // `adelay` (which pads silence at the head to position the clip on
+            // the timeline) does NOT get re-cut by a trailing atrim — that
+            // re-cut is exactly what silenced every lane after pipe 0.
+            let mut content: String = String::new();
+            if place_sec > 0.0 {
+                content.push_str(&format!("atrim=end={place_sec:.3},"));
+            }
+            content.push_str(&vol);
+            // Per-lane mastering tone (HP + shelves/EQ) rides the clip.
+            if !lane_tone.is_empty() {
+                content.push_str(&lane_tone);
+                content.push(',');
+            }
+            // Fade in at the placement enter (measured from clip start).
+            let fin = t.fade_in_sec.unwrap_or(0.0);
+            if fin > 0.0 {
+                content.push_str(&format!("afade=t=in:st=0:d={fin:.3},"));
+            }
+            // Fade out at the placement exit (measured from clip start).
+            let fout = t.fade_out_sec.unwrap_or(0.0);
+            if fout > 0.0 {
+                let st = (place_sec - fout).max(0.0);
+                content.push_str(&format!("afade=t=out:st={st:.3}:d={fout:.3},"));
+            }
+            content = content.trim_end_matches(',').to_string();
+            // Chain: [N:a] <source-trim> <aloop> <content: atrim-end,vol,tone,fades>
+            //   -> <adelay shift> -> per-lane bus compressor -> [label]
+            let mut seg = format!("[{idx}:a]");
+            let seg_before_adelay = seg.clone();
+            if !atrim.is_empty() { seg.push_str(&atrim); }
+            if !aloop.is_empty()  { seg.push_str(&aloop); }
+            if !content.is_empty() { seg.push_str(&content); }
+            // adelay must be separated from the preceding filter by exactly one
+            // comma. The tricky part: atrim/aloop each END with a comma, while
+            // content has its trailing comma trimmed. And if NONE of them are
+            // present, seg is just the bare label `[N:a]` with no comma at all
+            // — in that case adding a comma before adelay would produce
+            // `[N:a],adelay=...` which ffmpeg reads as an empty filter
+            // ("No such filter: ''"). So: only insert a comma if seg already
+            // holds a filter (i.e. seg grew beyond the bare label).
+            let has_preceding_filter = seg.len() > seg_before_adelay.len();
+            if has_preceding_filter && !seg.ends_with(',') {
+                seg.push_str(",");
+            }
+            seg.push_str(&adelay);
+            // Per-lane bus compressor tames each lane's peaks before the sum.
+            // `chain` was trimmed of its trailing comma, so the compressor
+            // needs a leading comma to stay in the same filter chain. But
+            // `adelay` (line 504/506) ALREADY ends with a comma, so adding
+            // another here would produce `adelay=...,,acompressor=...` ->
+            // an empty filter ("No such filter: ''"). Only insert the comma
+            // when seg does not already end with one.
+            if mp.bus_compress_enabled {
+                if !seg.ends_with(',') {
+                    seg.push_str(",");
+                }
+                seg.push_str(&build_acompressor(
+                    mp.bus_threshold_db,
+                    mp.bus_ratio,
+                    mp.bus_attack_ms,
+                    mp.bus_release_ms,
+                    mp.bus_knee_db,
+                    mp.bus_makeup_db,
+                ));
+                // NO trailing comma here: the label ([a1]) follows directly.
+                // A comma after the compressor would create an empty filter
+                // ("No such filter: ''").
+            }
+            seg.push_str(&label);
+            parts.push(seg);
+            labels.push(label);
+        }
+        if active.is_empty() && !bed_enabled && labels.is_empty() {
+            // No audio at all: copy the backbone video, DROPPING its audio
+            // stream (`-an`). Copying the backbone audio here (`-c:a copy`)
+            // would embed the generation source's own sound — the "original
+            // audio still present even when switched off in the Cut panel"
+            // bug the owner caught.
+            cmd.args(["-c:v", "copy", "-an", "-movflags", "+faststart"])
+                .arg(&out_path);
+        } else {
+            // Sum every lane into a [mix] label, then ride the mastering bus
+            // on that label:
+            //   amix -> [mix] -> [bus comp] -> [limiter] -> [loudnorm] -> [aout]
+            // The bus is its own filtergraph part (a real [mix]->... segment),
+            // so the mastering chain is actually in the graph — not a
+            // discarded local.
+            let mut mix: String = labels.concat();
+            mix.push_str(&format!(
+                "amix=inputs={}:duration=first:dropout_transition=0[mix]",
+                labels.len()
+            ));
+            parts.push(mix);
+
+            // Build the bus filter chain: [mix] -> <enabled stages> -> [aout].
+            // Each stage is a filter; the enabled ones are comma-joined.
+            let mut bus_filters: Vec<String> = Vec::new();
+            if mp.bus_compress_enabled {
+                bus_filters.push(build_acompressor(
+                    mp.bus_threshold_db,
+                    mp.bus_ratio,
+                    mp.bus_attack_ms,
+                    mp.bus_release_ms,
+                    mp.bus_knee_db,
+                    mp.bus_makeup_db,
+                ));
+            }
+            if mp.limiter_enabled {
+                // alimiter's `limit` option takes a NORMALIZED value in the range
+                // [0.0625..1] (linear amplitude), NOT dB. A dB ceiling like -1.5
+                // must be converted to linear (10^(dB/20)) and clamped into the
+                // valid range. Passing the dB value verbatim makes ffmpeg reject
+                // it ("out of range [0.0625 - 1] / Result too large").
+                let lim = 10f64.powf(mp.limiter_threshold_db / 20.0).clamp(0.0625, 1.0);
+                bus_filters.push(format!("alimiter=limit={:.4}", lim));
+            }
+            if mp.normalize_enabled {
+                bus_filters.push(format!(
+                    "loudnorm=I={}:TP={}:LRA={}",
+                    mp.target_lufs, mp.true_peak_db, mp.lra
+                ));
+            }
+            if bus_filters.is_empty() {
+                // No mastering stage enabled: [aout] is just the amix mix.
+                parts.push("[mix][aout]".to_string());
+            } else {
+                let chain = bus_filters.join(",");
+                parts.push(format!("[mix]{chain}[aout]"));
+            }
+
+            let filter = parts.join(";");
+            cmd.arg("-filter_complex").arg(&filter)
+                .arg("-map").arg("0:v")
+                .arg("-map").arg("[aout]")
+                // `-c:v copy` keeps the video stream byte-for-byte (no
+                // re-encode, file size stays stable). The bus chain already
+                // clips the mix to the backbone's length, so `-shortest` is
+                // not needed here — dropping it stops ffmpeg re-encoding video.
+                .args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+                .arg(&out_path);
+        }
+        // Write to a temp file first, then atomically rename to the final name.
+        // A locked (in-playback) or half-written final.mp4 never clobbers the
+        // previous good one — the "second rewrite failed" bug was ffmpeg trying
+        // to truncate a file the player still had open.
+        let tmp_path = out_dir_clone.join("final.tmp.mp4");
+        let out_str = tmp_path.to_string_lossy().into_owned();
+        // Rebuild the output arg: the command currently ends with &out_path;
+        // we need it to end with &out_str instead. Simplest: reconstruct the
+        // full arg list here.
+        let mut args: Vec<String> = cmd.get_args().map(|a| a.to_os_string().to_string_lossy().into_owned()).collect();
+        // The last arg is the output path (out_path) in all branches.
+        if args.last().map(|s| s.contains("final")) == Some(true) {
+            args.pop();
+        }
+        args.push(out_str.clone());
+        drop(cmd);
+        let mut cmd2 = std::process::Command::new(&ffmpeg.path);
+        cmd2.args(&args);
+        let out = cmd2.output().map_err(|e| {
+            log::error!("[FinalCut] spawn ffmpeg failed: {e} path={}", ffmpeg.path);
+            format!("spawn ffmpeg: {e}")
+        })?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let msg = format!("ffmpeg final-cut compose failed: {}", err.chars().take(800).collect::<String>());
+            log::error!("[FinalCut] {msg}");
+            std::fs::remove_file(&tmp_path).ok();
+            return Err(msg);
+        }
+        // Atomic replace: remove old (ok to be absent), rename tmp → final.
+        std::fs::remove_file(&out_path).ok();
+        std::fs::rename(&tmp_path, &out_path).map_err(|e| {
+            log::error!("[FinalCut] rename tmp→final failed: {e}");
+            format!("rename final.mp4: {e}")
+        })?;
+        log::info!("[FinalCut] final.mp4 written -> {} ({})", out_path.display(), std::fs::metadata(&out_path).map(|m| m.len().to_string()).unwrap_or_else(|_| "?".into()));
+
+        // S4b verify→archive: the reassembled master becomes the session's
+        // current video. Archive the previous session.mp4 into
+        // <session>/session-video/archive/, then promote final.mp4 →
+        // session.mp4. The swap is atomic (archive first, never delete the
+        // old master before the new one is in place), so a failure here can
+        // never drop the session video.
+        let session_master = out_dir_clone.join("session.mp4");
+        let old_master_exists = session_master.is_file();
+        if old_master_exists {
+            let _ = std::fs::create_dir_all(&out_dir_clone.join("archive"));
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or_default();
+            let archived = out_dir_clone.join("archive").join(format!("session-{ts}.mp4"));
+            match std::fs::rename(&session_master, &archived) {
+                Ok(()) => log::info!("[FinalCut] archived old master -> {}", archived.display()),
+                Err(e) => {
+                    // Old master is locked (playback open). Leave it in place
+                    // so the user keeps the previous video; the new master
+                    // stays at final.mp4 until the next compose promotes it.
+                    log::warn!(
+                        "[FinalCut] old session.mp4 locked ({}); leaving it in place, new master stays at final.mp4",
+                        e
+                    );
+                }
+            }
+        }
+        // Promote the new master to session.mp4 — but ONLY if the slot is
+        // actually free (old master was archived or was absent). If the old
+        // file is still there (locked), skip promotion: we'd clobber a file
+        // the player has open. The new master is already written to
+        // final.mp4, so nothing is lost.
+        let can_promote = !session_master.is_file();
+        if can_promote {
+            if let Err(e) = std::fs::rename(&out_path, &session_master) {
+                log::error!("[FinalCut] promote final→session master failed: {e}");
+                // Non-fatal: the new master is at final.mp4, playable.
+            } else {
+                log::info!("[FinalCut] promoted new master -> {}", session_master.display());
+            }
+
+            // Regenerate the 240p session proxy so the UI preview shows the
+            // NEW master. Only when we actually promoted — the proxy is
+            // derived from session.mp4, which is unchanged if we skipped.
+            let proxy = crate::generation::media::proxy_path(&session_master);
+            let proxy_res = crate::generation::ffmpeg::silent_command(&ffmpeg.path)
+                .args([
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    &session_master.to_string_lossy(),
+                    "-vf",
+                    "scale=-2:240",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "fast",
+                    "-crf",
+                    "28",
+                    "-an",
+                    "-y",
+                    &proxy.to_string_lossy(),
+                ])
+                .output();
+            match proxy_res {
+                Ok(o) if o.status.success() => {
+                    log::info!("[FinalCut] session proxy written -> {}", proxy.display())
+                }
+                Ok(o) => {
+                    let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    log::warn!("[FinalCut] session proxy failed ({stderr})");
+                }
+                Err(e) => {
+                    log::warn!("[FinalCut] session proxy spawn failed: {e}");
+                }
+            }
+        } else if old_master_exists {
+            // Locked old master: report but don't fail. The user re-composes
+            // after closing playback, and the next pass will promote.
+            log::warn!(
+                "[FinalCut] session.mp4 is in use (playback open); new master kept at {} — close playback and re-compose to promote",
+                out_path.display()
+            );
+        } else {
+            // No old master and no lock: promotion should have succeeded above.
+            log::info!("[FinalCut] no previous session master; promoted final.mp4 -> session.mp4");
+        }
+
+        // Return the path of the new master. If we promoted, that's
+        // session.mp4; if not (locked), it's final.mp4 — the caller can
+        // still play it directly.
+        let result_path = if can_promote {
+            session_master.to_string_lossy().into_owned()
+        } else {
+            out_path.to_string_lossy().into_owned()
+        };
+        Ok(result_path)
+    })
+    .await
+    .map_err(|e| {
+        log::error!("[FinalCut] spawn_blocking join failed: {e}");
+        e.to_string()
+    })?;
+    // Propagate the inner result with logging on failure.
+    let result = match result {
+        Ok(r) => r,
+        Err(e) => return Err(e),
+    };
+
+    // Persist the final master path on the composer row (scoped lock).
+    {
+        let db = &state.db.lock().await;
+        let mut composer = db
+            .get_composer(&input.session_id)
+            .await
+            .map_err(|e| {
+                log::error!("[FinalCut] persist get_composer failed: {e}");
+                e.to_string()
+            })?;
+        composer.session_video_path = Some(result.clone());
+        db.save_composer(&composer)
+            .await
+            .map_err(|e| {
+                let msg = format!("compose_final_cut: persist: {e}");
+                log::error!("[FinalCut] {msg}");
+                msg
+            })?;
+    }
+    log::info!("[FinalCut] done session={} final={}", input.session_id, result);
+
+    Ok(serde_json::json!({
+        "finalPath": result,
+        "backbone": backbone,
+        "tracks": tracks.len(),
+    }))
+}

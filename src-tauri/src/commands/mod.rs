@@ -4,6 +4,7 @@ pub mod artifacts;
 pub mod auth;
 pub mod composer;
 pub mod director;
+pub mod final_cut;
 pub mod generation;
 pub mod portability;
 pub mod profiles;

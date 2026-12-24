@@ -94,6 +94,63 @@ pub async fn save_final_cut(
         .map_err(|e| e.to_string())
 }
 
+// ── R7 mastering / composition preset: its OWN piece (0015) ──
+// The mastering / sound-engineering settings (target LUFS, bus compressor,
+// true-peak limiter, per-lane EQ shelves, stereo) are a separate save piece:
+// the Cut tab reads/writes them through these two commands, and the pipe +
+// final-cut paths above NEVER touch them. Keeps them out of the composer
+// config_json blob and out of the session object that undo/redo
+// structuredClone()s — same "save by pieces" rule as the final-cut slice.
+
+/// The mastering preset's generic payload. The SHAPE is owned by the frontend
+/// (a `CompositionPreset` document); Rust round-trips it as a JSON document.
+#[derive(Debug, Deserialize)]
+pub struct SaveCompositionPresetInput {
+    pub session_id: String,
+    #[serde(default, alias = "preset")]
+    pub preset: Option<serde_json::Value>,
+}
+
+/// Read a session's mastering / composition preset. Returns the stored JSON
+/// document, or null when the session has no stored preset yet (the UI
+/// re-seeds sensible mastering defaults).
+#[tauri::command]
+pub async fn get_composition_preset(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let db = &state.db.lock().await;
+    let raw = db
+        .get_composition_preset(&session_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    match raw {
+        Some(s) => s
+            .parse::<serde_json::Value>()
+            .map_err(|e| format!("parse composition_preset_json: {e}")),
+        None => Ok(serde_json::Value::Null),
+    }
+}
+
+/// Write (upsert) a session's mastering / composition preset as a separate
+/// piece. A `null` preset clears the piece (an untouched session); a composer
+/// row is created on demand so arranging mastering before the first pipe save
+/// never fails.
+#[tauri::command]
+pub async fn save_composition_preset(
+    input: SaveCompositionPresetInput,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let db = &state.db.lock().await;
+    let payload = match input.preset {
+        Some(v) if !v.is_null() => Some(v.to_string()),
+        _ => None,
+    };
+    db.save_composition_preset(&input.session_id, payload.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // ── Commands ─────────────────────────────────────────────────────────────────
 
 #[tauri::command]

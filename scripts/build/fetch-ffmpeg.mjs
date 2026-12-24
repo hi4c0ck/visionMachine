@@ -93,18 +93,12 @@ const binariesDir =
 // in the same release are NOT what we pin. Bump PinnedFfmpegVersion +
 // ReleaseTag together to re-fetch a different ffmpeg generation.
 const PinnedFfmpegVersion = '9.0';
-const ReleaseTag = 'autobuild-2026-10-25-13-00'; // immutable FFmpeg build tag
+const ReleaseTag = 'autobuild-2026-12-22-12-44'; // immutable FFmpeg build tag
 // SHA-256 published by the GitHub release API for the current pinned asset.
 // Update this together with ReleaseTag when deliberately refreshing FFmpeg.
 const PinnedAssetSha256 = {
-  'ffmpeg-N-128094-g31855b2a70-win64-gpl.zip':
-    '94810842a634c7742936dc2690d6b4957561a38b05f00c27f045e07131924acc',
-  'ffmpeg-N-128094-g31855b2a70-winarm64-gpl.zip':
-    '73196a69262d6be099cde1d1fca98dca8130221ea92b06c7cc7483cbb90ddaa3',
-  'ffmpeg-N-128094-g31855b2a70-linux64-gpl.tar.xz':
-    'df26244c68c5523a656efdfcb6c70f3831665c4e3b31af313744484ee1e79a3a',
-  'ffmpeg-N-128094-g31855b2a70-linuxarm64-gpl.tar.xz':
-    '279086f1a945f3245edefbb101ebb9000b92f25913efe3271157d5dfb77881dd',
+  'ffmpeg-N-130566-g43ba638651-win64-gpl.zip':
+    'd7e0d0181bda2999ff19b0a15f9c70a64514e0b2d0887c5dad4cc67620e398a5',
 };
 
 // Per-EXECUTABLE SHA-256 pins, keyed by `<ReleaseTag>/<asset>/<tool>`.
@@ -116,22 +110,10 @@ const PinnedAssetSha256 = {
 // GPL asset ships ffmpeg + ffprobe as one immutable pair per release tag, so
 // both hashes are pinned together with ReleaseTag / PinnedAssetSha256.
 const PinnedExecutableSha256 = {
-  'autobuild-2026-10-25-13-00/ffmpeg-N-128094-g31855b2a70-win64-gpl.zip/ffmpeg':
-    '0d8e1240f20fbbca5897f40d67e1ca3389dd6837830e71031b3e9dafde6c4e05',
-  'autobuild-2026-10-25-13-00/ffmpeg-N-128094-g31855b2a70-win64-gpl.zip/ffprobe':
-    '04734fdb925245df128957d42ecf822e3edd7d44891c1f4fa79202db1f7d2d44',
-  'autobuild-2026-10-25-13-00/ffmpeg-N-128094-g31855b2a70-winarm64-gpl.zip/ffmpeg':
-    'fa5fac2e4ade47415a2f76a2d40aca879e1f9ad164e30e9d5552a2621e8209cd',
-  'autobuild-2026-10-25-13-00/ffmpeg-N-128094-g31855b2a70-winarm64-gpl.zip/ffprobe':
-    'afc61b2cda029f19230b5a3c5aa263d9210759b596f4c596b9f6b9e18bcc8c8d',
-  'autobuild-2026-10-25-13-00/ffmpeg-N-128094-g31855b2a70-linux64-gpl.tar.xz/ffmpeg':
-    '25642aabaa92f0284a23f3be160f664655000ab670de4ddcd0ec68dbc77b728a',
-  'autobuild-2026-10-25-13-00/ffmpeg-N-128094-g31855b2a70-linux64-gpl.tar.xz/ffprobe':
-    '1d24b13a35058cb66ddb90f9022dfaa7dc118a37cfbc9cda0756532ac33d8f8a',
-  'autobuild-2026-10-25-13-00/ffmpeg-N-128094-g31855b2a70-linuxarm64-gpl.tar.xz/ffmpeg':
-    'd64069b91dd76b85619b0d161565f9d1d95343522254eb3d2ea3230c1733fa2f',
-  'autobuild-2026-10-25-13-00/ffmpeg-N-128094-g31855b2a70-linuxarm64-gpl.tar.xz/ffprobe':
-    '41cd16c9fc5a6c24b57158fe094bb902cba34349dd830a277fef5a78c338f659',
+  'autobuild-2026-12-22-12-44/ffmpeg-N-130566-g43ba638651-win64-gpl.zip/ffmpeg':
+    '14f3c62893f0e7e074dcd76bc78a50da0c950f018db67b68e7807302bac9a0f0',
+  'autobuild-2026-12-22-12-44/ffmpeg-N-130566-g43ba638651-win64-gpl.zip/ffprobe':
+    '947196bfb3296d1c7ec407fd57be42017b449c29be473e151d7ce6ac103119fb',
 };
 
 // Pinned asset URLs per target triple prefix.
@@ -148,7 +130,7 @@ function assetForTarget(target) {
     // Immutable release assets use the N-<revision>-g<commit> naming scheme.
     const plat = arch === 'aarch64' ? 'winarm64' : 'win64';
     return {
-      url: `https://github.com/BtbN/FFmpeg-Builds/releases/download/${ReleaseTag}/ffmpeg-N-128094-g31855b2a70-${plat}-gpl.zip`,
+      url: `https://github.com/BtbN/FFmpeg-Builds/releases/download/${ReleaseTag}/ffmpeg-N-130566-g43ba638651-${plat}-gpl.zip`,
       ext: 'zip',
       arch: plat,
     };
@@ -157,7 +139,7 @@ function assetForTarget(target) {
   if (target.includes('linux') || target.includes('gnu') || target.includes('musl')) {
     const plat = arch === 'aarch64' ? 'linuxarm64' : 'linux64';
     return {
-      url: `https://github.com/BtbN/FFmpeg-Builds/releases/download/${ReleaseTag}/ffmpeg-N-128094-g31855b2a70-${plat}-gpl.tar.xz`,
+      url: `https://github.com/BtbN/FFmpeg-Builds/releases/download/${ReleaseTag}/ffmpeg-N-130566-g43ba638651-${plat}-gpl.tar.xz`,
       ext: 'tar.xz',
       arch: plat,
     };

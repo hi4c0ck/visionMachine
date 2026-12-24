@@ -8,7 +8,7 @@ mod compose;
 mod engine;
 pub(crate) mod ffmpeg;
 pub mod group;
-mod media;
+pub(crate) mod media;
 pub mod media_protocol;
 pub(crate) mod mcp;
 pub mod memory_profile;
@@ -23,6 +23,7 @@ pub mod video_flow;
 pub use compose::{
     apply_overlap, compose_session_video, ComposeCancel, ComposeError, ComposeRegistry,
     ComposeResult, ComposeStartError, SourceVideo, VideoMetadata, BOUNDARY_TRIM_FRAMES,
+    resolve_ffprobe,
 };
 pub use engine::{BoxFuture, EngineInput, EngineStage, GenerationEngine, PieceGeneration};
 pub use ffmpeg::{extract_last_frame, resolve_ffmpeg, FfmpegAvailability};
