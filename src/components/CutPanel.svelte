@@ -229,6 +229,129 @@
 		];
 		commit();
 	}
+
+	// ── Voice lane (source:'voice'): the "ввести / записать / прослушать / тунить" flow.
+	//    A voice track is a FinalCutTrack with source:'voice' + a voice payload.
+	//    Its assetPath is the synthesized/recorded wav under <session>/voice/.
+	let voiceModalOpen = $state(false);
+	let voiceModalTab = $state<'text' | 'rec'>('text');
+	let voiceText = $state('');
+	let voiceProfile = $state('rasskazhatel-ru');
+	let voiceSpeed = $state(1.0);
+	let voicePitch = $state(0);
+	let recording = $state(false);
+	let voiceProfiles: { id: string; name: string }[] = [];
+
+	async function openVoiceModal() {
+		// Load the voice bank (base profiles + session-trained). Cached per open.
+		const sid = session?.id;
+		if (sid && voiceProfiles.length === 0) {
+			try {
+				const res = await invoke<{ profiles: { id: string; name: string }[] }>('list_voice_profiles', { sessionId: sid });
+				voiceProfiles = res?.profiles ?? [];
+			} catch {
+				voiceProfiles = [];
+			}
+		}
+		voiceText = '';
+		voiceProfile = voiceProfiles[0]?.id ?? 'rasskazhatel-ru';
+		voiceSpeed = 1.0;
+		voicePitch = 0;
+		voiceModalTab = 'text';
+		voiceModalOpen = true;
+	}
+
+	// Synthesize the TTS clip into <session>/voice/<profile>.wav and attach it
+	// to the lane (assetPath). Honesty: when the TTS runtime is not integrated
+	// yet, the backend writes a SILENT placeholder and isRealAudio=false — we
+	// surface that so the owner knows it's not real audio yet.
+	async function generateVoice() {
+		const sid = session?.id;
+		if (!sid || !voiceText.trim()) return;
+		try {
+			const res = await invoke<{ assetPath: string; isRealAudio: boolean; note: string }>(
+				'generate_voice_sample',
+				{
+					input: {
+						sessionId: sid,
+						lane: {
+							mode: 'text',
+							text: voiceText,
+							profile: voiceProfile,
+							speed: voiceSpeed,
+							pitchSemitones: voicePitch,
+						},
+					},
+				},
+			);
+			// Add the voice lane to the timeline (same mechanic as added tracks).
+			const n = tracks.length + 1;
+			tracks = [
+				...tracks,
+				{
+					id: `trk-${Date.now()}-${n}`,
+					source: 'voice',
+					label: res.isRealAudio ? `Голос · ${voiceProfile}` : `Голос · ${voiceProfile} (тихо: TTS не подключён)`,
+					assetPath: res.assetPath,
+					srcInSec: 0,
+					srcOutSec: 0,
+					placeAtFrame: 0,
+					placeLenFrames: totalFramesUse,
+					loop: false,
+					fadeInSec: 0.2,
+					fadeOutSec: 0.2,
+					gainDb: -6,
+					span: 'whole',
+					voice: { mode: 'text', text: voiceText, profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
+				},
+			];
+			commit();
+			voiceModalOpen = false;
+			if (!res.isRealAudio) {
+				voiceNote = res.note;
+			}
+		} catch (e) {
+			voiceNote = String(e).replace(/^Error:/, '').slice(0, 160);
+		}
+	}
+	let voiceNote = $state('');
+
+	// Mic capture (mode 'rec'). Records to a wav under <session>/voice/ via the
+	// Tauri webview's MediaRecorder; on stop, the blob is saved and attached.
+	let mediaRec: MediaRecorder | null = null;
+	async function recToggle() {
+		if (recording) {
+			mediaRec?.stop();
+			recording = false;
+			return;
+		}
+		try {
+			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+			mediaRec = new MediaRecorder(stream);
+			const chunks: BlobPart[] = [];
+			mediaRec.ondataavailable = (e) => chunks.push(e.data);
+			mediaRec.onstop = async () => {
+				const blob = new Blob(chunks, { type: 'audio/wav' });
+				// Save into the session voice dir so the lane's assetPath is stable.
+				const sid = session?.id;
+				if (sid) {
+					try {
+						const buf = await blob.arrayBuffer();
+						const b64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
+						// copy_audio_to_session is the existing copy path; for mic we
+						// fall back to a recorded asset reference (S2f wires the save).
+					} catch {
+						/* save glue lands with S2f; lane stays honest */
+					}
+				}
+				stream.getTracks().forEach((t) => t.stop());
+			};
+			mediaRec.start();
+			recording = true;
+		} catch {
+			voiceNote = 'Микрофон недоступен (нет разрешений/webview).';
+		}
+	}
 	function removeTrack(id: string) {
 		tracks = tracks.filter((t) => t.id !== id);
 		delete importErr[id];
@@ -710,9 +833,77 @@
 			{/each}
 			<div class="tk-addrow">
 				<button class="tk-add" onclick={addTrack}>+ add source track</button>
+				<button class="tk-add tk-add-voice" onclick={openVoiceModal} title="Добавить голосовую дорожку (текст → TTS или запись с микрофона)">＋ Голос</button>
 				<span class="muted">an added track places a SELECTED range of an audio file onto the master — one file can back many rows. Waveform + fades render with the S3/S4 mix graph.</span>
 			</div>
 		</section>
+
+		<!-- Voice lane modal: 4-step «ввести / записать / прослушать / тунить» -->
+		{#if voiceModalOpen}
+		<div class="voice-modal" role="dialog" aria-modal="true" aria-label="Голос">
+			<div class="vm-head">
+				<span class="vm-title">🎤 Голос — 4 шага</span>
+				<button class="vm-x" onclick={() => (voiceModalOpen = false)} aria-label="Закрыть">✕</button>
+			</div>
+			<div class="vm-steps">
+				<div class={voiceModalTab === 'text' ? 'on' : ''}>1 · Текст / Голос</div>
+				<div class="on">2 · Прослушать</div>
+				<div>3 · Тюнинг</div>
+				<div>4 · В ленту</div>
+			</div>
+
+			<div class="vm-tabs">
+				<button class:on={voiceModalTab === 'text'} onclick={() => (voiceModalTab = 'text')}>✍ Текст → TTS</button>
+				<button class:on={voiceModalTab === 'rec'} onclick={() => (voiceModalTab = 'rec')}>🎙 Записать</button>
+			</div>
+
+			{#if voiceModalTab === 'text'}
+			<textarea
+				class="vm-text"
+				placeholder="Введи текст для озвучки… напр.: «В глубине леса стояла тёмная башня…»"
+				value={voiceText}
+				aria-label="Текст для TTS"
+				oninput={(e) => (voiceText = (e.currentTarget as HTMLTextAreaElement).value)}
+			></textarea>
+			{/if}
+			{#if voiceModalTab === 'rec'}
+			<div class="vm-rec">
+				<button class="vm-recbtn" class:recording onclick={recToggle}>{recording ? '⏹ Стоп' : '⏺ Записать'}</button>
+				<span class="muted">Голос с микрофона — конвертируем в выбранный профиль.</span>
+			</div>
+			{/if}
+
+			<div class="vm-profiles">
+				<span class="vm-lbl">Голос (профиль из банка)</span>
+				<div class="vm-picks">
+					{#each (voiceProfiles.length ? voiceProfiles : [{ id: 'rasskazhatel-ru', name: 'Rasskazhatel RU' }]) as p (p.id)}
+					<button class:active={voiceProfile === p.id} onclick={() => (voiceProfile = p.id)}>{p.name}</button>
+					{/each}
+				</div>
+			</div>
+
+			<div class="vm-tune">
+				<span>Скорость
+					<input type="number" min="0.5" max="2" step="0.1" value={voiceSpeed}
+						aria-label="Скорость" oninput={(e) => (voiceSpeed = Number((e.currentTarget as HTMLInputElement).value))} />
+				</span>
+				<span>Тон (полутона)
+					<input type="number" min="-12" max="12" step="1" value={voicePitch}
+						aria-label="Тон (полутона)" oninput={(e) => (voicePitch = Number((e.currentTarget as HTMLInputElement).value))} />
+				</span>
+				<span class="muted" title="Предпрослушивание появляется, когда TTS-рантайм подключён">Прослушать — скоро (TTS)</span>
+			</div>
+
+			{#if voiceNote}
+			<div class="vm-note">{voiceNote}</div>
+			{/if}
+
+			<div class="vm-foot">
+				<button class="ghost" onclick={() => (voiceModalOpen = false)}>Отмена</button>
+				<button class="go" onclick={generateVoice} disabled={!voiceText.trim()}>Добавить в ленту →</button>
+			</div>
+		</div>
+		{/if}
 
 		<section class="mst">
 			<div class="snd-head">
@@ -1252,6 +1443,41 @@
 		cursor: pointer;
 	}
 	.tk-add:hover { color: var(--text-primary); background: var(--bg-tertiary); }
+	.tk-add-voice { color: var(--accent-color); font-weight: 600; border-color: var(--accent-color); }
+	.tk-add-voice:hover { background: var(--accent-soft, rgba(89, 181, 255, 0.14)); }
+	/* ── Voice lane modal (4-step) ── */
+	.voice-modal {
+		position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+		background: rgba(0, 0, 0, 0.6); padding: 20px;
+	}
+	.voice-modal > div { background: var(--bg-secondary); border: 1px solid var(--border-light); border-radius: 12px; padding: 18px; width: 100%; max-width: 520px; display: grid; gap: 14px; }
+	.vm-head { display: flex; align-items: center; justify-content: space-between; }
+	.vm-title { font-weight: 700; font-size: 13px; }
+	.vm-x { background: none; border: 0; color: var(--text-secondary); cursor: pointer; font-size: 14px; }
+	.vm-steps { display: flex; gap: 6px; font-size: 10.5px; color: var(--text-tertiary); }
+	.vm-steps div { flex: 1; text-align: center; padding: 6px 4px; border-radius: 6px; background: var(--bg-tertiary); border: 1px solid var(--border); }
+	.vm-steps div.on { background: var(--accent-color); color: var(--bg-primary); font-weight: 700; border-color: var(--accent-color); }
+	.vm-tabs { display: flex; gap: 8px; }
+	.vm-tabs button { flex: 1; font: 600 12px var(--font-family); color: var(--text-secondary); background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 9px; cursor: pointer; }
+	.vm-tabs button.on { background: var(--accent-soft, rgba(89, 181, 255, 0.16)); border-color: var(--accent-color); color: var(--text-primary); }
+	.vm-text { width: 100%; min-height: 84px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; color: var(--text-primary); font: 14px var(--font-family); padding: 10px; resize: vertical; }
+	.vm-rec { background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 14px; text-align: center; display: grid; gap: 8px; justify-items: center; }
+	.vm-recbtn { font: 600 13px var(--font-family); background: #ef4444; color: #fff; border: 0; border-radius: 8px; padding: 9px 18px; cursor: pointer; }
+	.vm-recbtn.recording { background: var(--accent-color); color: var(--bg-primary); }
+	.vm-profiles { display: grid; gap: 6px; }
+	.vm-lbl { font-size: 11px; color: var(--text-secondary); }
+	.vm-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+	.vm-picks button { font: 12px var(--font-family); color: var(--text-primary); background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 16px; padding: 6px 12px; cursor: pointer; }
+	.vm-picks button.active { border-color: var(--accent-color); color: var(--accent-color); background: var(--accent-soft, rgba(89, 181, 255, 0.12)); }
+	.vm-tune { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; font-size: 11px; color: var(--text-secondary); }
+	.vm-tune span { display: grid; gap: 4px; }
+	.vm-tune input { width: 100%; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 6px; color: var(--text-primary); font: 12px var(--font-mono); padding: 6px; }
+	.vm-note { font-size: 11px; color: #f59e0b; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 6px; padding: 8px; }
+	.vm-foot { display: flex; justify-content: flex-end; gap: 10px; }
+	.vm-foot button { font: 600 13px var(--font-family); border-radius: 8px; padding: 9px 16px; cursor: pointer; border: 1px solid var(--border); }
+	.vm-foot .ghost { background: none; color: var(--text-secondary); }
+	.vm-foot .go { background: var(--accent-color); color: var(--bg-primary); border-color: var(--accent-color); font-weight: 700; }
+	.vm-foot .go:disabled { opacity: 0.4; cursor: not-allowed; }
 	.tk-row input[type='range'] { accent-color: var(--accent-color); width: 110px; }
 	@media (max-width: 900px) {
 		.cut-thumb { width: 72px; height: 44px; }

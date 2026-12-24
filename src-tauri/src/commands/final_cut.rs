@@ -130,6 +130,30 @@ pub struct FinalCutTrack {
     pub gain_db: Option<f64>,
     #[serde(default)]
     pub span: Option<String>,
+    // ── Voice-lane payload (source == "voice"). Absent on legacy tracks;
+    //    when present, the track is a generated/synthesized voice sample and
+    //    `asset_path` points at the produced wav. See `generate_voice_sample`.
+    #[serde(default)]
+    pub voice: Option<VoiceLane>,
+}
+
+/// Voice-lane metadata. Carried on a `FinalCutTrack` with `source == "voice"`.
+/// `text` is the TTS source (when mode is text); `profile` names the voice
+/// bank entry; `speed`/`pitch` are the tuning knobs the owner adjusts after
+/// previewing. `asset_path` (on the parent track) holds the resulting wav.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VoiceLane {
+    /// "text" (TTS) or "recorded" (mic capture, optionally converted).
+    pub mode: String,
+    /// The TTS source text (mode == "text").
+    pub text: String,
+    /// Voice-bank profile id (e.g. "rasskazhatel-ru"). Empty = app default.
+    pub profile: String,
+    /// Playback rate (1.0 = normal).
+    pub speed: f64,
+    /// Pitch shift in semitones (0 = neutral).
+    pub pitch_semitones: f64,
 }
 
 /// The persisted final-cut sidecar (the full JSON document).
@@ -153,6 +177,17 @@ pub struct SessionFinalCut {
 }
 
 fn default_true() -> bool { true }
+
+/// Fallback session root when the session/project has no explicit media root:
+/// the default media tree under the app-data dir. Used by voice + other
+/// sidecar commands so a session with no `directory_path` still resolves.
+#[allow(dead_code)]
+pub fn default_session_root(name: &str) -> std::path::PathBuf {
+    let base = dirs::data_local_dir()
+        .map(|d| d.join("com.visionmachine.desktop").join("media"))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join(name)
+}
 
 /// Build an ffmpeg `acompressor` filter string from the owner's preset settings.
 ///

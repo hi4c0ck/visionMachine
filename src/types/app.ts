@@ -557,12 +557,9 @@ export interface FinalCutRange {
   out: number;
 }
 
-/** A sound lane on the master timeline. `source` = 'original' is the re-encoded
- *  pipe-audio lane (follows the video ranges); 'added' = an imported file whose
- *  a SOURCE-LENGTH RANGE is placed on the master. */
 export interface FinalCutTrack {
   id: string;
-  source: 'original' | 'added';
+  source: 'original' | 'added' | 'voice';
   /** Display name ('pipe audio' for the original lane; the file label otherwise). */
   label: string;
   /** added only: the imported file's path inside the session audio subfolder
@@ -588,6 +585,25 @@ export interface FinalCutTrack {
   gainDb: number;
   /** Span label for the UI ('whole' / a pipe id / a zone). */
   span: string;
+  /** voice only: the TTS / conversion payload. Absent on legacy tracks. */
+  voice?: VoiceLane;
+}
+
+/** Voice-lane payload (source === 'voice'). `text` is the TTS source (mode
+ *  'text'); `profile` names the voice-bank entry; `speed`/`pitchSemitones`
+ *  are the tuning knobs adjusted after preview. The resulting wav path is
+ *  stored on the parent track's `assetPath`. */
+export interface VoiceLane {
+  /** 'text' (TTS) or 'recorded' (mic capture, optionally converted). */
+  mode: 'text' | 'recorded';
+  /** TTS source text (mode 'text'). */
+  text: string;
+  /** Voice-bank profile id (e.g. 'rasskazhatel-ru'). Empty = app default. */
+  profile: string;
+  /** Playback rate (1 = normal). */
+  speed: number;
+  /** Pitch shift in semitones (0 = neutral). */
+  pitchSemitones: number;
 }
 
 /** Verify + archive outcome of a "Compose final" run. After the master is
