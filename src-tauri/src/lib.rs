@@ -13,6 +13,10 @@ pub use storage::db::Database;
 
 pub mod generation;
 
+/// Pure-Rust audio DSP (true-peak limiter, sidechain, wave-shaper, de-esser)
+/// for the mastering layer that ffmpeg cannot do. See `dsp.rs` docs.
+pub mod dsp;
+
 
 
 #[derive(Clone)]
