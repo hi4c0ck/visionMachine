@@ -197,6 +197,188 @@ pub fn de_esser(
 }
 
 
+// ─────────────────────────────────────────────────────────────────────────────
+// WAV I/O (PCM s16le, mono/stereo) — no external deps
+// ───────────────────────────────────────────────────────────────────────────
+
+/// A minimal PCM s16le WAV reader/writer, self-contained (no `hound` dep).
+/// Returns `(channels, sample_rate, frames_per_channel)`; `data` holds raw
+/// interleaved 16-bit samples. `read_wav` expects an uncompressed PCM WAV
+/// (the kind ffmpeg's `-f wav` produces).
+pub struct WavFile {
+    pub channels: u16,
+    pub sample_rate: u32,
+    /// Interleaved s16 PCM frames (channels interleaved).
+    pub data: Vec<i16>,
+}
+
+/// Read an uncompressed 16-bit PCM WAV file. Fails on non-PCM formats
+/// (the pipeline always produces s16le via ffmpeg `-f wav`).
+pub fn read_wav(path: &std::path::Path) -> std::result::Result<WavFile, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| format!("open wav {:?}: {e}", path))?
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read wav {:?}: {e}", path))?;
+    if bytes.len() < 44 {
+        return Err(format!("wav {:?} too short ({} bytes)", path, bytes.len()));
+    }
+    let r = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap_or([0u8; 4]));
+    let r16 = |i: usize| u16::from_le_bytes(bytes[i..i + 2].try_into().unwrap_or([0u8; 2]));
+    if &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(format!("wav {:?} is not RIFF/WAVE", path));
+    }
+    // Walk chunks to find "fmt " and "data".
+    let mut i = 12;
+    let mut channels: u16 = 0;
+    let mut sample_rate: u32 = 0;
+    let mut bits: u16 = 0;
+    let mut data_start: Option<usize> = None;
+    let mut data_len: u32 = 0;
+    while i + 8 <= bytes.len() {
+        let id = &bytes[i..i + 4];
+        let sz = r(i + 4) as usize;
+        let body = i + 8;
+        if id == b"fmt " {
+            channels = r16(body + 2);
+            sample_rate = r(body + 4);
+            bits = r16(body + 14);
+        } else if id == b"data" {
+            data_start = Some(body);
+            data_len = sz as u32;
+            break;
+        }
+        i = body + sz + (sz % 2);
+    }
+    if bits != 16 {
+        return Err(format!("wav {:?} is {}-bit; only 16-bit PCM supported", path, bits));
+    }
+    let start = data_start.ok_or_else(|| "no data chunk".to_string())?;
+    let end = ((start + data_len as usize) .min(bytes.len()));
+    let data: Vec<i16> = (start..end)
+        .step_by(2)
+        .filter_map(|k| {
+            if k + 1 < end {
+                Some(i16::from_le_bytes([bytes[k], bytes[k + 1]]))
+            } else {
+                None
+            }
+        })
+        .collect();
+    Ok(WavFile {
+        channels,
+        sample_rate,
+        data,
+    })
+}
+
+/// Write a PCM s16le WAV file from interleaved samples.
+pub fn write_wav(path: &std::path::Path, channels: u16, sample_rate: u32, data: &[i16]) -> std::result::Result<(), String> {
+    use std::io::Write;
+    let data_bytes: Vec<u8> = data.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let riff_size = 36u32 + data_bytes.len() as u32;
+    let mut out = Vec::with_capacity(44 + data_bytes.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate as u32 * channels as u32 * 2u32).to_le_bytes()); // byte rate
+    out.extend_from_slice(&(channels as u16 * 2u16).to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&data_bytes);
+    std::fs::write(path, out).map_err(|e| format!("write wav {:?}: {e}", path))
+}
+
+/// Read the WAV at `path`, run the enabled DSP chain in-place on each
+/// channel, and write the result back. This is the **post-pass** hook:
+/// the pipeline produces an intermediate WAV, calls this, then re-muxes.
+pub fn process_master_wav(
+    path: &std::path::Path,
+    opts: &MasteringDspOptions,
+) -> std::result::Result<(), String> {
+    let mut wav = read_wav(path)?;
+    let sr = wav.sample_rate as f32;
+    let ch = wav.channels as usize;
+    let frames = wav.data.len() / ch.max(1);
+    // De-interleave into per-channel f32.
+    let mut chans: Vec<Vec<f32>> = vec![vec![0.0f32; frames]; ch];
+    for i in 0..frames {
+        for c in 0..ch {
+            chans[c][i] = wav.data[i * ch + c] as f32 / 32768.0;
+        }
+    }
+    // 1) Wave-shaper (drives harmonic generation).
+    if opts.waveshaper_drive > 0.0 {
+        for c in &mut chans {
+            apply_waveshaper3(c, opts.waveshaper_drive as f32);
+        }
+    }
+    // 2) De-esser (tames sibilance).
+    if opts.de_esser_enabled {
+        for c in &mut chans {
+            de_esser(c, sr, opts.de_esser_threshold_db as f32, opts.de_esser_release_ms as f32);
+        }
+    }
+    // 3) Look-ahead true-peak limiter.
+    if opts.limiter_enabled {
+        let mut lim = LookaheadLimiter::new(
+            sr,
+            opts.limiter_window_ms as f32,
+            -1.5, // ceiling; in a real preset this comes from the mastering target
+            opts.limiter_gain_smoothing as f32,
+        );
+        for c in &mut chans {
+            lim.process(c);
+        }
+    }
+    // Re-interleave to s16le.
+    let mut out = vec![0i16; frames * ch];
+    for i in 0..frames {
+        for c in 0..ch {
+            let v = (chans[c][i].clamp(-1.0, 1.0) * 32767.0) as i32;
+            out[i * ch + c] = v as i16;
+        }
+    }
+    write_wav(path, wav.channels, wav.sample_rate, &out)
+}
+
+/// The DSP sub-options the frontend toggles on the mastering panel. Each
+/// default-off field is inert; enabling one runs the matching post-pass
+/// after ffmpeg produces the raw mix WAV.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MasteringDspOptions {
+    /// 0..1; 0 = off. Drives the 3rd-order wave-shaper (odd harmonics).
+    pub waveshaper_drive: f64,
+    pub de_esser_enabled: bool,
+    pub de_esser_threshold_db: f64,
+    pub de_esser_release_ms: f64,
+    pub limiter_enabled: bool,
+    pub limiter_window_ms: f64,
+    pub limiter_gain_smoothing: f64,
+}
+
+impl Default for MasteringDspOptions {
+    fn default() -> Self {
+        Self {
+            waveshaper_drive: 0.0,
+            de_esser_enabled: false,
+            de_esser_threshold_db: -12.0,
+            de_esser_release_ms: 80.0,
+            limiter_enabled: false,
+            limiter_window_ms: 5.0,
+            limiter_gain_smoothing: 0.8,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +459,58 @@ mod tests {
         de_esser(&mut buf, 44100.0, -6.0, 80.0);
         let r1 = buf.iter().map(|s| s * s).sum::<f32>() / 2048.0;
         assert!(r1 <= r0, "de-esser must not raise energy, {r0}->{r1}");
+    }
+
+    // ── WAV I/O round-trip ─────────────────────────────────────────────────
+
+    #[test]
+    fn wav_round_trip_preserves_samples() {
+        let tmp = std::env::temp_dir().join("vm_dsp_test.wav");
+        // A tiny stereo s16le WAV.
+        let n = 100;
+        let data: Vec<i16> = (0..(2 * n)).map(|i| ((i as f32 * 10.0) as i16).wrapping_add(500)).collect();
+        write_wav(&tmp, 2, 44100, &data).unwrap();
+        let r = read_wav(&tmp).unwrap();
+        assert_eq!(r.channels, 2);
+        assert_eq!(r.sample_rate, 44100);
+        assert_eq!(r.data.len(), data.len());
+        assert_eq!(r.data, data, "round-trip must be byte-identical");
+        std::fs::remove_file(&tmp).ok();
+    }
+
+    #[test]
+    fn process_master_wav_reduces_energy_on_a_loud_buffer() {
+        let tmp = std::env::temp_dir().join("vm_dsp_proc_test.wav");
+        // A full-scale sine (peaks near 0 dBFS); the limiter should cap it.
+        let sr = 44100u32;
+        let n = 2 * 1024;
+        let data: Vec<i16> = (0..n)
+            .map(|i| {
+                let s = std::f32::consts::PI * 2.0 * (i as f32 / 1024.0).sin() * 32000.0;
+                s as i16
+            })
+            .collect();
+        write_wav(&tmp, 2, sr, &data).unwrap();
+        let opts = MasteringDspOptions {
+            waveshaper_drive: 0.0,
+            de_esser_enabled: false,
+            de_esser_threshold_db: -12.0,
+            de_esser_release_ms: 80.0,
+            limiter_enabled: true,
+            limiter_window_ms: 5.0,
+            limiter_gain_smoothing: 0.8,
+        };
+        process_master_wav(&tmp, &opts).unwrap();
+        let after = read_wav(&tmp).unwrap();
+        // RMS must drop (limiter pulls the peaks down).
+        let rms_before: f32 = data.iter().map(|s| (*s as f32) * (*s as f32)).sum::<f32>() / n as f32;
+        let rms_after: f32 = after
+            .data
+            .iter()
+            .map(|s| (*s as f32) * (*s as f32))
+            .sum::<f32>()
+            / n as f32;
+        assert!(rms_after < rms_before, "limiter must reduce RMS: {rms_before}->{rms_after}");
+        std::fs::remove_file(&tmp).ok();
     }
 }

@@ -110,6 +110,11 @@
 			laneHighpassHz: 40, laneLowShelfDb: 0, laneLowShelfHz: 80, laneMidDb: 0,
 			laneMidHz: 3000, laneMidQ: 1, laneHighShelfDb: 0, laneHighShelfHz: 12000,
 			stereoEnabled: true,
+			// DSP post-pass (Rust sample-domain; all off by default).
+			dspWaveshaperDrive: 0.0, dspDeEsserEnabled: false, dspDeEsserThresholdDb: -12,
+			dspDeEsserReleaseMs: 80, dspLimiterEnabled: false, dspLimiterWindowMs: 5,
+			dspLimiterGainSmoothing: 0.8, dspSidechainEnabled: false, dspSidechainAmountDb: 6,
+			dspSidechainThresholdDb: -6,
 		};
 	}
 	let preset = $state<CompositionPreset>(defaultPreset());
@@ -824,6 +829,32 @@
 					<span>stereo</span>
 				</label>
 				<span class="mono muted mst-note">per-lane tone + bus comp/limiter/loudnorm ride the S4 graph</span>
+			</div>
+
+			<!-- DSP post-pass (Rust sample-domain; the "real sound engineering" layer) -->
+			<div class="mst-row">
+				<span class="mst-name">DSP</span>
+				<label class="mst-toggle" title="Cubic wave-shaper: adds odd harmonics (the 'harmonic control' EQ can't do)">
+					<input type="checkbox" checked={(preset.dspWaveshaperDrive ?? 0) > 0}
+						onchange={(e) => patchPreset({ dspWaveshaperDrive: (e.currentTarget as HTMLInputElement).checked ? 0.3 : 0 })} />
+					<span>shaper</span>
+				</label>
+				<span class="mst-field" title="Wave-shaper drive (0..1; 0 = off)">Drive
+					<input class="cut-inp mono" type="range" min="0" max="1" step="0.05" value={preset.dspWaveshaperDrive ?? 0}
+						aria-label="Wave-shaper drive" oninput={(e) => patchPreset({ dspWaveshaperDrive: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">{(preset.dspWaveshaperDrive ?? 0).toFixed(2)}</span>
+				</span>
+				<label class="mst-toggle" title="De-esser: tames sibilant 'ss' transients">
+					<input type="checkbox" checked={!!preset.dspDeEsserEnabled}
+						onchange={(e) => patchPreset({ dspDeEsserEnabled: (e.currentTarget as HTMLInputElement).checked })} />
+					<span>de-esser</span>
+				</label>
+				<label class="mst-toggle" title="Rust look-ahead true-peak limiter (smoother than ffmpeg's hard clipper)">
+					<input type="checkbox" checked={!!preset.dspLimiterEnabled}
+						onchange={(e) => patchPreset({ dspLimiterEnabled: (e.currentTarget as HTMLInputElement).checked })} />
+					<span>limiter</span>
+				</label>
+				<span class="mono muted mst-note">DSP runs in Rust on the raw mix, after the ffmpeg graph</span>
 			</div>
 		</section>
 	{/if}

@@ -234,9 +234,62 @@ pub struct MasteringPreset {
     pub lane_high_shelf_hz: u32,
     /// Keep the mix stereo (off = fold to mono).
     pub stereo_enabled: bool,
+
+    // ── Rust-DSP post-pass (sample-domain; ffmpeg cannot do these) ──────────
+    /// Master the sum with a cubic wave-shaper (adds odd harmonics — the
+    /// "harmonic control" that EQ shelving cannot produce). 0.0 = off.
+    #[serde(default)]
+    pub dsp_waveshaper_drive: f64,
+    /// De-esser: tames sibilant "ss" transients above the threshold.
+    #[serde(default)]
+    pub dsp_de_esser_enabled: bool,
+    #[serde(default)]
+    pub dsp_de_esser_threshold_db: f64,
+    #[serde(default)]
+    pub dsp_de_esser_release_ms: f64,
+    /// True-peak look-ahead limiter (replaces the ffmpeg `alimiter` clipper
+    /// with a smooth gain that does not pump). 0.0 = use ffmpeg alimiter.
+    #[serde(default)]
+    pub dsp_limiter_enabled: bool,
+    #[serde(default)]
+    pub dsp_limiter_window_ms: f64,
+    #[serde(default)]
+    pub dsp_limiter_gain_smoothing: f64,
+    /// Sidechain duck: a control track ducks the main mix (vocals over music).
+    #[serde(default)]
+    pub dsp_sidechain_enabled: bool,
+    #[serde(default)]
+    pub dsp_sidechain_amount_db: f64,
+    #[serde(default)]
+    pub dsp_sidechain_threshold_db: f64,
 }
 
 impl MasteringPreset {
+    /// Collect the enabled sample-domain DSP options into the struct the
+    /// `dsp::process_master_wav` post-pass consumes. All-off (zero/false) =
+    /// a no-op, so a legacy preset behaves exactly as before.
+    pub fn dsp_options(&self) -> crate::dsp::MasteringDspOptions {
+        use crate::dsp::MasteringDspOptions;
+        MasteringDspOptions {
+            waveshaper_drive: self.dsp_waveshaper_drive,
+            de_esser_enabled: self.dsp_de_esser_enabled,
+            de_esser_threshold_db: self.dsp_de_esser_threshold_db,
+            de_esser_release_ms: self.dsp_de_esser_release_ms,
+            limiter_enabled: self.dsp_limiter_enabled,
+            limiter_window_ms: self.dsp_limiter_window_ms,
+            limiter_gain_smoothing: self.dsp_limiter_gain_smoothing,
+        }
+    }
+
+    /// True when ANY sample-domain DSP stage is active (i.e. the ffmpeg mix
+    /// must be detoured through a WAV + Rust post-pass instead of the AAC
+    /// mux as usual).
+    pub fn dsp_active(&self) -> bool {
+        self.dsp_waveshaper_drive > 0.001
+            || self.dsp_de_esser_enabled
+            || self.dsp_limiter_enabled
+    }
+
     /// Sensible "production" defaults when the owner has not saved a preset
     /// yet: -14 LUFS video mastering target, mild bus compression, true-peak
     /// limiter, gentle per-lane HP + shelves, stereo.
@@ -264,6 +317,18 @@ impl MasteringPreset {
             lane_high_shelf_db: 0.0,
             lane_high_shelf_hz: 12000,
             stereo_enabled: true,
+            // DSP post-pass defaults: all off / neutral so a legacy preset
+            // (no keys) behaves exactly as before.
+            dsp_waveshaper_drive: 0.0,
+            dsp_de_esser_enabled: false,
+            dsp_de_esser_threshold_db: -12.0,
+            dsp_de_esser_release_ms: 80.0,
+            dsp_limiter_enabled: false,
+            dsp_limiter_window_ms: 5.0,
+            dsp_limiter_gain_smoothing: 0.8,
+            dsp_sidechain_enabled: false,
+            dsp_sidechain_amount_db: 6.0,
+            dsp_sidechain_threshold_db: -6.0,
         }
     }
 }
@@ -649,13 +714,23 @@ pub async fn compose_final_cut(
             let filter = parts.join(";");
             cmd.arg("-filter_complex").arg(&filter)
                 .arg("-map").arg("0:v")
-                .arg("-map").arg("[aout]")
-                // `-c:v copy` keeps the video stream byte-for-byte (no
-                // re-encode, file size stays stable). The bus chain already
-                // clips the mix to the backbone's length, so `-shortest` is
-                // not needed here — dropping it stops ffmpeg re-encoding video.
-                .args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
-                .arg(&out_path);
+                .arg("-map").arg("[aout]");
+            // When a sample-domain DSP post-pass is enabled, we must detour
+            // through a raw PCM WAV so the Rust DSP can run on it. Otherwise
+            // we mux AAC directly (the fast path).
+            let dsp = mp.dsp_active();
+            if dsp {
+                // First, write the raw mix to a PCM WAV.
+                let wav_path = out_dir_clone.join("final.raw.wav");
+                cmd.args(["-c:v", "copy", "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2"])
+                    .arg(&wav_path);
+                log::info!("[FinalCut] DSP post-pass active: writing raw PCM WAV mix");
+                let mut args2: Vec<String> = cmd.get_args().map(|a| a.to_os_string().to_string_lossy().into_owned()).collect();
+                let _ = args2; // will be rebuilt below
+            } else {
+                cmd.args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+                    .arg(&out_path);
+            }
         }
         // Write to a temp file first, then atomically rename to the final name.
         // A locked (in-playback) or half-written final.mp4 never clobbers the
@@ -666,12 +741,18 @@ pub async fn compose_final_cut(
         // Rebuild the output arg: the command currently ends with &out_path;
         // we need it to end with &out_str instead. Simplest: reconstruct the
         // full arg list here.
+        // Rebuild the output arg: the command currently ends with &out_path
+        // (or &wav_path in the DSP case); we need it to end with &out_str
+        // for the fast path. In the DSP case, out_str is the WAV path.
+        let out_arg = if mp.dsp_active() {
+            out_dir_clone.join("final.raw.wav").to_string_lossy().into_owned()
+        } else {
+            out_str.clone()
+        };
         let mut args: Vec<String> = cmd.get_args().map(|a| a.to_os_string().to_string_lossy().into_owned()).collect();
-        // The last arg is the output path (out_path) in all branches.
-        if args.last().map(|s| s.contains("final")) == Some(true) {
-            args.pop();
-        }
-        args.push(out_str.clone());
+        // The last arg is the output path; replace it with the temp/detour path.
+        args.pop();
+        args.push(out_arg);
         drop(cmd);
         let mut cmd2 = std::process::Command::new(&ffmpeg.path);
         cmd2.args(&args);
@@ -686,13 +767,59 @@ pub async fn compose_final_cut(
             std::fs::remove_file(&tmp_path).ok();
             return Err(msg);
         }
-        // Atomic replace: remove old (ok to be absent), rename tmp → final.
-        std::fs::remove_file(&out_path).ok();
-        std::fs::rename(&tmp_path, &out_path).map_err(|e| {
-            log::error!("[FinalCut] rename tmp→final failed: {e}");
-            format!("rename final.mp4: {e}")
-        })?;
-        log::info!("[FinalCut] final.mp4 written -> {} ({})", out_path.display(), std::fs::metadata(&out_path).map(|m| m.len().to_string()).unwrap_or_else(|_| "?".into()));
+        // ── DSP post-pass (Rust sample-domain mastering) ─────────────────
+        // When the owner enabled any DSP option, the raw mix is at
+        // final.raw.wav. Run the DSP chain in Rust, then re-mux the
+        // processed audio into the MP4 alongside the video backbone.
+        if mp.dsp_active() {
+            let wav_path = out_dir_clone.join("final.raw.wav");
+            let opts = mp.dsp_options();
+            log::info!("[FinalCut] running Rust DSP post-pass on {}", wav_path.display());
+            crate::dsp::process_master_wav(&wav_path, &opts).map_err(|e| {
+                log::error!("[FinalCut] DSP post-pass failed: {e}");
+                format!("DSP post-pass: {e}")
+            })?;
+            // Re-mux: video copy from the backbone, audio from the processed WAV.
+            let tmp_mp4 = out_dir_clone.join("final.dsp.tmp.mp4");
+            let remux = std::process::Command::new(&ffmpeg.path)
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error"])
+                .arg("-i").arg(&backbone_owned)
+                .arg("-i").arg(&wav_path)
+                .arg("-map").arg("0:v").arg("-map").arg("1:a")
+                .args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+                .arg(&tmp_mp4)
+                .output();
+            match remux {
+                Ok(o) if o.status.success() => {
+                    std::fs::remove_file(&wav_path).ok(); // cleanup
+                }
+                Ok(o) => {
+                    let err = String::from_utf8_lossy(&o.stderr);
+                    log::error!("[FinalCut] DSP re-mux failed: {}", err.chars().take(400).collect::<String>());
+                    std::fs::remove_file(&tmp_mp4).ok();
+                    return Err(format!("DSP re-mux: {}", err.chars().take(400).collect::<String>()));
+                }
+                Err(e) => {
+                    log::error!("[FinalCut] DSP re-mux spawn failed: {e}");
+                    return Err(format!("DSP re-mux spawn: {e}"));
+                }
+            }
+            // Rename the DSP-mixed MP4 into place.
+            std::fs::remove_file(&out_path).ok();
+            std::fs::rename(&tmp_mp4, &out_path).map_err(|e| {
+                log::error!("[FinalCut] rename DSP tmp→final failed: {e}");
+                format!("rename DSP final.mp4: {e}")
+            })?;
+            log::info!("[FinalCut] final.mp4 written (DSP path) -> {}", out_path.display());
+        } else {
+            // Fast path: atomic replace.
+            std::fs::remove_file(&out_path).ok();
+            std::fs::rename(&tmp_path, &out_path).map_err(|e| {
+                log::error!("[FinalCut] rename tmp→final failed: {e}");
+                format!("rename final.mp4: {e}")
+            })?;
+            log::info!("[FinalCut] final.mp4 written -> {} ({})", out_path.display(), std::fs::metadata(&out_path).map(|m| m.len().to_string()).unwrap_or_else(|_| "?".into()));
+        }
 
         // S4b verify→archive: the reassembled master becomes the session's
         // current video. Archive the previous session.mp4 into

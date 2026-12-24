@@ -667,6 +667,22 @@ export interface CompositionPreset {
   laneHighShelfHz?: number;
   /** Keep the mix stereo (off = fold to mono). */
   stereoEnabled?: boolean;
+
+  // ── Rust-DSP post-pass (sample-domain; ffmpeg cannot do these) ──────────
+  /** 0..1; 0 = off. Drives the 3rd-order wave-shaper (odd harmonics). */
+  dspWaveshaperDrive?: number;
+  /** De-esser: tames sibilant "ss" transients. */
+  dspDeEsserEnabled?: boolean;
+  dspDeEsserThresholdDb?: number;
+  dspDeEsserReleaseMs?: number;
+  /** True-peak look-ahead limiter (smoother than ffmpeg's hard clipper). */
+  dspLimiterEnabled?: boolean;
+  dspLimiterWindowMs?: number;
+  dspLimiterGainSmoothing?: number;
+  /** Sidechain duck: a control track ducks the main mix. */
+  dspSidechainEnabled?: boolean;
+  dspSidechainAmountDb?: number;
+  dspSidechainThresholdDb?: number;
 }
 
 /**
