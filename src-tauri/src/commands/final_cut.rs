@@ -278,6 +278,9 @@ impl MasteringPreset {
             limiter_enabled: self.dsp_limiter_enabled,
             limiter_window_ms: self.dsp_limiter_window_ms,
             limiter_gain_smoothing: self.dsp_limiter_gain_smoothing,
+            sidechain_enabled: self.dsp_sidechain_enabled,
+            sidechain_amount_db: self.dsp_sidechain_amount_db,
+            sidechain_threshold_db: self.dsp_sidechain_threshold_db,
         }
     }
 
@@ -288,6 +291,7 @@ impl MasteringPreset {
         self.dsp_waveshaper_drive > 0.001
             || self.dsp_de_esser_enabled
             || self.dsp_limiter_enabled
+            || self.dsp_sidechain_enabled
     }
 
     /// Sensible "production" defaults when the owner has not saved a preset

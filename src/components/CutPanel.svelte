@@ -849,11 +849,46 @@
 						onchange={(e) => patchPreset({ dspDeEsserEnabled: (e.currentTarget as HTMLInputElement).checked })} />
 					<span>de-esser</span>
 				</label>
+				<span class="mst-field" title="De-esser threshold (dB) — transients above this are tamed">DeThr
+					<input class="cut-inp mono" type="number" min="-40" max="0" step="1" value={preset.dspDeEsserThresholdDb ?? -12}
+						aria-label="De-esser threshold (dB)" oninput={(e) => patchPreset({ dspDeEsserThresholdDb: Number((e.currentTarget as HTMLInputElement).value), dspDeEsserEnabled: true })} />
+					<span class="mono muted">dB</span>
+				</span>
+				<span class="mst-field" title="De-esser release (ms)">Rel
+					<input class="cut-inp mono" type="number" min="10" max="500" step="5" value={preset.dspDeEsserReleaseMs ?? 80}
+						aria-label="De-esser release (ms)" oninput={(e) => patchPreset({ dspDeEsserReleaseMs: Number((e.currentTarget as HTMLInputElement).value) })} />
+					<span class="mono muted">ms</span>
+				</span>
 				<label class="mst-toggle" title="Rust look-ahead true-peak limiter (smoother than ffmpeg's hard clipper)">
 					<input type="checkbox" checked={!!preset.dspLimiterEnabled}
 						onchange={(e) => patchPreset({ dspLimiterEnabled: (e.currentTarget as HTMLInputElement).checked })} />
 					<span>limiter</span>
 				</label>
+				<span class="mst-field" title="Look-ahead window (ms)">Win
+					<input class="cut-inp mono" type="number" min="1" max="50" step="0.5" value={preset.dspLimiterWindowMs ?? 5}
+						aria-label="DSP limiter look-ahead window (ms)" oninput={(e) => patchPreset({ dspLimiterWindowMs: Number((e.currentTarget as HTMLInputElement).value), dspLimiterEnabled: true })} />
+					<span class="mono muted">ms</span>
+				</span>
+				<span class="mst-field" title="Gain smoothing (0..1; higher = less pump)">Smooth
+					<input class="cut-inp mono" type="range" min="0" max="1" step="0.05" value={preset.dspLimiterGainSmoothing ?? 0.8}
+						aria-label="DSP limiter gain smoothing" oninput={(e) => patchPreset({ dspLimiterGainSmoothing: Number((e.currentTarget as HTMLInputElement).value), dspLimiterEnabled: true })} />
+					<span class="mono muted">{(preset.dspLimiterGainSmoothing ?? 0.8).toFixed(2)}</span>
+				</span>
+				<label class="mst-toggle" title="Sidechain duck: a control track ducks the main mix (vocals over music). Wired once a vocal lane exists.">
+					<input type="checkbox" checked={!!preset.dspSidechainEnabled}
+						onchange={(e) => patchPreset({ dspSidechainEnabled: (e.currentTarget as HTMLInputElement).checked })} />
+					<span>sidechain</span>
+				</label>
+				<span class="mst-field" title="Sidechain duck depth (dB)">Amt
+					<input class="cut-inp mono" type="number" min="1" max="30" step="1" value={preset.dspSidechainAmountDb ?? 6}
+						aria-label="Sidechain amount (dB)" oninput={(e) => patchPreset({ dspSidechainAmountDb: Number((e.currentTarget as HTMLInputElement).value), dspSidechainEnabled: true })} />
+					<span class="mono muted">dB</span>
+				</span>
+				<span class="mst-field" title="Sidechain threshold (dB)">Thr
+					<input class="cut-inp mono" type="number" min="-40" max="0" step="1" value={preset.dspSidechainThresholdDb ?? -6}
+						aria-label="Sidechain threshold (dB)" oninput={(e) => patchPreset({ dspSidechainThresholdDb: Number((e.currentTarget as HTMLInputElement).value), dspSidechainEnabled: true })} />
+					<span class="mono muted">dB</span>
+				</span>
 				<span class="mono muted mst-note">DSP runs in Rust on the raw mix, after the ffmpeg graph</span>
 			</div>
 		</section>

@@ -338,6 +338,25 @@ pub fn process_master_wav(
             lim.process(c);
         }
     }
+    // 4) Sidechain duck: the lead lane (channel 0's level) drives a gain
+    //    reduction on ALL channels (the summed bus). This is "the lead track
+    //    ducks the rest" — the control is the loudness of lane #1, not a
+    //    separate input. No-op when disabled.
+    if opts.sidechain_enabled {
+        let control = chans[0].clone();
+        for c in &mut chans {
+            // Use the lead-lane level as the sidechain control signal.
+            sidechain_duck(
+                c,
+                &control,
+                sr,
+                opts.sidechain_threshold_db as f32,
+                opts.sidechain_amount_db as f32,
+                10.0,  // attack ms
+                100.0, // release ms
+            );
+        }
+    }
     // Re-interleave to s16le.
     let mut out = vec![0i16; frames * ch];
     for i in 0..frames {
@@ -363,6 +382,15 @@ pub struct MasteringDspOptions {
     pub limiter_enabled: bool,
     pub limiter_window_ms: f64,
     pub limiter_gain_smoothing: f64,
+    /// Sidechain duck: the FIRST added lane's own level drives a duck on the
+    /// summed bus (target). No separate control-lane is required; the control
+    /// is the loudness of the lead lane, so it behaves as "the lead track
+    /// ducks the rest". Inert until enabled AND a lead lane is present.
+    pub sidechain_enabled: bool,
+    /// Maximum duck depth (positive dB, e.g. 6 = up to -6 dB).
+    pub sidechain_amount_db: f64,
+    /// Control threshold (dB): the lead lane must exceed this to duck.
+    pub sidechain_threshold_db: f64,
 }
 
 impl Default for MasteringDspOptions {
@@ -375,6 +403,9 @@ impl Default for MasteringDspOptions {
             limiter_enabled: false,
             limiter_window_ms: 5.0,
             limiter_gain_smoothing: 0.8,
+            sidechain_enabled: false,
+            sidechain_amount_db: 6.0,
+            sidechain_threshold_db: -6.0,
         }
     }
 }
@@ -499,6 +530,9 @@ mod tests {
             limiter_enabled: true,
             limiter_window_ms: 5.0,
             limiter_gain_smoothing: 0.8,
+            sidechain_enabled: false,
+            sidechain_amount_db: 6.0,
+            sidechain_threshold_db: -6.0,
         };
         process_master_wav(&tmp, &opts).unwrap();
         let after = read_wav(&tmp).unwrap();
