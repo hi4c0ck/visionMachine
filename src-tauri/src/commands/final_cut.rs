@@ -130,6 +130,14 @@ pub struct FinalCutTrack {
     pub gain_db: Option<f64>,
     #[serde(default)]
     pub span: Option<String>,
+    /// Mapping to SELECTED pipes: when present and non-empty, the lane is
+    /// placed as ONE SEGMENT ON EACH listed pipe's master window (that
+    /// pipe's cumulative start + source length), instead of the single
+    /// legacy `place_at_frame/place_len_frames` placement. 'whole' = the
+    /// full composed master. Absent/empty = legacy path. Pipe ids refer to
+    /// the cut's `ranges` entries (same order the Cut panel lists them).
+    #[serde(default)]
+    pub spans: Option<Vec<String>>,
     // ── Voice-lane payload (source == "voice"). Absent on legacy tracks;
     //    when present, the track is a generated/synthesized voice sample and
     //    `asset_path` points at the produced wav. See `generate_voice_sample`.
@@ -177,6 +185,25 @@ pub struct SessionFinalCut {
 }
 
 fn default_true() -> bool { true }
+
+/// Master-timeline windows of the cut's pipes: for each `ranges` entry in
+/// timeline order, its cumulative start (sum of the previous source
+/// lengths) and its own length. This mirrors the frontend's `pipeStartFrame`/
+/// `usedFrames` math (same fps-independent frames, overlap-approximate). Used
+/// to place a span-mapped lane ONE SEGMENT PER SELECTED PIPE WINDOW.
+fn pipe_windows(
+    ranges: &[FinalCutRange],
+    fps: f64,
+) -> Vec<(String, f64, f64)> {
+    let mut out = Vec::with_capacity(ranges.len());
+    let mut start_sec = 0.0;
+    for r in ranges {
+        let len = ((r.out_frame as f64) - (r.in_frame as f64)).max(0.0);
+        out.push((r.pipe_id.clone(), start_sec, len / fps));
+        start_sec += len / fps;
+    }
+    out
+}
 
 /// Fallback session root when the session/project has no explicit media root:
 /// the default media tree under the app-data dir. Used by voice + other
@@ -468,8 +495,15 @@ pub async fn compose_final_cut(
         // First pass: figure out which tracks actually add an ffmpeg input.
         let active: Vec<&FinalCutTrack> = tracks_owned
             .iter()
-            .filter(|t| t.source == "added" && t.asset_path.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false))
+            .filter(|t| (t.source == "added" || t.source == "voice")
+                && t.asset_path.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false))
             .collect();
+        // Pipe master windows (cumulative start + source length, timeline
+        // order) — used by span-mapped lanes (one segment per selected pipe).
+        let pipe_wins = match input_cut.ranges.as_ref() {
+            Some(r) if !r.is_empty() => pipe_windows(r, fps),
+            _ => Vec::new(),
+        };
         log::info!(
             "[FinalCut] active added-tracks: {} (of {} total) → out_dir={:?}",
             active.len(),
@@ -585,7 +619,6 @@ pub async fn compose_final_cut(
         }
         for (i, t) in active.iter().enumerate() {
             let idx = i + 1; // ffmpeg input index (0 = backbone)
-            let label = format!("[a{idx}]");
             let src_in = t.src_in_sec.unwrap_or(0.0);
             let src_out = t.src_out_sec.unwrap_or(0.0);
             let atrim = if src_out > src_in {
@@ -598,17 +631,6 @@ pub async fn compose_final_cut(
             } else {
                 String::new()
             };
-            let delay_ms = (t.place_at_frame as f64 / fps * 1000.0) as u32;
-            // adelay takes one delay per channel; for stereo (2 ch) we must
-            // pass two identical values separated by '|'. Passing a single
-            // number delays only the first channel and leaves the second at
-            // 0 ms, which desyncs the stereo pair and makes the track sound
-            // like it's "stuck" at the start of the timeline.
-            let adelay = if channels == "stereo" {
-                format!("adelay={delay_ms}|{delay_ms},")
-            } else {
-                format!("adelay={delay_ms},")
-            };
             let gain_db = t.gain_db.unwrap_or(0.0);
             // gain_db is a dB offset from the Cut panel slider (-30..0), but
             // ffmpeg's `volume=` takes a LINEAR amplitude, not dB. Passing the
@@ -616,81 +638,182 @@ pub async fn compose_final_cut(
             // (inverted phase, 12× amplitude) — so a "weak" -12 dB setting
             // made the track LOUDER, not quieter. Convert dB -> linear.
             let vol = format!("volume={:.4},", 10f64.powf(gain_db / 20.0));
-            let place_sec = t.place_len_frames as f64 / fps;
-            // Content-stage filters that run on the source (before the
-            // timeline shift). Crucially, `atrim=end=` clips the looped/
-            // trimmed source to the placement length HERE, so that the later
-            // `adelay` (which pads silence at the head to position the clip on
-            // the timeline) does NOT get re-cut by a trailing atrim — that
-            // re-cut is exactly what silenced every lane after pipe 0.
-            let mut content: String = String::new();
-            if place_sec > 0.0 {
-                content.push_str(&format!("atrim=end={place_sec:.3},"));
+            // ── Placement resolution ─────────────────────────────────────
+            // A span-mapped lane (`t.spans`) = ONE SEGMENT ON EACH selected
+            // pipe's master window (its cumulative start + source length);
+            // 'whole' or absent/empty = the legacy single placement from
+            // place_at_frame/place_len_frames. Multi-placement is achieved
+            // with asplit (one input pad may feed only one filter).
+            let placements: Vec<(f64, f64)> = match t.spans.as_ref() {
+                Some(sel) if !sel.is_empty() => {
+                    let whole = sel.iter().any(|s| s == "whole");
+                    if whole {
+                        // "on the whole video": ONE segment, from 0 over the
+                        // full master (the sum of all pipe windows). Never
+                        // split into per-pipe segments.
+                        let total: f64 = pipe_wins.iter().map(|(_, _, l)| *l).sum();
+                        let total = if total > 0.0 { total } else {
+                            t.place_len_frames as f64 / fps
+                        };
+                        vec![(0.0, total.max(1.0 / fps))]
+                    } else {
+                        // "mapping onto selected pieces": ONE SEGMENT PER
+                        // selected pipe's master window.
+                        let sel_set: std::collections::HashSet<&str> =
+                            sel.iter().map(|s| s.as_str()).collect();
+                        let wins: Vec<(f64, f64)> = pipe_wins.iter()
+                            .filter(|(id, _, _)| sel_set.contains(id.as_str()))
+                            .map(|(_, s, l)| (*s, (*l).max(1.0 / fps)))
+                            .collect();
+                        if wins.is_empty() {
+                            // No matching pipe window: keep the legacy
+                            // placement so the lane is never silently dropped.
+                            vec![(
+                                t.place_at_frame as f64 / fps,
+                                (t.place_len_frames as f64 / fps).max(1.0 / fps),
+                            )]
+                        } else {
+                            wins
+                        }
+                    }
+                }
+                _ => vec![(
+                    t.place_at_frame as f64 / fps,
+                    (t.place_len_frames as f64 / fps).max(1.0 / fps),
+                )],
+            };
+            log::info!(
+                "[FinalCut] lane[{idx}] spans={:?} -> {} placement(s)",
+                t.spans,
+                placements.len()
+            );
+            let lane_tone_opt = lane_tone.clone();
+
+            fn adelay_str(channels: &str, start_sec: f64) -> String {
+                // adelay takes one delay per channel; for stereo (2 ch) two
+                // identical values separated by '|' (a single number delays
+                // only ch1 and desyncs the pair).
+                let delay_ms = (start_sec * 1000.0) as u32;
+                if channels == "stereo" {
+                    format!("adelay={delay_ms}|{delay_ms},")
+                } else {
+                    format!("adelay={delay_ms},")
+                }
             }
-            content.push_str(&vol);
-            // Per-lane mastering tone (HP + shelves/EQ) rides the clip.
-            if !lane_tone.is_empty() {
-                content.push_str(&lane_tone);
-                content.push(',');
-            }
-            // Fade in at the placement enter (measured from clip start).
-            let fin = t.fade_in_sec.unwrap_or(0.0);
-            if fin > 0.0 {
-                content.push_str(&format!("afade=t=in:st=0:d={fin:.3},"));
-            }
-            // Fade out at the placement exit (measured from clip start).
-            let fout = t.fade_out_sec.unwrap_or(0.0);
-            if fout > 0.0 {
-                let st = (place_sec - fout).max(0.0);
-                content.push_str(&format!("afade=t=out:st={st:.3}:d={fout:.3},"));
-            }
-            content = content.trim_end_matches(',').to_string();
-            // Chain: [N:a] <source-trim> <aloop> <content: atrim-end,vol,tone,fades>
-            //   -> <adelay shift> -> per-lane bus compressor -> [label]
-            let mut seg = format!("[{idx}:a]");
-            let seg_before_adelay = seg.clone();
-            if !atrim.is_empty() { seg.push_str(&atrim); }
-            if !aloop.is_empty()  { seg.push_str(&aloop); }
-            if !content.is_empty() { seg.push_str(&content); }
-            // adelay must be separated from the preceding filter by exactly one
-            // comma. The tricky part: atrim/aloop each END with a comma, while
-            // content has its trailing comma trimmed. And if NONE of them are
-            // present, seg is just the bare label `[N:a]` with no comma at all
-            // — in that case adding a comma before adelay would produce
-            // `[N:a],adelay=...` which ffmpeg reads as an empty filter
-            // ("No such filter: ''"). So: only insert a comma if seg already
-            // holds a filter (i.e. seg grew beyond the bare label).
-            let has_preceding_filter = seg.len() > seg_before_adelay.len();
-            if has_preceding_filter && !seg.ends_with(',') {
-                seg.push_str(",");
-            }
-            seg.push_str(&adelay);
-            // Per-lane bus compressor tames each lane's peaks before the sum.
-            // `chain` was trimmed of its trailing comma, so the compressor
-            // needs a leading comma to stay in the same filter chain. But
-            // `adelay` (line 504/506) ALREADY ends with a comma, so adding
-            // another here would produce `adelay=...,,acompressor=...` ->
-            // an empty filter ("No such filter: ''"). Only insert the comma
-            // when seg does not already end with one.
-            if mp.bus_compress_enabled {
-                if !seg.ends_with(',') {
+
+            if placements.len() == 1 {
+                // Legacy single placement: the proven chain shape
+                // ([N:a] <trim> <loop> <content> <adelay> <comp> [a{idx}]).
+                let (start_sec, place_sec) = placements[0];
+                let label = format!("[a{idx}]");
+                let adelay = adelay_str(channels, start_sec);
+                let mut content: String = String::new();
+                if place_sec > 0.0 {
+                    content.push_str(&format!("atrim=end={place_sec:.3},"));
+                }
+                content.push_str(&vol);
+                // Per-lane mastering tone (HP + shelves/EQ) rides the clip.
+                if !lane_tone_opt.is_empty() {
+                    content.push_str(&lane_tone_opt);
+                    content.push(',');
+                }
+                // Fade in at the placement enter (measured from clip start).
+                let fin = t.fade_in_sec.unwrap_or(0.0);
+                if fin > 0.0 {
+                    content.push_str(&format!("afade=t=in:st=0:d={fin:.3},"));
+                }
+                // Fade out at the placement exit (measured from clip start).
+                let fout = t.fade_out_sec.unwrap_or(0.0);
+                if fout > 0.0 {
+                    let st = (place_sec - fout).max(0.0);
+                    content.push_str(&format!("afade=t=out:st={st:.3}:d={fout:.3},"));
+                }
+                content = content.trim_end_matches(',').to_string();
+                let mut seg = format!("[{idx}:a]");
+                let seg_before_adelay = seg.clone();
+                if !atrim.is_empty() { seg.push_str(&atrim); }
+                if !aloop.is_empty()  { seg.push_str(&aloop); }
+                if !content.is_empty() { seg.push_str(&content); }
+                let has_preceding_filter = seg.len() > seg_before_adelay.len();
+                if has_preceding_filter && !seg.ends_with(',') {
                     seg.push_str(",");
                 }
-                seg.push_str(&build_acompressor(
-                    mp.bus_threshold_db,
-                    mp.bus_ratio,
-                    mp.bus_attack_ms,
-                    mp.bus_release_ms,
-                    mp.bus_knee_db,
-                    mp.bus_makeup_db,
-                ));
-                // NO trailing comma here: the label ([a1]) follows directly.
-                // A comma after the compressor would create an empty filter
-                // ("No such filter: ''").
+                seg.push_str(&adelay);
+                if mp.bus_compress_enabled {
+                    if !seg.ends_with(',') {
+                        seg.push_str(",");
+                    }
+                    seg.push_str(&build_acompressor(
+                        mp.bus_threshold_db,
+                        mp.bus_ratio,
+                        mp.bus_attack_ms,
+                        mp.bus_release_ms,
+                        mp.bus_knee_db,
+                        mp.bus_makeup_db,
+                    ));
+                }
+                seg.push_str(&label);
+                parts.push(seg);
+                labels.push(label);
+            } else {
+                // Span-mapped lane: split the source, one chain per window.
+                //   [N:a]asplit=K[s{n}_0]...; [s{n}_k]<trim/loop/trimEnd/vol/
+                //   tone/fades/adelay(start_k)>[a{n}_k]
+                let n = placements.len();
+                let outs: String = (0..n).map(|k| format!("[sl{idx}_{k}]")).collect();
+                parts.push(format!("[{idx}:a]asplit={n}{outs}"));
+                for (k, &(start_sec, place_sec)) in placements.iter().enumerate() {
+                    let label = format!("[a{idx}_{k}]");
+                    let adelay = adelay_str(channels, start_sec);
+                    let mut content: String = String::new();
+                    if place_sec > 0.0 {
+                        content.push_str(&format!("atrim=end={place_sec:.3},"));
+                    }
+                    content.push_str(&vol);
+                    if !lane_tone_opt.is_empty() {
+                        content.push_str(&lane_tone_opt);
+                        content.push(',');
+                    }
+                    let fin = t.fade_in_sec.unwrap_or(0.0);
+                    if fin > 0.0 {
+                        content.push_str(&format!("afade=t=in:st=0:d={fin:.3},"));
+                    }
+                    let fout = t.fade_out_sec.unwrap_or(0.0);
+                    if fout > 0.0 {
+                        let st = (place_sec - fout).max(0.0);
+                        content.push_str(&format!("afade=t=out:st={st:.3}:d={fout:.3},"));
+                    }
+                    content = content.trim_end_matches(',').to_string();
+                    let mut seg = format!("[sl{idx}_{k}]");
+                    let seg_before_adelay = seg.clone();
+                    // Each asplit branch re-runs the source stage (atrim/aloop)
+                    // because the asplit pad is consumed by its own branch.
+                    if !atrim.is_empty() { seg.push_str(&atrim); }
+                    if !aloop.is_empty()  { seg.push_str(&aloop); }
+                    if !content.is_empty() { seg.push_str(&content); }
+                    let has_preceding_filter = seg.len() > seg_before_adelay.len();
+                    if has_preceding_filter && !seg.ends_with(',') {
+                        seg.push_str(",");
+                    }
+                    seg.push_str(&adelay);
+                    if mp.bus_compress_enabled {
+                        if !seg.ends_with(',') {
+                            seg.push_str(",");
+                        }
+                        seg.push_str(&build_acompressor(
+                            mp.bus_threshold_db,
+                            mp.bus_ratio,
+                            mp.bus_attack_ms,
+                            mp.bus_release_ms,
+                            mp.bus_knee_db,
+                            mp.bus_makeup_db,
+                        ));
+                    }
+                    seg.push_str(&label);
+                    parts.push(seg);
+                    labels.push(label);
+                }
             }
-            seg.push_str(&label);
-            parts.push(seg);
-            labels.push(label);
         }
         if active.is_empty() && !bed_enabled && labels.is_empty() {
             // No audio at all: copy the backbone video, DROPPING its audio

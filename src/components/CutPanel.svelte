@@ -192,21 +192,6 @@
 	const totalSec = $derived(totalFramesUse / fps);
 	const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
-	// Cumulative master start frame of each pipe (simple sum of the source
-	// ranges, overlap-approximate — the exact trim-aware placement lands with
-	// the S3 ffmpeg graph). Used to resolve a 'span' pick into a placement.
-	const pipeStartFrame = (idx: number): number =>
-		usedFrames.slice(0, idx).reduce((a: number, b: number) => a + b, 0);
-
-	function spanToPlacement(span: string): { at: number; len: number } {
-		if (span === 'whole') return { at: 0, len: totalFramesUse };
-		const idx = rows.findIndex((r) => r.pipe.id === span);
-		if (idx < 0) return { at: 0, len: totalFramesUse };
-		const start = pipeStartFrame(idx);
-		const len = usedFrames[idx] ?? 0;
-		return { at: start, len };
-	}
-
 	function addTrack() {
 		const n = tracks.length + 1;
 		tracks = [
@@ -225,6 +210,7 @@
 				fadeOutSec: 1,
 				gainDb: -12,
 				span: 'whole',
+				spans: ['whole'],
 			},
 		];
 		commit();
@@ -240,7 +226,7 @@
 	let voiceSpeed = $state(1.0);
 	let voicePitch = $state(0);
 	let recording = $state(false);
-	let voiceProfiles: { id: string; name: string }[] = [];
+	let voiceProfiles = $state<{ id: string; name: string }[]>([]);
 
 	async function openVoiceModal() {
 		// Load the voice bank (base profiles + session-trained). Cached per open.
@@ -302,6 +288,7 @@
 					fadeOutSec: 0.2,
 					gainDb: -6,
 					span: 'whole',
+					spans: ['whole'],
 					voice: { mode: 'text', text: voiceText, profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
 				},
 			];
@@ -422,17 +409,35 @@
 			importErr = { ...importErr, [trackId]: String(e).replace(/^Error:\s*/, '').slice(0, 180) };
 		}
 	}
-	function spanLabel(span: string): string {
-		if (span === 'whole') return 'whole film';
-		const idx = rows.findIndex((r) => r.pipe.id === span);
-		return idx >= 0 ? `P${idx + 1} · ${rows[idx].pipe.name}` : 'whole film';
+	function spanLabel(spans: string[] | string): string {
+		const arr = Array.isArray(spans) ? spans : [spans];
+		if (arr.includes('whole') || arr.length === 0) return 'whole film';
+		return arr
+			.map((s) => {
+				const idx = rows.findIndex((r) => r.pipe.id === s);
+				return idx >= 0 ? `P${idx + 1}` : s;
+			})
+			.join(' + ');
 	}
-	// Picking a span resolves the master placement automatically (the owner
-	// still nudges the source range / fades on the row). Whole = the full
-	// composed master; a pipe = that pipe's composed span.
-	function setSpan(id: string, span: string) {
-		const { at, len } = spanToPlacement(span);
-		patchTrack(id, { span, placeAtFrame: at, placeLenFrames: len });
+	// ── Lane → pieces mapping (spans): 'whole film' = the lane rides the ENTIRE
+	//    video; a pipe subset = one segment ON EACH selected pipe's master
+	//    window (backend asplit fan-out). Legacy tracks (no spans) fall back
+	//    to their single span field.
+	function spansOf(t: FinalCutTrack): string[] {
+		if (t.spans && t.spans.length) return t.spans;
+		return t.span && t.span !== 'whole' ? [t.span] : ['whole'];
+	}
+	function toggleSpan(t: FinalCutTrack, val: string) {
+		if (val === 'whole') {
+			patchTrack(t.id, { spans: ['whole'], span: 'whole' });
+			return;
+		}
+		// Selecting a piece drops 'whole' (they are exclusive: whole = everything).
+		const cur = spansOf(t).filter((s) => s !== 'whole');
+		const i = cur.indexOf(val);
+		if (i >= 0) cur.splice(i, 1);
+		else cur.push(val);
+		patchTrack(t.id, { spans: cur.length ? cur : ['whole'], span: cur[0] ?? 'whole' });
 	}
 
 	// ── S2f: render the REAL decoded envelope as a bar-strip, with the
@@ -535,11 +540,11 @@
 			for (const r of fc.ranges ?? []) ranges[r.pipeId] = { in: r.in, out: r.out };
 			for (const t of fc.transitions ?? []) transitions[t.pipeId] = t;
 			origGain = fc.originalGainDb ?? 0;
-			for (const t of fc.tracks ?? []) if (t.source === 'added') tracks.push({ ...t });
+			for (const t of fc.tracks ?? []) if (t.source === 'added' || t.source === 'voice') tracks.push({ ...t });
 			// Re-derive the real waveforms for any persisted tracks that carry an
 			// assetPath (the envelope itself is transient — never persisted).
 			for (const t of fc.tracks ?? []) {
-				if (t.source === 'added' && t.assetPath) decodePeaks(t.id, t.assetPath);
+				if ((t.source === 'added' || t.source === 'voice') && t.assetPath) decodePeaks(t.id, t.assetPath);
 			}
 		}
 	}
@@ -759,19 +764,14 @@
 					{#if importErr[t.id]}
 						<span class="tk-err mono" title={importErr[t.id]}>{importErr[t.id].length > 60 ? importErr[t.id].slice(0, 60) + '…' : importErr[t.id]}</span>
 					{/if}
-					<label class="tk-span">
-						span
-						<select
-							value={t.span}
-							 onchange={(e) => setSpan(t.id, e.currentTarget.value)}
-						>
-							<option value="whole">whole film</option>
-							{#each rows as r, i (r.pipe.id)}
-								<option value={r.pipe.id}>P{i + 1} · {r.pipe.name}</option>
-							{/each}
-						</select>
-					</label>
-					<span class="muted tk-span-lbl">{spanLabel(t.span)}</span>
+					<span class="tk-span tk-spanchips" title="Маппинг дорожки: весь фильм ИЛИ фрагмент на каждом выбранном пайпе">
+						<span class="tk-span-word">мап</span>
+						<button class="tk-chip" class:active={spansOf(t).includes('whole')} onclick={() => toggleSpan(t, 'whole')}>весь фильм</button>
+						{#each rows as r, i (r.pipe.id)}
+						<button class="tk-chip" class:active={spansOf(t).includes(r.pipe.id)} onclick={() => toggleSpan(t, r.pipe.id)}>P{i + 1}</button>
+						{/each}
+					</span>
+					<span class="muted tk-span-lbl">{spanLabel(spansOf(t))}</span>
 					<span class="muted mono tk-place">@ {fmtTime(t.placeAtFrame / fps)}</span>
 					<span style="flex:1"></span>
 					<span class="tk-mixer mono muted">
@@ -1258,8 +1258,7 @@
 		color: var(--text-muted);
 		flex: none;
 	}
-	.cut-trans select,
-	.tk-span select {
+	.cut-trans select {
 		font: inherit;
 		font-size: 11px;
 		color: var(--text-secondary);
@@ -1301,14 +1300,6 @@
 	}
 	.tk-name { font-weight: 700; font-size: 10px; letter-spacing: .08em; color: var(--accent-color); }
 	.tk-asset { font-size: 11px; color: var(--text-secondary); }
-	.tk-on {
-		font-size: 10px;
-		font-weight: 700;
-		color: var(--success-color, #4ade80);
-		border: 1px solid var(--border);
-		border-radius: 999px;
-		padding: 2px 8px;
-	}
 	.tk-toggle {
 		display: inline-flex;
 		align-items: center;
@@ -1412,6 +1403,25 @@
 		gap: 6px;
 		font-size: 10.5px;
 		color: var(--text-muted);
+	}
+	.tk-spanchips { flex-wrap: wrap; row-gap: 4px; }
+	.tk-span-word { font-size: 9.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--text-muted); }
+	.tk-chip {
+		font: inherit;
+		font-size: 10px;
+		color: var(--text-secondary);
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		padding: 3px 8px;
+		cursor: pointer;
+	}
+	.tk-chip:hover { color: var(--text-primary); border-color: var(--border-light); }
+	.tk-chip.active {
+		color: var(--accent-color, #59b5ff);
+		border-color: var(--accent-color, #59b5ff);
+		background: color-mix(in srgb, var(--accent-color, #59b5ff) 14%, transparent);
+		font-weight: 600;
 	}
 	.tk-span-lbl { font-size: 10.5px; }
 	.tk-rm {

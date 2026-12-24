@@ -585,6 +585,10 @@ export interface FinalCutTrack {
   gainDb: number;
   /** Span label for the UI ('whole' / a pipe id / a zone). */
   span: string;
+  /** Mapping onto SELECTED pieces: ['whole'] = lane rides the whole video;
+   *  ['<pipeId>', ...] = one segment on each listed pipe's master window.
+   *  Absent/empty = legacy single placement (placeAtFrame/placeLenFrames). */
+  spans?: string[];
   /** voice only: the TTS / conversion payload. Absent on legacy tracks. */
   voice?: VoiceLane;
 }
