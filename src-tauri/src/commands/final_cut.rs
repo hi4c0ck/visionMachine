@@ -92,6 +92,7 @@ pub struct FinalCutRange {
 /// A junction transition (keyed by the PREVIOUS pipe).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
 pub struct FinalCutTransition {
     pub pipe_id: String,
     #[serde(default)]
@@ -103,6 +104,7 @@ pub struct FinalCutTransition {
 /// A sound lane on the master timeline.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
 pub struct FinalCutTrack {
     pub id: String,
     /// "original" | "added" — frontend field is `source`.
@@ -167,6 +169,7 @@ pub struct VoiceLane {
 /// The persisted final-cut sidecar (the full JSON document).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
 pub struct SessionFinalCut {
     #[serde(default)]
     pub ranges: Option<Vec<FinalCutRange>>,
@@ -340,6 +343,7 @@ impl MasteringPreset {
             limiter_enabled: self.dsp_limiter_enabled,
             limiter_window_ms: self.dsp_limiter_window_ms,
             limiter_gain_smoothing: self.dsp_limiter_gain_smoothing,
+            limiter_ceiling_db: self.limiter_threshold_db,
             sidechain_enabled: self.dsp_sidechain_enabled,
             sidechain_amount_db: self.dsp_sidechain_amount_db,
             sidechain_threshold_db: self.dsp_sidechain_threshold_db,
@@ -439,8 +443,11 @@ pub async fn compose_final_cut(
         return Err("compose_final_cut: no ffmpeg available (bundled / user / system)".into());
     }
 
-    // Resolve the session media root + name (scoped lock, released before ffmpeg).
-    let (session_name, media_root) = {
+    // Resolve the session media root + name + composer fps (scoped lock,
+    // released before ffmpeg). The composer's fps (default 24 on legacy blobs)
+    // drives every frame↔second conversion below — hardcoding 24 here is the
+    // "lane placements drift on a 30fps project" bug the owner flagged.
+    let (session_name, media_root, composer_fps) = {
         let db = &state.db.lock().await;
         let composer = db
             .get_composer(&input.session_id)
@@ -449,7 +456,7 @@ pub async fn compose_final_cut(
         let root = crate::commands::generation::resolve_media_root(db, &input.session_id)
             .await
             .filter(|r| !r.trim().is_empty());
-        (composer.name, root)
+        (composer.name, root, composer.fps.max(1) as f64)
     };
     let session_root = match media_root {
         Some(r) => Path::new(&r).join(&session_name),
@@ -478,7 +485,8 @@ pub async fn compose_final_cut(
     }
 
     let tracks = input.cut.tracks.clone().unwrap_or_default();
-    let fps = 24f64; // session default fps
+    let fps = composer_fps; // from the composer (legacy default 24), NOT a constant
+    log::info!("[FinalCut] composer fps={fps}");
 
     // ── Run ffmpeg with the audio-mix graph ───────────────────────────────
     // Inputs: [0] backbone, then each "added" track WITH a resolvable asset
@@ -687,7 +695,7 @@ pub async fn compose_final_cut(
                 t.spans,
                 placements.len()
             );
-            let lane_tone_opt = lane_tone.clone();
+            let lane_tone_opt = lane_tone; // &str is Copy; no clone needed
 
             fn adelay_str(channels: &str, start_sec: f64) -> String {
                 // adelay takes one delay per channel; for stereo (2 ch) two
@@ -831,8 +839,13 @@ pub async fn compose_final_cut(
             // so the mastering chain is actually in the graph — not a
             // discarded local.
             let mut mix: String = labels.concat();
+            // normalize=0: plain summation, NOT the default divide-by-N. The
+            // default (normalize=1) scales the sum down as lanes are added,
+            // so the mix gets quieter the more tracks there are — the levels
+            // should be decided by the per-lane volume= and the bus chain
+            // (compressor -> limiter -> loudnorm), not silently by amix.
             mix.push_str(&format!(
-                "amix=inputs={}:duration=first:dropout_transition=0[mix]",
+                "amix=inputs={}:duration=first:dropout_transition=0:normalize=0[mix]",
                 labels.len()
             ));
             parts.push(mix);
@@ -874,23 +887,26 @@ pub async fn compose_final_cut(
             }
 
             let filter = parts.join(";");
-            cmd.arg("-filter_complex").arg(&filter)
-                .arg("-map").arg("0:v")
-                .arg("-map").arg("[aout]");
+            cmd.arg("-filter_complex").arg(&filter);
             // When a sample-domain DSP post-pass is enabled, we must detour
             // through a raw PCM WAV so the Rust DSP can run on it. Otherwise
             // we mux AAC directly (the fast path).
             let dsp = mp.dsp_active();
             if dsp {
-                // First, write the raw mix to a PCM WAV.
+                // Audio-only WAV: a .wav muxer REJECTS a video stream
+                // ("wav muxer does not support any stream of type video",
+                // proven by dry-run), so in DSP mode the first ffmpeg pass
+                // maps ONLY [aout]. The video is muxed back in the re-mux
+                // below (-i backbone -map 0:v).
                 let wav_path = out_dir_clone.join("final.raw.wav");
-                cmd.args(["-c:v", "copy", "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2"])
+                cmd.arg("-map").arg("[aout]")
+                    .args(["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2"])
                     .arg(&wav_path);
-                log::info!("[FinalCut] DSP post-pass active: writing raw PCM WAV mix");
-                let mut args2: Vec<String> = cmd.get_args().map(|a| a.to_os_string().to_string_lossy().into_owned()).collect();
-                let _ = args2; // will be rebuilt below
+                log::info!("[FinalCut] DSP post-pass active: writing audio-only raw PCM WAV mix");
             } else {
-                cmd.args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+                cmd.arg("-map").arg("0:v")
+                    .arg("-map").arg("[aout]")
+                    .args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
                     .arg(&out_path);
             }
         }
@@ -981,6 +997,38 @@ pub async fn compose_final_cut(
                 format!("rename final.mp4: {e}")
             })?;
             log::info!("[FinalCut] final.mp4 written -> {} ({})", out_path.display(), std::fs::metadata(&out_path).map(|m| m.len().to_string()).unwrap_or_else(|_| "?".into()));
+        }
+
+        // Audio-stream verify: when audio was EXPECTED in the master (any lane
+        // active OR the bed on), the final file MUST carry an audio stream.
+        // The silent path above (`-an`) is the only legitimate no-audio case.
+        // Without this the compose could silently promote a master whose graph
+        // produced no [aout] (the same silent-failure class as the old
+        // `No such filter` bug) and S4b would archive the good session.mp4
+        // for a silent replacement.
+        let expected_audio = !labels.is_empty() || bed_enabled;
+        if expected_audio {
+            let out_probe = out_dir_clone.join("final.mp4");
+            let probe_str = out_probe.to_string_lossy().into_owned();
+            let has = probe_backbone_has_audio(&ffmpeg, &probe_str);
+            if !has {
+                log::error!(
+                    "[FinalCut] VERIFY: audio expected (lanes={}, bed={}) but {} has no audio stream — NOT promoting to session.mp4",
+                    labels.len(),
+                    bed_enabled,
+                    out_probe.display()
+                );
+                return Err(format!(
+                    "compose_final_cut: audio expected ({} lanes, bed={}) but the master has no audio stream — check the [FinalCut] log for the graph error",
+                    labels.len(),
+                    bed_enabled
+                ));
+            }
+            log::info!(
+                "[FinalCut] verify: master audio stream OK (lanes={}, bed={})",
+                labels.len(),
+                bed_enabled
+            );
         }
 
         // S4b verify→archive: the reassembled master becomes the session's

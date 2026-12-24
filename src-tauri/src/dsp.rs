@@ -88,7 +88,7 @@ impl LookaheadLimiter {
 
     /// Constrained peak after a full pass (for tests / UI meters).
     pub fn ceiling_db(&self) -> f32 {
-        (self.limit.ln() * 20.0 / std::f32::consts::LN_10)
+        self.limit.ln() * 20.0 / std::f32::consts::LN_10
     }
 }
 
@@ -255,7 +255,7 @@ pub fn read_wav(path: &std::path::Path) -> std::result::Result<WavFile, String> 
         return Err(format!("wav {:?} is {}-bit; only 16-bit PCM supported", path, bits));
     }
     let start = data_start.ok_or_else(|| "no data chunk".to_string())?;
-    let end = ((start + data_len as usize) .min(bytes.len()));
+    let end = (start + data_len as usize).min(bytes.len());
     let data: Vec<i16> = (start..end)
         .step_by(2)
         .filter_map(|k| {
@@ -275,7 +275,6 @@ pub fn read_wav(path: &std::path::Path) -> std::result::Result<WavFile, String> 
 
 /// Write a PCM s16le WAV file from interleaved samples.
 pub fn write_wav(path: &std::path::Path, channels: u16, sample_rate: u32, data: &[i16]) -> std::result::Result<(), String> {
-    use std::io::Write;
     let data_bytes: Vec<u8> = data.iter().flat_map(|s| s.to_le_bytes()).collect();
     let riff_size = 36u32 + data_bytes.len() as u32;
     let mut out = Vec::with_capacity(44 + data_bytes.len());
@@ -303,7 +302,7 @@ pub fn process_master_wav(
     path: &std::path::Path,
     opts: &MasteringDspOptions,
 ) -> std::result::Result<(), String> {
-    let mut wav = read_wav(path)?;
+    let wav = read_wav(path)?;
     let sr = wav.sample_rate as f32;
     let ch = wav.channels as usize;
     let frames = wav.data.len() / ch.max(1);
@@ -331,7 +330,7 @@ pub fn process_master_wav(
         let mut lim = LookaheadLimiter::new(
             sr,
             opts.limiter_window_ms as f32,
-            -1.5, // ceiling; in a real preset this comes from the mastering target
+            opts.limiter_ceiling_db as f32, // from the preset, not a constant
             opts.limiter_gain_smoothing as f32,
         );
         for c in &mut chans {
@@ -382,6 +381,9 @@ pub struct MasteringDspOptions {
     pub limiter_enabled: bool,
     pub limiter_window_ms: f64,
     pub limiter_gain_smoothing: f64,
+    /// True-peak ceiling for the Rust limiter, in dB (from the preset's
+    /// true_peak / limiter settings). Default -1.5 dBFS.
+    pub limiter_ceiling_db: f64,
     /// Sidechain duck: the FIRST added lane's own level drives a duck on the
     /// summed bus (target). No separate control-lane is required; the control
     /// is the loudness of the lead lane, so it behaves as "the lead track
@@ -403,6 +405,7 @@ impl Default for MasteringDspOptions {
             limiter_enabled: false,
             limiter_window_ms: 5.0,
             limiter_gain_smoothing: 0.8,
+            limiter_ceiling_db: -1.5,
             sidechain_enabled: false,
             sidechain_amount_db: 6.0,
             sidechain_threshold_db: -6.0,
@@ -530,6 +533,7 @@ mod tests {
             limiter_enabled: true,
             limiter_window_ms: 5.0,
             limiter_gain_smoothing: 0.8,
+            limiter_ceiling_db: -1.5,
             sidechain_enabled: false,
             sidechain_amount_db: 6.0,
             sidechain_threshold_db: -6.0,

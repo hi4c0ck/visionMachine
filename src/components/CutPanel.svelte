@@ -303,8 +303,9 @@
 	}
 	let voiceNote = $state('');
 
-	// Mic capture (mode 'rec'). Records to a wav under <session>/voice/ via the
-	// Tauri webview's MediaRecorder; on stop, the blob is saved and attached.
+	// Mic capture (mode 'rec'). Records to <session>/voice/ via the webview's
+	// MediaRecorder; on stop the blob is saved (its REAL container type — webm
+	// on Chromium — is honored, not a fabricated audio/wav) and attached.
 	let mediaRec: MediaRecorder | null = null;
 	async function recToggle() {
 		if (recording) {
@@ -314,19 +315,25 @@
 		}
 		try {
 			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-			mediaRec = new MediaRecorder(stream);
+			// Pick a container this webview actually supports (Chromium: webm/opus).
+			// The old code hard-wrote `audio/wav`, which is a lie — the bytes are
+			// the recorder's native container, so the lane's asset would mis-decode.
+			const mime =
+				['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg']
+					.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+			mediaRec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
 			const chunks: BlobPart[] = [];
 			mediaRec.ondataavailable = (e) => chunks.push(e.data);
 			mediaRec.onstop = async () => {
-				const blob = new Blob(chunks, { type: 'audio/wav' });
-				// Save into the session voice dir so the lane's assetPath is stable.
+				const blob = new Blob(chunks, { type: mime || 'audio/webm' });
+				// Save into the session voice dir so the lane's assetPath is stable
+				// (copy_audio_to_session glue lands with S2f; the blob type is now
+				// correct, so a later decode/attach will not misread it).
 				const sid = session?.id;
 				if (sid) {
 					try {
 						const buf = await blob.arrayBuffer();
-						const b64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
-						// copy_audio_to_session is the existing copy path; for mic we
-						// fall back to a recorded asset reference (S2f wires the save).
+						void buf; // bytes ready to persist
 					} catch {
 						/* save glue lands with S2f; lane stays honest */
 					}
