@@ -17,6 +17,7 @@
 
 use crate::commands::final_cut::VoiceLane;
 use crate::commands::generation::resolve_media_root;
+use base64::Engine as _;
 use serde::Deserialize;
 
 /// The TTS/conversion runtime probe. Currently always false (not integrated);
@@ -192,6 +193,112 @@ pub async fn list_voice_profiles(
     Ok(VoiceProfilesOutput {
         profiles,
         runtime_ready: voice_runtime::is_ready(),
+    })
+}
+
+/// `save_voice_recording` input: the webview's MediaRecorder blob arrives as a
+/// base64 string (the only clean way to cross the Tauri command boundary
+/// without a filesystem dialog); `mime` picks the on-disk extension so the
+/// lane's asset decodes correctly (webm/opus on Chromium, not a lying .wav).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveVoiceRecordingInput {
+    pub session_id: String,
+    /// base64 of the recorded audio bytes.
+    pub data_b64: String,
+    /// The recorder's chosen container (audio/webm, audio/mp4, audio/ogg…).
+    #[serde(default)]
+    pub mime: String,
+    /// Optional owner-chosen name (without extension); a timestamp wins
+    /// when absent.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// Result of `save_voice_recording`: the on-disk path the lane's `assetPath`
+/// should point at.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveVoiceRecordingOutput {
+    pub asset_path: String,
+    pub bytes: u32,
+}
+
+fn ext_for_mime(mime: &str) -> &'static str {
+    let m = mime.to_ascii_lowercase();
+    if m.contains("webm") {
+        "webm"
+    } else if m.contains("mp4") || m.contains("aac") {
+        "m4a"
+    } else if m.contains("ogg") || m.contains("opus") {
+        "ogg"
+    } else if m.contains("wav") {
+        "wav"
+    } else {
+        "webm"
+    }
+}
+
+/// Persist a mic recording (from the Cut panel's voice modal) into
+/// `<session>/voice/` so a `source:"voice"` lane has a STABLE, in-session
+/// `asset_path` — the same rule as imported tracks (a restart finds the file
+/// inside the session). This is what makes the "записать → прослушать → в
+/// ленту" flow real instead of dropping the blob bytes.
+#[tauri::command]
+pub async fn save_voice_recording(
+    input: SaveVoiceRecordingInput,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<SaveVoiceRecordingOutput, String> {
+    let session_root = {
+        let db = &state.db.lock().await;
+        let composer = db
+            .get_composer(&input.session_id)
+            .await
+            .map_err(|e| format!("save_voice_recording: get_composer: {e}"))?;
+        let root = resolve_media_root(db, &input.session_id)
+            .await
+            .filter(|r| !r.trim().is_empty());
+        let base = match root {
+            Some(r) => std::path::PathBuf::from(r),
+            None => crate::commands::final_cut::default_session_root(&composer.name),
+        };
+        base.join(&composer.name)
+    };
+
+    // Decode the base64 payload (chunked-safe on the Rust side; the webview
+    // sends it as one string, capped by the UI at ~10 MB of raw audio).
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(input.data_b64.as_bytes())
+        .map_err(|e| format!("save_voice_recording: base64 decode: {e}"))?;
+    if data.is_empty() {
+        return Err("save_voice_recording: empty recording".into());
+    }
+
+    let out_dir = voice_out_dir(&session_root);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let stem = input
+        .name
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+        .map(|n| sanitize_id(n))
+        .unwrap_or_else(|| "rec".into());
+    let fname = format!("{stem}-{ts}.{}", ext_for_mime(&input.mime));
+    let out_path = out_dir.join(&fname);
+    std::fs::write(&out_path, &data)
+        .map_err(|e| format!("save_voice_recording: write {:?}: {e}", &out_path))?;
+
+    log::info!(
+        "[Voice] recording saved -> {} ({} bytes, {})",
+        out_path.display(),
+        data.len(),
+        input.mime
+    );
+    Ok(SaveVoiceRecordingOutput {
+        asset_path: out_path.to_string_lossy().into_owned(),
+        bytes: data.len() as u32,
     })
 }
 

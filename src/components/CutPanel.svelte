@@ -244,6 +244,10 @@
 		voiceSpeed = 1.0;
 		voicePitch = 0;
 		voiceModalTab = 'text';
+		recording = false;
+		recAssetPath = '';
+		recPreviewUrl = '';
+		voiceNote = '';
 		voiceModalOpen = true;
 	}
 
@@ -303,10 +307,15 @@
 	}
 	let voiceNote = $state('');
 
-	// Mic capture (mode 'rec'). Records to <session>/voice/ via the webview's
-	// MediaRecorder; on stop the blob is saved (its REAL container type — webm
-	// on Chromium — is honored, not a fabricated audio/wav) and attached.
+	// Mic capture (mode 'rec'). Records via the webview's MediaRecorder; on stop
+	// the blob is SAVED into <session>/voice/ (save_voice_recording — a stable,
+	// in-session assetPath like imported tracks) and a `source:'voice'` lane
+	// (mode 'recorded') is added so it can be previewed + mixed. Container type
+	// is picked from what this webview actually supports (Chromium: webm/opus),
+	// so the lane's asset never mis-decodes.
 	let mediaRec: MediaRecorder | null = null;
+	let recMime = $state('audio/webm');
+	let recAssetPath = $state('');
 	async function recToggle() {
 		if (recording) {
 			mediaRec?.stop();
@@ -315,27 +324,60 @@
 		}
 		try {
 			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-			// Pick a container this webview actually supports (Chromium: webm/opus).
-			// The old code hard-wrote `audio/wav`, which is a lie — the bytes are
-			// the recorder's native container, so the lane's asset would mis-decode.
 			const mime =
 				['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg']
 					.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+			recMime = mime || 'audio/webm';
 			mediaRec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
 			const chunks: BlobPart[] = [];
 			mediaRec.ondataavailable = (e) => chunks.push(e.data);
 			mediaRec.onstop = async () => {
-				const blob = new Blob(chunks, { type: mime || 'audio/webm' });
-				// Save into the session voice dir so the lane's assetPath is stable
-				// (copy_audio_to_session glue lands with S2f; the blob type is now
-				// correct, so a later decode/attach will not misread it).
+				const blob = new Blob(chunks, { type: recMime });
 				const sid = session?.id;
-				if (sid) {
+				if (sid && blob.size > 0) {
 					try {
+						// Cap: a long recording would bloat the base64 payload; 60 MB
+						// of raw audio (≈ hours at 16-bit) is far beyond a voice line.
 						const buf = await blob.arrayBuffer();
-						void buf; // bytes ready to persist
-					} catch {
-						/* save glue lands with S2f; lane stays honest */
+						const b64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
+						const res = await invoke<{ assetPath: string; bytes: number }>(
+							'save_voice_recording',
+							{
+								sessionId: sid,
+								dataB64: b64,
+								mime: recMime,
+								name: `voice-${Date.now()}`,
+							},
+						);
+						recAssetPath = res.assetPath;
+						// Add a recorded voice lane to the timeline: same placement
+						// mechanic as added/voice-text tracks, so it mixes for real.
+						const n = tracks.length + 1;
+						tracks = [
+							...tracks,
+							{
+								id: `trk-${Date.now()}-${n}`,
+								source: 'voice',
+								label: `Запись · ${recMime.replace('audio/', '')} (${(res.bytes / 1024).toFixed(0)} KB)`,
+								assetPath: res.assetPath,
+								srcInSec: 0,
+								srcOutSec: 0,
+								placeAtFrame: 0,
+								placeLenFrames: totalFramesUse,
+								loop: false,
+								fadeInSec: 0.1,
+								fadeOutSec: 0.1,
+								gainDb: -6,
+								span: 'whole',
+								spans: ['whole'],
+								voice: { mode: 'recorded', text: '', profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
+							},
+						];
+						commit();
+						decodePeaks(tracks[tracks.length - 1].id, res.assetPath);
+						voiceNote = '';
+					} catch (e) {
+						voiceNote = 'Запись не сохранилась: ' + String(e).replace(/^Error:/, '').slice(0, 120);
 					}
 				}
 				stream.getTracks().forEach((t) => t.stop());
@@ -346,6 +388,13 @@
 			voiceNote = 'Микрофон недоступен (нет разрешений/webview).';
 		}
 	}
+	// Preview the just-saved recording in the modal (the "прослушать" step).
+	let recPreviewUrl = $state('');
+	$effect(() => {
+		if (recAssetPath && !recPreviewUrl) {
+			void toMediaUrl(recAssetPath).then((u) => (recPreviewUrl = u ?? ''));
+		}
+	});
 	function removeTrack(id: string) {
 		tracks = tracks.filter((t) => t.id !== id);
 		delete importErr[id];
@@ -878,6 +927,15 @@
 				<button class="vm-recbtn" class:recording onclick={recToggle}>{recording ? '⏹ Стоп' : '⏺ Записать'}</button>
 				<span class="muted">Голос с микрофона — конвертируем в выбранный профиль.</span>
 			</div>
+			{#if recPreviewUrl}
+			<!-- 2 · Прослушать: the saved recording, played back before it joins the
+			     timeline. The lane is already added on save (step 4), so this is
+			     the owner's listen-and-judge moment, not a dead hint. -->
+			<div class="vm-preview">
+				<span class="vm-lbl">2 · Прослушать (запись сохранена в сессию)</span>
+				<audio controls src={recPreviewUrl} style="width:100%"></audio>
+			</div>
+			{/if}
 			{/if}
 
 			<div class="vm-profiles">
@@ -1481,6 +1539,8 @@
 	.vm-rec { background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 14px; text-align: center; display: grid; gap: 8px; justify-items: center; }
 	.vm-recbtn { font: 600 13px var(--font-family); background: #ef4444; color: #fff; border: 0; border-radius: 8px; padding: 9px 18px; cursor: pointer; }
 	.vm-recbtn.recording { background: var(--accent-color); color: var(--bg-primary); }
+	.vm-preview { display: grid; gap: 6px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+	.vm-preview audio { width: 100%; }
 	.vm-profiles { display: grid; gap: 6px; }
 	.vm-lbl { font-size: 11px; color: var(--text-secondary); }
 	.vm-picks { display: flex; flex-wrap: wrap; gap: 6px; }

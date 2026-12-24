@@ -612,6 +612,7 @@ commands::generation::extract_pipe_last_frame,
             commands::final_cut::compose_final_cut,
             commands::voice::generate_voice_sample,
             commands::voice::list_voice_profiles,
+            commands::voice::save_voice_recording,
             commands::generation::backfill_media_proxies,
             commands::generation::retry_failed_video_downloads,
             // Settings & provider system (Phase 1)
