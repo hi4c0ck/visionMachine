@@ -9,6 +9,7 @@ pub mod final_cut;
 pub mod generation;
 pub mod media_proxies;
 pub mod piece_generation;
+pub mod session_images;
 pub mod portability;
 pub mod profiles;
 pub mod projects;

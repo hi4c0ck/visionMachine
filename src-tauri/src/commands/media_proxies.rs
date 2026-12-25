@@ -16,7 +16,7 @@ use tauri::State;
 
 use crate::AppState;
 use crate::commands::generation::{resolve_media_root, sanitize_dir_name};
-use crate::generation::{safe_session_name};
+use crate::generation::{proxy_path, safe_session_name, thumb_path};
 
 /// Input for the `backfill_media_proxies` command.
 #[derive(Deserialize)]
@@ -40,39 +40,11 @@ pub struct BackfillMediaProxiesResult {
 /// an unbounded number of ffmpeg encodes).
 const BACKFILL_MAX_FILES: usize = 2000;
 
-/// Proxy sibling for a video original (`video.mp4` -> `video.proxy.mp4`).
-/// Mirrors `crate::generation::media::proxy_path` (not re-exported to this
-/// module); kept local so the backfill walk stays self-contained.
-fn backfill_proxy_path(original: &std::path::Path) -> std::path::PathBuf {
-    let parent = original
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default();
-    let stem = original
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("video");
-    let ext = original.extension().and_then(|s| s.to_str());
-    let name = match ext {
-        Some(e) if !e.is_empty() => format!("{stem}.proxy.{e}"),
-        _ => format!("{stem}.proxy"),
-    };
-    parent.join(name)
-}
-
-/// Thumb sibling for an image original (`ref.png` -> `ref.thumb.jpg`).
-/// Mirrors `crate::generation::media::thumb_path` (see `backfill_proxy_path`).
-fn backfill_thumb_path(original: &std::path::Path) -> std::path::PathBuf {
-    let parent = original
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default();
-    let stem = original
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("ref");
-    parent.join(format!("{stem}.thumb.jpg"))
-}
+// R7 DRY: the proxy/thumb sibling-path helpers used to be local copies
+// (byte-identical to the canonical `generation::media` pair, which the
+// module doc noted were "not re-exported"). They are now re-exported from
+// `crate::generation` and this module imports them instead — one
+// source of the `video.proxy.mp4` / `ref.thumb.jpg` naming.
 
 /// Collect backfill candidates under `dir`: original `*.mp4` videos and
 /// `*.png|jpg|jpeg` images, excluding the derivatives themselves
@@ -127,7 +99,7 @@ async fn backfill_video_proxy(ffmpeg_path: &str, original: &std::path::Path) -> 
     let ffmpeg_path = ffmpeg_path.to_string();
     let original_owned = original.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let proxy = backfill_proxy_path(&original_owned);
+        let proxy = proxy_path(&original_owned);
         let out = crate::generation::ffmpeg::silent_command(&ffmpeg_path)
             .args([
                 "-nostdin",
@@ -168,7 +140,7 @@ async fn backfill_image_thumb(ffmpeg_path: &str, original: &std::path::Path) -> 
     let ffmpeg_path = ffmpeg_path.to_string();
     let original_owned = original.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let thumb = backfill_thumb_path(&original_owned);
+        let thumb = thumb_path(&original_owned);
         let out = crate::generation::ffmpeg::silent_command(&ffmpeg_path)
             .args([
                 "-nostdin",
@@ -277,7 +249,7 @@ pub async fn backfill_media_proxies(
         errors: 0,
     };
     for video in &videos {
-        if backfill_proxy_path(video).is_file() {
+        if proxy_path(video).is_file() {
             result.skipped += 1;
             continue;
         }
@@ -290,7 +262,7 @@ pub async fn backfill_media_proxies(
         }
     }
     for image in &images {
-        if backfill_thumb_path(image).is_file() {
+        if thumb_path(image).is_file() {
             result.skipped += 1;
             continue;
         }
