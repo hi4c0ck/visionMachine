@@ -59,11 +59,12 @@ suites:
 | 1     | `commands/media_proxies.rs`      | `backfill_media_proxies`, `retry_failed_video_downloads` + 7 helpers (`media_roots`→`pub(crate)`) | `1ec9d38` |
 | 2     | `commands/piece_generation.rs`   | `generate_piece_image`, `list_piece_history` + types + `next_piece_dest` | `453cd74` |
 | 3     | `commands/session_images.rs`     | `list_session_images`, `read_user_image`, `download_remote_image` + 13 image helpers | `ad86b52` |
-| 4     | `commands/media_audio.rs`        | `reveal_media_folder`, `read_media_file`, `copy_audio_to_session`, `read_audio_peaks` (+`compute_audio_peaks`→`pub(crate)`), `open_media_in_player` | this commit |
+| 4     | `commands/media_audio.rs`        | `reveal_media_folder`, `read_media_file`, `copy_audio_to_session`, `read_audio_peaks` (+`compute_audio_peaks`→`pub(crate)`), `open_media_in_player` | `ff85e94` |
+| 5     | `commands/compose_session.rs`    | `extract_pipe_last_frame`, `compose_session_video`, `cancel_session_video_composition` + `composition_error`/`map_composition_error` (the fattest, ~590 lines) | this commit |
 
-**Remaining clusters** in the god file (the hub to keep shrinking): `compose`
-(the `compose_session_video` + error-mappers, the fattest, ~400 lines) and the
-core start/poll/cancel hub. The god file went 149 KB → ~70 KB across slices 1–4.
+**Remaining cluster** in the god file (the hub to keep shrinking): the core
+start/poll/cancel hub. The god file went 149 KB / 3722 lines → 44 KB / 1058 lines
+across slices 1–5 (≈70% of the original mass is now in self-contained cubes).
 
 **DRY pass (shared handlers / closed loops):** `commands/media_proxies.rs`
 carried byte-identical local copies of the canonical `generation::media` path
