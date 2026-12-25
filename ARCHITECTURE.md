@@ -42,8 +42,15 @@ pipeline stays on the honest silent-placeholder path.
 
 | file                         | edge          | note                                             |
 |------------------------------|---------------|--------------------------------------------------|
-| `generation/group.rs`        | → `commands`  | pulls `RunStats`, `PipeParamOverride`, `safe_session_name`, `build_pipe_start` out of the `commands/generation.rs` god-file |
-| `generation/provider.rs`     | → `commands`  | pulls `settings::{normalize_settings, ProviderSlot}` |
+| `generation/provider.rs`     | → `commands`  | pulls `settings::{normalize_settings, ProviderSlot}`. Next paydown: move `Settings`/`ProviderSlot` into `models/` (or a shared settings-model layer) and drop this last entry |
+
+`generation/group.rs → commands` was paid down on 2026-12-25: the five shared
+pipe-start primitives (`RunStats`, `PipeParamOverride`, `PipeStartParams`,
+`build_pipe_start`, `safe_session_name`) moved from the `commands/generation.rs`
+god-file into `generation/pipe_start.rs` (their correct layer), with a
+`pub use` re-export left in the command module so same-layer callers keep
+working. The allowlist shrank from 2 entries to 1; the gate's
+debt-lock test enforces that count.
 
 These two pairs are `arch_gate::ALLOWED_UPWARD_EDGES`. The goal: move the
 shared symbols into `models/` or `generation/` so both edges disappear and the

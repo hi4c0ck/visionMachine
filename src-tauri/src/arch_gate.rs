@@ -102,7 +102,10 @@ const APP_SYMBOLS: &[&str] = &[
 /// `ARCHITECTURE.md` → "Tracked debt". An entry is removed only in the same
 /// step that removes the corresponding code edge.
 pub const ALLOWED_UPWARD_EDGES: &[(&str, &str)] = &[
-    ("generation/group.rs", "commands"),
+    // `generation/provider.rs` still reaches `commands::settings` for
+    // `normalize_settings` + `ProviderSlot` — the LAST frozen edge.
+    // Paying it down means moving `Settings`/`ProviderSlot` into `models/`
+    // (or a shared `settings-model` layer) and dropping this entry.
     ("generation/provider.rs", "commands"),
 ];
 
@@ -328,8 +331,8 @@ mod tests {
     #[test]
     fn frozen_edge_is_tolerated() {
         let text = "use crate::commands::generation::RunStats;\n";
-        let v = check_file("generation/group.rs", text); // group.rs is allowed
-        assert!(v.is_empty(), "group.rs -> commands is frozen debt, not new");
+        let v = check_file("generation/provider.rs", text); // provider.rs is allowed
+        assert!(v.is_empty(), "provider.rs -> commands is frozen debt, not new");
     }
 
     /// Downward and same-layer imports must NOT trip the gate (no

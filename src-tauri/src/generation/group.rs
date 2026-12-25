@@ -1,4 +1,4 @@
-//! Session generation coordinator. It owns only the queue/index; pipe work
+﻿//! Session generation coordinator. It owns only the queue/index; pipe work
 //! remains in TaskRegistry so the existing task lifecycle and terminal sink
 //! ordering stay authoritative.
 use crate::generation::{
@@ -248,12 +248,12 @@ pub struct StartSessionGenerationInput {
     /// per-pipe flow does. Sent by the session-generation modal when the
     /// user edited the run-stats section without ticking "apply to session".
     #[serde(default)]
-    pub run_stats: Option<crate::commands::generation::RunStats>,
+    pub run_stats: Option<crate::generation::RunStats>,
     /// Run-scoped per-pipe Q/C diff map (only the pipes that changed).
     /// Absent = every pipe runs with its stored Q/C.
     #[serde(default)]
     pub pipe_params:
-        Option<std::collections::HashMap<String, crate::commands::generation::PipeParamOverride>>,
+        Option<std::collections::HashMap<String, crate::generation::PipeParamOverride>>,
     /// Per-run MCP tunable values (see `StartGenerationInput::mcp_settings`);
     /// carried into the `EngineInput` and merged over the catalog defaults in
     /// the MCP engine branch.
@@ -384,7 +384,7 @@ fn filter_local_group_sources(
 /// `compose_session_video` command: `<media root or app-data media tree>
 /// <safe session name>/session-video`.
 fn session_compose_out_dir(media_root: &Option<String>, session_name: &str) -> std::path::PathBuf {
-    let safe = crate::commands::generation::safe_session_name(session_name);
+    let safe = crate::generation::safe_session_name(session_name);
     let root = match media_root
         .as_deref()
         .map(str::trim)
@@ -415,9 +415,9 @@ fn session_compose_out_dir(media_root: &Option<String>, session_name: &str) -> s
 /// 16:9-vs-9:16 head-clip bug and the "changed the size mid-run" drift).
 fn resolve_run_stats(
     composer: &crate::models::ComposerConfig,
-    run_stats: &Option<crate::commands::generation::RunStats>,
-) -> crate::commands::generation::RunStats {
-    use crate::commands::generation::RunStats;
+    run_stats: &Option<crate::generation::RunStats>,
+) -> crate::generation::RunStats {
+    use crate::generation::RunStats;
     use crate::generation::types::target_dims;
     let rs = run_stats.clone().unwrap_or_default();
     let resolution = rs
@@ -813,7 +813,7 @@ impl GroupCoordinator {
     }
 
     /// Start one pipe through the SHARED normal generation-start path
-    /// (`commands::generation::build_pipe_start`) — the exact same
+    /// (`generation::pipe_start::build_pipe_start`) — the exact same
     /// prompt/specs/media/task construction `start_generation` uses, so a
     /// group's pipe is indistinguishable from a standalone one and the two
     /// flows can never drift.
@@ -845,7 +845,7 @@ impl GroupCoordinator {
         // `run_image_stage`/`run_video_stage` fail with "no resolved spec"
         // otherwise) — they travel with the task exactly as the per-pipe
         // `start_generation` command sends them.
-        let params = crate::commands::generation::PipeStartParams {
+        let params = crate::generation::PipeStartParams {
             session_id: input.session_id.clone(),
             pipe_id: pipe_id.to_string(),
             prompt: input.prompts.get(pipe_id).cloned().unwrap_or_default(),
@@ -871,7 +871,7 @@ impl GroupCoordinator {
             mcp_settings: input.mcp_settings.clone(),
         };
         let (view, mut engine_input) =
-            crate::commands::generation::build_pipe_start(&composer, &pipe, &params);
+            crate::generation::build_pipe_start(&composer, &pipe, &params);
         // "Force last frame" tick for THIS pipe = insist the video stage runs in
         // keyframe mode: the caught last-frame (slot-1) drives a keyframe
         // generation, not a subject-reference one. Only interior pipes can be
@@ -2356,7 +2356,7 @@ mod tests {
     // shared builder appends the session-name folder to the resolved root.
     #[test]
     fn shared_pipe_start_places_artifacts_under_session_root() {
-        use crate::commands::generation::{build_pipe_start, PipeStartParams};
+        use crate::generation::{build_pipe_start, PipeStartParams};
         // Build via serde so the test stays valid as the model gains
         // required fields (same path the DB read uses).
         let composer: crate::models::ComposerConfig = serde_json::from_value(serde_json::json!({
@@ -2410,7 +2410,7 @@ mod tests {
     // like the per-pipe flow.
     #[test]
     fn run_stats_and_pipe_params_substitute_into_the_engine_input() {
-        use crate::commands::generation::{
+        use crate::generation::{
             build_pipe_start, PipeParamOverride, PipeStartParams, RunStats,
         };
         let composer: crate::models::ComposerConfig = serde_json::from_value(serde_json::json!({
@@ -2522,7 +2522,7 @@ mod tests {
     /// can never push an out-of-range value into the engine.
     #[test]
     fn out_of_range_pipe_param_overrides_are_clamped() {
-        use crate::commands::generation::{build_pipe_start, PipeParamOverride, PipeStartParams};
+        use crate::generation::{build_pipe_start, PipeParamOverride, PipeStartParams};
         let composer: crate::models::ComposerConfig = serde_json::from_value(serde_json::json!({
             "id": "c1", "sessionId": "s1", "name": "S",
             "fps": 24, "resolution": "720p", "orientation": "horizontal",
@@ -2566,7 +2566,7 @@ mod tests {
     /// composer row; and an absent run_stats pins the composer row verbatim.
     #[test]
     fn resolve_run_stats_pins_concrete_values_for_the_run() {
-        use crate::commands::generation::RunStats;
+        use crate::generation::RunStats;
         let composer: crate::models::ComposerConfig = serde_json::from_value(serde_json::json!({
             "id": "c1", "sessionId": "s1", "name": "My Session",
             "fps": 24, "resolution": "720p", "orientation": "horizontal",
@@ -2656,3 +2656,4 @@ mod tests {
         assert!(parsed[0].get("orderIndex").is_some());
     }
 }
+

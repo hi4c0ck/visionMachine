@@ -12,7 +12,11 @@ pub(crate) mod media;
 pub mod media_protocol;
 pub(crate) mod mcp;
 pub mod memory_profile;
+mod pipe_start;
 mod provider;
+pub use pipe_start::{
+    build_pipe_start, now_unix_ms, safe_session_name, PipeParamOverride, PipeStartParams, RunStats,
+};
 mod registry;
 mod shaper;
 mod specs;
