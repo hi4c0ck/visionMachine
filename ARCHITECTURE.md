@@ -38,6 +38,43 @@ names a concrete TTS/voice-conversion backend. `crate::commands::voice` exposes
 Piper/RVC/ONNX block plugs in with one call at startup. No engine = the
 pipeline stays on the honest silent-placeholder path.
 
+## `commands/` god-file decomposition (R7)
+
+`commands/generation.rs` started as a 149 KB / 3722-line god file where every
+"request → validate → ffmpeg/DB → reply" requirement landed. It is now being
+split into self-contained **command-cluster cubes** by the proven 3-rule
+mechanical pattern — no behavior change, every split verified by the gate
+suites:
+
+1. **plain types & functions** move with a `pub use` re-export (or a
+   `pub(crate)` helper import) so no caller changes;
+2. **`#[tauri::command]`s** are *not* re-exportable (the macro emits a
+   crate-private `__cmd__*` scaffold) — their one `lib.rs` registration line
+   is re-pointed to the new module instead (the wire command name is
+   unchanged, so the frontend is unaffected);
+3. **`arch_gate`** catches any new upward edge the split might introduce.
+
+| slice | module (new)                     | contents                                                    | commit    |
+|------:|----------------------------------|-------------------------------------------------------------|-----------|
+| 1     | `commands/media_proxies.rs`      | `backfill_media_proxies`, `retry_failed_video_downloads` + 7 helpers (`media_roots`→`pub(crate)`) | `1ec9d38` |
+| 2     | `commands/piece_generation.rs`   | `generate_piece_image`, `list_piece_history` + types + `next_piece_dest` | `453cd74` |
+| 3     | `commands/session_images.rs`     | `list_session_images`, `read_user_image`, `download_remote_image` + 13 image helpers | `ad86b52` |
+| 4     | `commands/media_audio.rs`        | `reveal_media_folder`, `read_media_file`, `copy_audio_to_session`, `read_audio_peaks` (+`compute_audio_peaks`→`pub(crate)`), `open_media_in_player` | this commit |
+
+**Remaining clusters** in the god file (the hub to keep shrinking): `compose`
+(the `compose_session_video` + error-mappers, the fattest, ~400 lines) and the
+core start/poll/cancel hub. The god file went 149 KB → ~70 KB across slices 1–4.
+
+**DRY pass (shared handlers / closed loops):** `commands/media_proxies.rs`
+carried byte-identical local copies of the canonical `generation::media` path
+helpers `proxy_path` / `thumb_path` (its own doc said "Mirrors, not
+re-exported; kept local"). Both are now re-exported at the `crate::generation`
+level and the copies are deleted — one source of the `video.proxy.mp4` /
+`ref.thumb.jpg` naming. The next DRY target is the ffmpeg-encoder argument
+blocks duplicated between `media_proxies.rs` and the provider engine's
+`generate_video_proxy` / `generate_image_thumb` (sits on the hot provider
+path, deferred to a dedicated pass).
+
 ## Tracked debt (frozen — remove edge + allowlist entry in the same step)
 
 | file                         | edge          | note                                             |
@@ -49,11 +86,6 @@ any new upward edge introduced anywhere in `src/` breaks the build on
 `cargo test --lib arch_gate`. Paying down is moving shared symbols to
 their correct layer + dropping the allowlist entry in the same commit;
 adding entries is not allowed — that is what the test enforces.
-
-These two pairs are `arch_gate::ALLOWED_UPWARD_EDGES`. The goal: move the
-shared symbols into `models/` or `generation/` so both edges disappear and the
-allowlist empties. The gate's `current_tree_has_only_the_frozen_debt` test locks
-the set — adding a *third* debt line breaks it.
 
 ## How to add a new cube
 

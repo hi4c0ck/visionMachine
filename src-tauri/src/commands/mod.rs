@@ -7,6 +7,7 @@ pub mod director;
 pub mod graph_validation;
 pub mod final_cut;
 pub mod generation;
+pub mod media_audio;
 pub mod media_proxies;
 pub mod piece_generation;
 pub mod session_images;
