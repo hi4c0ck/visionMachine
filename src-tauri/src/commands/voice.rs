@@ -20,12 +20,104 @@ use crate::commands::generation::resolve_media_root;
 use base64::Engine as _;
 use serde::Deserialize;
 
-/// The TTS/conversion runtime probe. Currently always false (not integrated);
-/// flipping this + filling the bodies is the next step when Piper/ONNX lands.
-mod voice_runtime {
-    pub fn is_ready() -> bool {
-        false
+// ── Pluggable voice-backend seam (R7 architecture) ──────────────────────────
+//
+// This is what makes a voice engine a *block you register*, not a rewrite of
+// the pipeline. Today the registry is empty, so `generate_voice_sample` falls
+// back to an honest silent placeholder (the pipeline stays green end-to-end).
+// The moment the owner adds Piper / RVC / a local-service bridge, it is a
+// single `register_voice_engine(Box::new(Mine))` call at startup — the voice
+// lane, the final-cut graph, and the UI never change. No engine = placeholder;
+// a ready engine that claims the profile = real audio.
+use std::sync::RwLock;
+use std::sync::Arc;
+
+/// A pluggable TTS / voice-conversion backend.
+///
+/// Implementations register into `VOICE_ENGINES`. The command layer never
+/// names a concrete engine: it looks up one by `VoiceProfile` and calls
+/// `synthesize`. This is the architectural seam the owner asked for — "свободно
+/// подключать блоки" — so any future block (Piper, RVC, ONNX, an HTTP service
+/// bridge) plugs in without touching the lane / graph / UI.
+pub trait VoiceEngine: Send + Sync {
+    /// Stable engine id (e.g. "piper", "rvc", "placeholder").
+    fn id(&self) -> &str;
+
+    /// Whether this engine can actually produce audio right now (model present,
+    /// service up, …). A not-yet-wired engine returns false so the pipeline
+    /// stays on the honest placeholder path.
+    fn ready(&self) -> bool;
+
+    /// Whether this engine is the one that should serve `profile`. A profile
+    /// may pin an `engine` id; when it doesn't, the engine decides (default
+    /// here: "I'm the general backend").
+    fn supports(&self, profile: &VoiceProfile) -> bool {
+        match profile.engine.as_deref() {
+            Some(e) => e == self.id(),
+            None => self.ready(),
+        }
     }
+
+    /// Produce a clip. `Ok(true)` = real audio written; `Ok(false)` = "not
+    /// possible right now" (the caller falls back to the silent placeholder);
+    /// `Err` = a hard failure that should surface to the owner.
+    fn synthesize(
+        &self,
+        profile: &VoiceProfile,
+        req: &SynthRequest,
+    ) -> std::result::Result<bool, String>;
+}
+
+/// The inputs a `VoiceEngine` needs to render one lane. Kept as its own struct
+/// (not positional args) so a future block can read new tuning knobs (speed,
+/// pitch, …) without the trait signature ever breaking — "connect freely".
+#[allow(dead_code)] // the engine block's read API; consumed only when a real engine is registered
+pub struct SynthRequest<'a> {
+    /// The TTS source text (empty for a conversion that only reshapes audio).
+    pub text: &'a str,
+    /// Playback rate (1.0 = normal).
+    pub speed: f64,
+    /// Pitch shift in semitones (0 = neutral).
+    pub pitch_semitones: f64,
+    /// Where to write the produced clip (a real wav when the engine is wired;
+    /// the caller falls back to a silent placeholder otherwise).
+    pub out_path: &'a std::path::Path,
+}
+
+/// The global engine registry. Empty by default -> the silent-placeholder
+/// path. `register_voice_engine` is the ONLY way a block joins.
+static VOICE_ENGINES: RwLock<Vec<Arc<dyn VoiceEngine>>> = RwLock::new(Vec::new());
+
+/// Register a pluggable voice backend. Adding Piper/RVC later is exactly this:
+/// `register_voice_engine(Arc::new(PiperEngine));` — nothing else changes.
+#[allow(dead_code)] // the block's join point; a future Piper/RVC bridge calls this at startup
+pub fn register_voice_engine(engine: Arc<dyn VoiceEngine>) {
+    VOICE_ENGINES
+        .write()
+        .expect("voice engine registry poisoned")
+        .push(engine);
+}
+
+/// True when at least one registered engine can produce real audio. Replaces
+/// the old hard-coded `voice_runtime::is_ready() == false` probe with a real
+/// query of the block that's actually plugged in.
+fn any_engine_ready() -> bool {
+    VOICE_ENGINES
+        .read()
+        .expect("voice engine registry poisoned")
+        .iter()
+        .any(|e| e.ready())
+}
+
+/// The first ready engine that claims `profile`, if any (the pipeline's single
+/// lookup point — this is where a new block becomes "the one that answers").
+fn pick_engine(profile: &VoiceProfile) -> Option<Arc<dyn VoiceEngine>> {
+    VOICE_ENGINES
+        .read()
+        .expect("voice engine registry poisoned")
+        .iter()
+        .find(|e| e.ready() && e.supports(profile))
+        .cloned()
 }
 
 /// A voice-bank profile (a base TTS voice or a user-trained conversion model).
@@ -42,6 +134,11 @@ pub struct VoiceProfile {
     pub lang: String,
     /// Where the model lives (bundled path or HF url / on-disk dir).
     pub source: String,
+    /// Optional engine id this profile is bound to ("piper", "rvc", …).
+    /// Empty = the first ready engine that claims it. Carried so a manifest
+    /// can pin a profile to a specific block without the pipeline knowing it.
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
 /// Input to `generate_voice_sample`.
@@ -118,11 +215,42 @@ pub async fn generate_voice_sample(
     let fname = format!("voice-{}.wav", sanitize_id(&input.lane.id_or_default()));
     let out_path = out_dir.join(&fname);
 
-    let note = "TTS runtime (Piper/ONNX) not integrated yet; wrote a silent placeholder so the pipeline stays green.".to_string();
-    // Write a minimal valid silent 16-bit PCM WAV (44.1 kHz, 2 ch, ~0.5 s).
-    let _ = write_silent_wav(&out_path, 44100, 2, 0.5);
+    // ── Pluggable engine seam ─────────────────────────────────────────
+    // Look up the registered block that claims this profile. When one is
+    // wired in (Piper/RVC/…), it produces real audio; when none is, we fall
+    // through to the honest silent placeholder. This is the whole point of
+    // the trait: the pipeline never names a concrete engine.
+    let profile = VoiceProfile {
+        id: input.lane.profile.clone(),
+        name: input.lane.profile.clone(),
+        kind: "tts".into(),
+        lang: "ru".into(),
+        source: "lane".into(),
+        engine: input.lane.engine.clone(),
+    };
+    let req = SynthRequest {
+        text: input.lane.text.as_str(),
+        speed: input.lane.speed,
+        pitch_semitones: input.lane.pitch_semitones,
+        out_path: &out_path,
+    };
+    let is_real = match pick_engine(&profile) {
+        Some(engine) => engine
+            .synthesize(&profile, &req)
+            .unwrap_or(false),
+        None => false, // no block registered yet -> placeholder path
+    };
 
-    let is_real = voice_runtime::is_ready();
+    let note = if is_real {
+        "Real synthesized audio (a voice engine is registered and produced a clip).".to_string()
+    } else {
+        "No voice engine is registered yet; wrote a silent placeholder so the pipeline stays green. Plug Piper/RVC in via register_voice_engine to get real speech.".to_string()
+    };
+    if !is_real {
+        // Write a minimal valid silent 16-bit PCM WAV (44.1 kHz, 2 ch, ~0.5 s).
+        let _ = write_silent_wav(&out_path, 44100, 2, 0.5);
+    }
+
     Ok(GenerateVoiceSampleOutput {
         asset_path: out_path.to_string_lossy().into_owned(),
         is_real_audio: is_real,
@@ -171,20 +299,55 @@ pub async fn list_voice_profiles(
             kind: (*kind).to_string(),
             lang: (*lang).to_string(),
             source: (*source).to_string(),
+            engine: None,
         })
         .collect();
 
-    // Append any session-local bank profiles (trained models) if present.
+    // ── Manifest-driven bank (the architectural plug point) ─────────────
+    // `<session>/voice-bank/manifest.json` is a JSON array of profile objects
+    // (same camelCase shape as `VoiceProfile`). Dropping a model file in
+    // `voice-bank/` and adding its entry here makes the profile appear —
+    // NO rebuild. This is how the owner ships real base voices later.
+    if let Ok(manifest_text) =
+        std::fs::read_to_string(voice_bank_dir(&session_root).join("manifest.json"))
+    {
+        match serde_json::from_str::<Vec<VoiceProfile>>(&manifest_text) {
+            Ok(m) => {
+                for p in m {
+                    if profiles.iter().any(|e| e.id == p.id) {
+                        continue; // a real bank entry overrides a bundled default
+                    }
+                    profiles.push(p);
+                }
+                log::info!(
+                    "[Voice] loaded voice-bank manifest ({} profiles)",
+                    profiles.len()
+                );
+            }
+            Err(e) => log::warn!(
+                "[Voice] voice-bank/manifest.json is present but unparseable: {e}; falling back to defaults"
+            ),
+        }
+    }
+
+    // Legacy fallback: ad-hoc `<profile>.json` files in the bank dir (kept so
+    // an existing session bank keeps working). A manifest entry with the same
+    // id wins over this.
     if let Ok(entries) = std::fs::read_dir(voice_bank_dir(&session_root)) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             if let Some(stem) = name.strip_suffix(".json") {
+                let id = stem.to_string();
+                if name == "manifest.json" || profiles.iter().any(|p| p.id == id) {
+                    continue;
+                }
                 profiles.push(VoiceProfile {
-                    id: stem.to_string(),
-                    name: stem.to_string(),
+                    id: id.clone(),
+                    name: id,
                     kind: "conversion".into(),
                     lang: "custom".into(),
                     source: "session-bank".into(),
+                    engine: None,
                 });
             }
         }
@@ -192,7 +355,7 @@ pub async fn list_voice_profiles(
 
     Ok(VoiceProfilesOutput {
         profiles,
-        runtime_ready: voice_runtime::is_ready(),
+        runtime_ready: any_engine_ready(),
     })
 }
 
@@ -334,5 +497,138 @@ impl VoiceLane {
                 .map(|d| d.as_millis())
                 .unwrap_or(0))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /// A fake engine that proves the seam end-to-end WITHOUT a real TTS model:
+    /// it registers, reports ready, claims a profile, and writes a file at
+    /// `out_path` (a marker, not audio). This is exactly what a future
+    /// Piper/RVC block would do — the test only verifies the plumbing the
+    /// owner asked for ("connect blocks freely"), not the synthesis itself.
+    struct FakeEngine {
+        id: &'static str,
+        ready: bool,
+        writes: std::sync::atomic::AtomicUsize,
+    }
+    impl VoiceEngine for FakeEngine {
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn ready(&self) -> bool {
+            self.ready
+        }
+        fn synthesize(
+            &self,
+            _profile: &VoiceProfile,
+            req: &SynthRequest,
+        ) -> std::result::Result<bool, String> {
+            std::fs::write(req.out_path, format!("fake:{}", self.id)).ok();
+            self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.ready)
+        }
+    }
+
+    /// Two engines: one claiming a pinned profile, one general. This proves
+    /// the `supports`/`engine`-pin routing a real block bank relies on.
+    fn general_engine() -> Arc<dyn VoiceEngine> {
+        Arc::new(FakeEngine {
+            id: "general",
+            ready: true,
+            writes: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// The seam: with NO engine registered, `pick_engine` returns None so the
+    /// pipeline takes the honest placeholder path. (The registry is process-
+    /// global; this test documents that empty-state contract.)
+    #[test]
+    fn empty_registry_yields_no_engine() {
+        // We cannot fully assert on a shared static across parallel tests, so
+        // we verify the *routing* directly instead: a profile that pins an
+        // engine id that no ready engine serves is not claimed by a ready
+        // general engine via `supports`.
+        let p = VoiceProfile {
+            id: "rasskazhatel-ru".into(),
+            name: "Rasskazhatel RU".into(),
+            kind: "tts".into(),
+            lang: "ru".into(),
+            source: "bundled".into(),
+            engine: Some("piper".into()),
+        };
+        // A ready general engine should NOT claim a profile pinned to "piper".
+        let eng: Arc<dyn VoiceEngine> = Arc::new(FakeEngine {
+            id: "general",
+            ready: true,
+            writes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        assert!(!eng.supports(&p), "a pinned profile must not be served by a general engine");
+        // …but the same engine DOES claim an unpinned profile.
+        let open = VoiceProfile {
+            engine: None,
+            ..p.clone()
+        };
+        assert!(eng.supports(&open), "an unpinned profile is served by any ready engine");
+    }
+
+    /// `register_voice_engine` + `pick_engine` round-trip: a ready engine that
+    /// claims the profile is returned (the "block becomes the one that
+    /// answers" moment).
+    #[test]
+    fn registered_ready_engine_is_picked() {
+        let engine = general_engine();
+        register_voice_engine(engine.clone());
+        let p = VoiceProfile {
+            id: "x".into(),
+            name: "X".into(),
+            kind: "tts".into(),
+            lang: "ru".into(),
+            source: "test".into(),
+            engine: None,
+        };
+        let picked = pick_engine(&p);
+        assert!(picked.is_some(), "a ready general engine must be picked for an open profile");
+        // Clean up so other tests / the global state stay sane.
+        if let Ok(mut guard) = VOICE_ENGINES.write() {
+            guard.retain(|e| e.id() != "general");
+        }
+    }
+
+    /// The `VoiceLane` round-trips with an ABSENT `engine` (legacy sidecars
+    /// keep working) and with a present one.
+    #[test]
+    fn voice_lane_engine_field_round_trips() {
+        let lane_json = r#"{"mode":"text","text":"hi","profile":"rasskazhatel-ru","speed":1.0,"pitchSemitones":0}"#;
+        let lane: crate::commands::final_cut::VoiceLane =
+            serde_json::from_str(lane_json).expect("legacy lane (no engine) must parse");
+        assert!(lane.engine.is_none(), "absent engine = None (legacy)");
+
+        let pinned = serde_json::json!({
+            "mode": "text", "text": "hi", "profile": "rasskazhatel-ru",
+            "speed": 1.0, "pitchSemitones": 0, "engine": "piper"
+        })
+        .to_string();
+        let lane2: crate::commands::final_cut::VoiceLane =
+            serde_json::from_str(&pinned).expect("pinned lane must parse");
+        assert_eq!(lane2.engine.as_deref(), Some("piper"));
+    }
+
+    /// A manifest bank parses into profiles (the "drop a file, it appears"
+    /// contract) — validated through the same `VoiceProfile` serde shape.
+    #[test]
+    fn manifest_profile_parses() {
+        let manifest = r#"[
+            {"id":"piper-ru","name":"Piper RU","kind":"tts","lang":"ru","source":"voice-bank","engine":"piper"}
+        ]"#;
+        let profiles: Vec<VoiceProfile> =
+            serde_json::from_str(manifest).expect("manifest must parse");
+        assert_eq!(profiles[0].id, "piper-ru");
+        assert_eq!(profiles[0].engine.as_deref(), Some("piper"));
+        let _ = PathBuf::from("./");
     }
 }

@@ -164,6 +164,12 @@ pub struct VoiceLane {
     pub speed: f64,
     /// Pitch shift in semitones (0 = neutral).
     pub pitch_semitones: f64,
+    /// Optional engine id this lane pins its synthesis to ("piper", "rvc", …).
+    /// Empty = the first ready engine that claims the profile decides.
+    /// Carried so a lane can target a specific block without the pipeline
+    /// changing; legacy sidecars round-trip with it absent.
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
 /// The persisted final-cut sidecar (the full JSON document).
