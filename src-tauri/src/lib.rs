@@ -17,6 +17,12 @@ pub mod generation;
 /// for the mastering layer that ffmpeg cannot do. See `dsp.rs` docs.
 pub mod dsp;
 
+/// Static layering guardrail for the "cubes" architecture: a pure module that
+/// lints cross-layer imports and is unit-tested against the real tree so any
+/// NEW upward/pure-block edge fails the build. See `ARCHITECTURE.md`.
+#[allow(dead_code)] // exercised by its own tests; available as a CI gate later
+mod arch_gate;
+
 
 
 #[derive(Clone)]
