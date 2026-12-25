@@ -759,6 +759,14 @@ pub async fn compose_final_cut(
                         mp.bus_knee_db,
                         mp.bus_makeup_db,
                     ));
+                } else {
+                    // No per-lane compressor: `adelay` ends with a comma.
+                    // Strip it so the label attaches directly — a trailing
+                    // comma before `[a1]` is an empty filter (the "No such
+                    // filter: ''" crash, proven by dry-run on the real binary).
+                    if seg.ends_with(',') {
+                        seg.pop();
+                    }
                 }
                 seg.push_str(&label);
                 parts.push(seg);
@@ -816,6 +824,13 @@ pub async fn compose_final_cut(
                             mp.bus_knee_db,
                             mp.bus_makeup_db,
                         ));
+                    } else {
+                        // No per-lane compressor: strip adelay's trailing
+                        // comma so the label attaches directly (a trailing
+                        // comma before the label = empty filter crash).
+                        if seg.ends_with(',') {
+                            seg.pop();
+                        }
                     }
                     seg.push_str(&label);
                     parts.push(seg);
@@ -879,14 +894,38 @@ pub async fn compose_final_cut(
                 ));
             }
             if bus_filters.is_empty() {
-                // No mastering stage enabled: [aout] is just the amix mix.
-                parts.push("[mix][aout]".to_string());
+                // No mastering stage enabled. `anull` is the no-op filter that
+                // keeps the part structurally valid: a pure `[mix][aout]`
+                // label-wire has NO filter and ffmpeg rejects it with
+                // "No such filter: ''" (proven by dry-run on the real binary).
+                parts.push("[mix]anull[aout]".to_string());
             } else {
                 let chain = bus_filters.join(",");
                 parts.push(format!("[mix]{chain}[aout]"));
             }
 
             let filter = parts.join(";");
+            // ── Pre-flight graph gate ─────────────────────────────────────
+            // Validate the assembled -filter_complex string structurally
+            // (the whole "No such filter: ''" / empty-filter / dead-label
+            // class) BEFORE ffmpeg runs. This turns that historic failure
+            // mode — only catchable in the live Compose — into a pre-flight
+            // invariant with a per-part, human-readable reason. New audio
+            // blocks that append to the graph are guarded for free.
+            let graph_issues = crate::commands::graph_validation::validate_filter_complex(&filter);
+            if !graph_issues.is_empty() {
+                let msg = format!(
+                    "final-cut filtergraph failed the pre-flight gate:\n{}\ngraph: {}",
+                    graph_issues
+                        .iter()
+                        .map(|i| format!("  - {i}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    &filter
+                );
+                log::error!("[FinalCut] {msg}");
+                return Err(msg);
+            }
             cmd.arg("-filter_complex").arg(&filter);
             // When a sample-domain DSP post-pass is enabled, we must detour
             // through a raw PCM WAV so the Rust DSP can run on it. Otherwise
