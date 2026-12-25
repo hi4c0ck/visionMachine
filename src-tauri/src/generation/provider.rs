@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::time::sleep;
 
-use crate::commands::settings::{normalize_settings, ProviderSlot};
+use crate::models::settings::{normalize_settings, ProviderSlot};
 use crate::generation::engine::{
     BoxFuture, EngineInput, EngineStage, GenerationEngine, PieceGeneration, StageOutput,
 };

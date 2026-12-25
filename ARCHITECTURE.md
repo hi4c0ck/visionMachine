@@ -42,15 +42,13 @@ pipeline stays on the honest silent-placeholder path.
 
 | file                         | edge          | note                                             |
 |------------------------------|---------------|--------------------------------------------------|
-| `generation/provider.rs`     | → `commands`  | pulls `settings::{normalize_settings, ProviderSlot}`. Next paydown: move `Settings`/`ProviderSlot` into `models/` (or a shared settings-model layer) and drop this last entry |
+| *(none)*                      | —             | `ALLOWED_UPWARD_EDGES` is empty as of this commit. Both historical edges were paid down: `group.rs → commands` on 2026-12-25 (move 5 shared pipe-start primitives into `generation/pipe_start.rs`), `provider.rs → commands` on the same day (move settings data model into `models/settings.rs`) |
 
-`generation/group.rs → commands` was paid down on 2026-12-25: the five shared
-pipe-start primitives (`RunStats`, `PipeParamOverride`, `PipeStartParams`,
-`build_pipe_start`, `safe_session_name`) moved from the `commands/generation.rs`
-god-file into `generation/pipe_start.rs` (their correct layer), with a
-`pub use` re-export left in the command module so same-layer callers keep
-working. The allowlist shrank from 2 entries to 1; the gate's
-debt-lock test enforces that count.
+The gate's `current_tree_has_only_the_frozen_debt` test locks the empty set —
+any new upward edge introduced anywhere in `src/` breaks the build on
+`cargo test --lib arch_gate`. Paying down is moving shared symbols to
+their correct layer + dropping the allowlist entry in the same commit;
+adding entries is not allowed — that is what the test enforces.
 
 These two pairs are `arch_gate::ALLOWED_UPWARD_EDGES`. The goal: move the
 shared symbols into `models/` or `generation/` so both edges disappear and the

@@ -101,13 +101,18 @@ const APP_SYMBOLS: &[&str] = &[
 /// that the gate tolerates for now. Keep this list in lock-step with
 /// `ARCHITECTURE.md` → "Tracked debt". An entry is removed only in the same
 /// step that removes the corresponding code edge.
-pub const ALLOWED_UPWARD_EDGES: &[(&str, &str)] = &[
-    // `generation/provider.rs` still reaches `commands::settings` for
-    // `normalize_settings` + `ProviderSlot` — the LAST frozen edge.
-    // Paying it down means moving `Settings`/`ProviderSlot` into `models/`
-    // (or a shared `settings-model` layer) and dropping this entry.
-    ("generation/provider.rs", "commands"),
-];
+///
+/// As of 2026-12-25 this list is EMPTY: the two historical edges
+/// (`generation/group.rs → commands::generation`, and
+/// `generation/provider.rs → commands::settings`) were both paid down by
+/// moving the shared symbols into their correct layer (`generation/
+/// pipe_start.rs` for the five pipe-start primitives; `models/settings.rs`
+/// for the settings data model). If a NEW upward edge is added anywhere in
+/// the tree, the gate's `current_tree_has_only_the_frozen_debt` test will
+/// start failing the moment it compiles — that's the guardrail doing its
+/// job, and the correct response is to move the shared symbol down a layer
+/// rather than adding a new allowlist entry.
+pub const ALLOWED_UPWARD_EDGES: &[(&str, &str)] = &[];
 
 fn is_pure_block(rel: &str) -> bool {
     PURE_BLOCKS.iter().any(|p| *p == rel)
@@ -327,12 +332,16 @@ mod tests {
         assert_eq!(v[0].target, "commands");
     }
 
-    /// …but the FROZEN edge is tolerated (it's on the allowlist).
+    /// The frozen allowlist is EMPTY: every historical upward edge has been
+    /// paid down, so a `generation` module reaching into `commands` is a NEW
+    /// violation and must be caught, not tolerated.
     #[test]
-    fn frozen_edge_is_tolerated() {
+    fn no_edge_is_tolerated_anymore() {
         let text = "use crate::commands::generation::RunStats;\n";
-        let v = check_file("generation/provider.rs", text); // provider.rs is allowed
-        assert!(v.is_empty(), "provider.rs -> commands is frozen debt, not new");
+        let v = check_file("generation/provider.rs", text);
+        assert_eq!(v.len(), 1, "an upward edge must now always trip");
+        assert_eq!(v[0].kind, ViolationKind::UpwardImport);
+        assert_eq!(v[0].target, "commands");
     }
 
     /// Downward and same-layer imports must NOT trip the gate (no
