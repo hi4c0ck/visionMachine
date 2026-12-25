@@ -71,10 +71,17 @@ carried byte-identical local copies of the canonical `generation::media` path
 helpers `proxy_path` / `thumb_path` (its own doc said "Mirrors, not
 re-exported; kept local"). Both are now re-exported at the `crate::generation`
 level and the copies are deleted — one source of the `video.proxy.mp4` /
-`ref.thumb.jpg` naming. The next DRY target is the ffmpeg-encoder argument
-blocks duplicated between `media_proxies.rs` and the provider engine's
-`generate_video_proxy` / `generate_image_thumb` (sits on the hot provider
-path, deferred to a dedicated pass).
+`ref.thumb.jpg` naming. The second DRY target — the ffmpeg-encoder argument
+blocks duplicated between `media_proxies.rs` (`backfill_video_proxy` /
+`backfill_image_thumb`) and the provider engine's `generate_video_proxy` /
+`generate_image_thumb` — is now closed the same way: both recipes live in
+`generation/ffmpeg.rs` as the pure arg-list helpers `video_proxy_args` /
+`image_thumb_args` (one source of the `scale=-2:240` + `libx264` / `scale=320:-2`
++ `-q:v 2` flags), re-exported at the `crate::generation` level. Each call site
+keeps its own ffmpeg-resolution and error contract (the provider is
+non-fatal log-and-skip; the backfill is a `Result`), so only the *argument
+recipe* is shared. Locked by the `generation::ffmpeg::tests` recipe test so the
+two consumers can never drift apart.
 
 ## Tracked debt (frozen — remove edge + allowlist entry in the same step)
 

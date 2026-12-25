@@ -101,25 +101,7 @@ async fn backfill_video_proxy(ffmpeg_path: &str, original: &std::path::Path) -> 
     tokio::task::spawn_blocking(move || {
         let proxy = proxy_path(&original_owned);
         let out = crate::generation::ffmpeg::silent_command(&ffmpeg_path)
-            .args([
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                &original_owned.to_string_lossy(),
-                "-vf",
-                "scale=-2:240",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "28",
-                "-an",
-                "-y",
-                &proxy.to_string_lossy(),
-            ])
+            .args(crate::generation::video_proxy_args(&original_owned, &proxy))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -142,20 +124,7 @@ async fn backfill_image_thumb(ffmpeg_path: &str, original: &std::path::Path) -> 
     tokio::task::spawn_blocking(move || {
         let thumb = thumb_path(&original_owned);
         let out = crate::generation::ffmpeg::silent_command(&ffmpeg_path)
-            .args([
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                &original_owned.to_string_lossy(),
-                "-vf",
-                "scale=320:-2",
-                "-q:v",
-                "2",
-                "-y",
-                &thumb.to_string_lossy(),
-            ])
+            .args(crate::generation::image_thumb_args(&original_owned, &thumb))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

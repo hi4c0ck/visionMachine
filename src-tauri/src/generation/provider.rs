@@ -74,25 +74,9 @@ pub(crate) async fn generate_video_proxy(original: &std::path::Path) {
         }
         let proxy = proxy_path(&original_owned);
         let result = crate::generation::ffmpeg::silent_command(&ffmpeg.path)
-            .args([
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                &original_owned.to_string_lossy(),
-                "-vf",
-                "scale=-2:240",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "28",
-                "-an",
-                "-y",
-                &proxy.to_string_lossy(),
-            ])
+            .args(crate::generation::ffmpeg::video_proxy_args(
+                &original_owned, &proxy,
+            ))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -141,20 +125,9 @@ async fn generate_image_thumb(original: &std::path::Path) {
         }
         let thumb = thumb_path(&original_owned);
         let result = crate::generation::ffmpeg::silent_command(&ffmpeg.path)
-            .args([
-                "-nostdin",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                &original_owned.to_string_lossy(),
-                "-vf",
-                "scale=320:-2",
-                "-q:v",
-                "2",
-                "-y",
-                &thumb.to_string_lossy(),
-            ])
+            .args(crate::generation::ffmpeg::image_thumb_args(
+                &original_owned, &thumb,
+            ))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

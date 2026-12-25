@@ -30,7 +30,9 @@ pub use compose::{
     resolve_ffprobe,
 };
 pub use engine::{BoxFuture, EngineInput, EngineStage, GenerationEngine, PieceGeneration};
-pub use ffmpeg::{extract_last_frame, resolve_ffmpeg, FfmpegAvailability};
+pub use ffmpeg::{
+    extract_last_frame, image_thumb_args, resolve_ffmpeg, video_proxy_args, FfmpegAvailability,
+};
 pub use media::{
     append_jsonl, append_request_log, archive_previous_session_video,
     clear_session_compose_artifacts, clear_staged_session_clips, is_remote_media_ref,

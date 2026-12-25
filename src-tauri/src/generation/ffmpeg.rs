@@ -271,6 +271,56 @@ pub fn extract_last_frame(
     Ok(())
 }
 
+/// The ffmpeg argument recipe for encoding a 240p video proxy of `original`
+/// into its `out` sibling. One source of the scale/encoder args so the
+/// provider engine's on-write proxy generation (`generate_video_proxy`) and
+/// the backfill L2/L3 heal (`backfill_video_proxy`) can never drift apart —
+/// before this they were byte-identical copies in two files. Pure: returns
+/// the arg list only; the caller wraps it in `silent_command(..).args(..)`
+/// and owns the ffmpeg-path + error contract.
+pub fn video_proxy_args(original: &Path, out: &Path) -> Vec<String> {
+    vec![
+        "-nostdin".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        original.to_string_lossy().into_owned(),
+        "-vf".into(),
+        "scale=-2:240".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "fast".into(),
+        "-crf".into(),
+        "28".into(),
+        "-an".into(),
+        "-y".into(),
+        out.to_string_lossy().into_owned(),
+    ]
+}
+
+/// The ffmpeg argument recipe for encoding a 320px-wide JPEG thumb of
+/// `original` into its `out` sibling. Same single-source-of-truth rationale
+/// as `video_proxy_args` (shared by `generate_image_thumb` +
+/// `backfill_image_thumb`). Pure: arg list only.
+pub fn image_thumb_args(original: &Path, out: &Path) -> Vec<String> {
+    vec![
+        "-nostdin".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        original.to_string_lossy().into_owned(),
+        "-vf".into(),
+        "scale=320:-2".into(),
+        "-q:v".into(),
+        "2".into(),
+        "-y".into(),
+        out.to_string_lossy().into_owned(),
+    ]
+}
+
 fn source_label(path: &Path) -> String {
     let s = path.to_string_lossy();
     // Bare name = resolved via $PATH.
@@ -308,6 +358,39 @@ mod tests {
         let a = FfmpegAvailability::none();
         assert_eq!(a.source, "none");
         assert!(a.path.is_empty());
+    }
+
+    /// Lock the exact ffmpeg argument recipes so the provider-engine
+    /// `generate_video_proxy` / `generate_image_thumb` and the backfill
+    /// `backfill_video_proxy` / `backfill_image_thumb` cannot drift apart —
+    /// this is the DRY seam (one source, two consumers).
+    #[test]
+    fn encoder_arg_recipes_are_stable() {
+        let src = std::path::Path::new("/session/pipe1/orig.mp4");
+        let proxy = std::path::Path::new("/session/pipe1/orig.proxy.mp4");
+        let thumb = std::path::Path::new("/session/pipe1/ref.thumb.jpg");
+
+        let proxy_args = video_proxy_args(src, proxy);
+        assert_eq!(
+            proxy_args,
+            vec![
+                "-nostdin", "-hide_banner", "-loglevel", "error", "-i",
+                "/session/pipe1/orig.mp4", "-vf", "scale=-2:240", "-c:v",
+                "libx264", "-preset", "fast", "-crf", "28", "-an", "-y",
+                "/session/pipe1/orig.proxy.mp4",
+            ]
+        );
+
+        let thumb_src = std::path::Path::new("/session/pipe1/ref.png");
+        let thumb_args = image_thumb_args(thumb_src, thumb);
+        assert_eq!(
+            thumb_args,
+            vec![
+                "-nostdin", "-hide_banner", "-loglevel", "error", "-i",
+                "/session/pipe1/ref.png", "-vf", "scale=320:-2", "-q:v", "2",
+                "-y", "/session/pipe1/ref.thumb.jpg",
+            ]
+        );
     }
 
     #[test]
