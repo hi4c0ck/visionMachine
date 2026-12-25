@@ -400,3 +400,72 @@ pub async fn open_media_in_player(
         Ok(input.path)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── S2f: pure waveform peak math (no ffmpeg needed) ───────────────
+
+    /// Build little-endian f32 PCM bytes from a sample list.
+    fn pcm_bytes(samples: &[f32]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(samples.len() * 4);
+        for s in samples {
+            v.extend_from_slice(&s.to_le_bytes());
+        }
+        v
+    }
+
+    #[test]
+    fn audio_peaks_empty_is_all_zero_and_zero_duration() {
+        let (peaks, dur) = compute_audio_peaks(&[], 128);
+        assert_eq!(peaks.len(), 128);
+        assert!(peaks.iter().all(|p| *p == 0.0));
+        assert_eq!(dur, 0.0);
+    }
+
+    #[test]
+    fn audio_peaks_normalize_to_loudest_bucket_and_compute_duration() {
+        // 24 buckets, 2 samples each, at 8 kHz → 48 samples = 6 ms. Bucket
+        // k has a uniform amplitude of (k+1)/4 so bucket 23 is the loudest.
+        let mut samples = Vec::with_capacity(48);
+        for b in 0..24u32 {
+            let amp = (b as f32 + 1.0) / 4.0;
+            samples.push(amp);
+            samples.push(-amp); // abs() must be used for the peak
+        }
+        let (peaks, dur) = compute_audio_peaks(&pcm_bytes(&samples), 24);
+        assert_eq!(peaks.len(), 24);
+        // Loudest (bucket 23, raw 6.0) normalizes to 1.0; the softest
+        // (bucket 0, raw 0.25) is 0.25/6.0 of the loudest.
+        let peaks: Vec<f32> = peaks;
+        assert!((peaks[23] - 1.0).abs() < 1e-6, "loudest must be 1.0, got {}", peaks[23]);
+        assert!((peaks[0] - 0.25_f32 / 6.0).abs() < 1e-6,
+            "first bucket must be raw/gmax = 0.25/6.0, got {}", peaks[0]);
+        // Sign-independence: the negative sample in every bucket must not lower
+        // the peak (abs() applied).
+        for p in &peaks { assert!(*p > 0.0, "a bucket with real amplitude must be > 0"); }
+        assert!((dur - 0.006).abs() < 1e-6, "duration must be 48/8000 s, got {dur}");
+    }
+
+    #[test]
+    fn audio_peaks_last_bucket_reaches_true_sample_end() {
+        // 25 samples, 24 buckets → 1 sample per bucket, last bucket takes the
+        // remainder so the final sample is not dropped. A single loud tail
+        // sample makes the last bucket the loudest (1.0).
+        let mut samples = vec![0.1f32; 24];
+        samples.push(2.0); // out of range; abs() clamps normalization below
+        let (peaks, _) = compute_audio_peaks(&pcm_bytes(&samples), 24);
+        let peaks: Vec<f32> = peaks;
+        assert!((peaks[23] - 1.0).abs() < 1e-6, "tail sample must be the peak");
+    }
+
+    #[test]
+    fn audio_peaks_buckets_are_clamped_to_the_24_1000_window() {
+        let s = pcm_bytes(&[1.0f32; 256]);
+        let (lo, _) = compute_audio_peaks(&s, 5); // < 24 → floor at 24
+        assert_eq!(lo.len(), 24, "below-window request must clamp to 24");
+        let (hi, _) = compute_audio_peaks(&s, 100_000); // > 1000 → cap at 1000
+        assert_eq!(hi.len(), 1000, "above-window request must clamp to 1000");
+    }
+}

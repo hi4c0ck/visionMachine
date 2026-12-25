@@ -729,3 +729,332 @@ pub(crate) fn to_data_uri(bytes: &[u8], mime: &str) -> String {
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     format!("data:{mime};base64,{b64}")
 }
+
+#[cfg(test)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── collect_session_images edge cases (filesystem-only, no DB) ──────────
+
+    use crate::models::composer::{Keyframe, Pipe, SubjectReference};
+    use std::fs;
+
+    /// Build a pipe with one keyframe and one subject ref, returning it plus
+    /// the (stable) ref ids so a test can lay out the matching on-disk dirs.
+    fn test_pipes() -> (Vec<Pipe>, String, String) {
+        let mut pipe = Pipe::new("Pipe A", 121);
+        let mut kf = Keyframe::new(1, 0);
+        kf.id = "kf-1".into();
+        pipe.keyframes.push(kf);
+        let mut sr = SubjectReference::new("url".into(), false);
+        sr.id = "sr-1".into();
+        sr.kind = "txt2img".into();
+        pipe.subject_references.push(sr);
+        (vec![pipe], "kf-1".into(), "sr-1".into())
+    }
+
+    fn write_file(dir: &std::path::Path, rel: &str) -> std::path::PathBuf {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, b"img").unwrap();
+        p
+    }
+
+    #[test]
+    fn session_images_classifies_piece_user_task_and_session_level() {
+        let (pipes, kf, sr) = test_pipes();
+        let root = std::env::temp_dir().join(format!("sib-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::create_dir_all(&root);
+
+        // Piece history (one generation each).
+        write_file(
+            &root,
+            &format!("Pipe A/pieces/keyframes/{kf}/1111111111.png"),
+        );
+        write_file(
+            &root,
+            &format!("Pipe A/pieces/subjects/{sr}/2222222222.png"),
+        );
+        // User-picked base.
+        write_file(&root, "Pipe A/user-images/local-x.png");
+        // Task-scoped output.
+        write_file(&root, "Pipe A/t9/images/last.png");
+        // Session-level file with no pipe-owner shape.
+        write_file(&root, "session-meta.png");
+
+        let out = collect_session_images(&root, &pipes);
+        let _ = fs::remove_dir_all(&root);
+
+        let by_kind: std::collections::HashMap<&str, usize> =
+            out.iter()
+                .fold(std::collections::HashMap::new(), |mut m, e| {
+                    *m.entry(e.source_kind.as_str()).or_insert(0) += 1;
+                    m
+                });
+        assert_eq!(by_kind.get("piece"), Some(&2));
+        assert_eq!(by_kind.get("user"), Some(&1));
+        assert_eq!(by_kind.get("task"), Some(&1));
+        assert_eq!(by_kind.get("other"), Some(&1));
+    }
+
+    #[test]
+    fn session_images_numbers_piece_generations() {
+        let (pipes, kf, _) = test_pipes();
+        let root = std::env::temp_dir().join(format!("sib-gen-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let base = root.join(format!("Pipe A/pieces/keyframes/{kf}"));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("100.png"), b"a").unwrap();
+        fs::write(base.join("200.png"), b"b").unwrap();
+        fs::write(base.join("300.png"), b"c").unwrap();
+
+        let out = collect_session_images(&root, &pipes);
+        let _ = fs::remove_dir_all(&root);
+
+        let gens: std::collections::HashMap<&str, u32> = out
+            .iter()
+            .map(|e| (e.local_path.as_str(), e.generation_no))
+            .collect();
+        assert_eq!(out.len(), 3);
+        assert!(gens.values().any(|&g| g == 1));
+        assert!(gens.values().any(|&g| g == 2));
+        assert!(gens.values().any(|&g| g == 3));
+        // The largest (newest) file is the highest generation.
+        let newest = out
+            .iter()
+            .find(|e| e.label.ends_with("300.png") || e.local_path.ends_with("300.png"))
+            .unwrap();
+        assert_eq!(newest.generation_no, 3);
+    }
+
+    #[test]
+    fn session_images_missing_root_is_empty() {
+        let (pipes, _, _) = test_pipes();
+        let root = std::env::temp_dir().join(format!("sib-none-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        // The dir does not exist → collect must return empty, not panic.
+        let out = collect_session_images(&root, &pipes);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn session_images_ignores_non_image_files() {
+        let (pipes, _, _) = test_pipes();
+        let root = std::env::temp_dir().join(format!("sib-nonimg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        write_file(&root, "Pipe A/t9/images/notes.txt");
+        write_file(&root, "Pipe A/t9/images/video.mp4");
+        write_file(&root, "Pipe A/t9/images/real.png");
+
+        let out = collect_session_images(&root, &pipes);
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(out.len(), 1, "only .png counted");
+        assert!(out[0].local_path.ends_with("real.png"));
+    }
+
+    #[test]
+    fn mime_from_ext_maps_known_and_defaults_png() {
+        assert_eq!(mime_from_ext(Some("jpg")), "image/jpeg");
+        assert_eq!(mime_from_ext(Some("jpeg")), "image/jpeg");
+        assert_eq!(mime_from_ext(Some("webp")), "image/webp");
+        assert_eq!(mime_from_ext(Some("png")), "image/png");
+        // Case-insensitive.
+        assert_eq!(mime_from_ext(Some("JPG")), "image/jpeg");
+        // Unknown / absent -> png default.
+        assert_eq!(mime_from_ext(Some("bmp")), "image/png");
+        assert_eq!(mime_from_ext(None), "image/png");
+    }
+
+    #[test]
+    fn to_data_uri_encodes_standard_base64_with_mime() {
+        // b"i" -> "aQ==" in standard base64.
+        let uri = to_data_uri(b"i", "image/png");
+        assert_eq!(uri, "data:image/png;base64,aQ==");
+        // Empty bytes still produce a well-formed (empty-payload) URI.
+        let empty = to_data_uri(b"", "image/jpeg");
+        assert_eq!(empty, "data:image/jpeg;base64,");
+    }
+
+    #[test]
+    fn persist_user_image_builds_scoped_filename() {
+        let dir = std::env::temp_dir().join(format!("vm_userimg_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        let p = persist_user_image(&dir, "kf-123", Some(std::ffi::OsStr::new("png"))).unwrap();
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("local-kf-123-"), "name={name}");
+        assert!(name.ends_with(".png"), "name={name}");
+        // Scoped under the dir, never escapes it.
+        assert!(p.starts_with(&dir));
+
+        // Traversal in the ref id is neutralized by safe_dir_name.
+        let evil = persist_user_image(&dir, "../evil", Some(std::ffi::OsStr::new("png"))).unwrap();
+        assert!(
+            evil.starts_with(&dir),
+            "escape prevented: {}",
+            evil.display()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_user_image_input_round_trips() {
+        let v: ReadUserImageInput = serde_json::from_value(serde_json::json!({
+            "sessionId": "s",
+            "pipeId": "p",
+            "refId": "r",
+            "filePath": "C:\\x\\y.png"
+        }))
+        .unwrap();
+        assert_eq!(v.session_id, "s");
+        assert_eq!(v.file_path, "C:\\x\\y.png");
+    }
+
+    // ── 0012 D4: downscale_box ────────────────────────────────────────────────
+
+    #[test]
+    fn d4_downscale_box_omits_when_within_cap() {
+        // 4000x3000 within 5760 -> no downscale.
+        assert_eq!(downscale_box(Some((4000, 3000)), MAX_INPUT_IMAGE_PX), None);
+        assert_eq!(downscale_box(Some((5760, 5760)), MAX_INPUT_IMAGE_PX), None);
+    }
+
+    #[test]
+    fn d4_downscale_box_scales_larger_side_to_cap() {
+        // 11520x8640 -> larger 11520 -> scale to 5760, other side
+        // 8640 * 5760/11520 = 4320 (even).
+        assert_eq!(
+            downscale_box(Some((11520, 8640)), MAX_INPUT_IMAGE_PX),
+            Some((5760, 4320))
+        );
+        // Portraits: larger is height.
+        assert_eq!(
+            downscale_box(Some((8640, 11520)), MAX_INPUT_IMAGE_PX),
+            Some((4320, 5760))
+        );
+    }
+
+    #[test]
+    fn d4_downscale_box_unknown_dims_noop() {
+        assert_eq!(downscale_box(None, MAX_INPUT_IMAGE_PX), None);
+    }
+
+    // ── 0012 D4: read_image_dims (PNG) ────────────────────────────────────────
+
+    #[test]
+    fn d4_read_png_dims() {
+        // A minimal PNG: signature + IHDR with 16-bit BE w/h.
+        let mut b = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // sig
+            0x00, 0x00, 0x00, 0x0D, // IHDR length
+            0x49, 0x48, 0x44, 0x52, // "IHDR"
+        ];
+        b.extend_from_slice(&1024u32.to_be_bytes()); // w
+        b.extend_from_slice(&512u32.to_be_bytes()); // h
+        let dir = std::env::temp_dir().join(format!("vm_d4_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("probe.png");
+        std::fs::write(&f, &b).unwrap();
+        assert_eq!(read_image_dims(&f), Some((1024, 512)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── download_remote_image (transport-injected stub tests) ────────────────
+
+    #[test]
+    fn remote_http_url_guard_rejects_non_http_schemes() {
+        for bad in [
+            "",
+            "   ",
+            "file:///C:/x.png",
+            "data:image/png;base64,AAAA",
+            "C:/x/y.png",
+            "//cdn.test/x.png",
+            "ftp://cdn.test/x.png",
+            "http://",
+            "https://",
+        ] {
+            assert!(validate_remote_http_url(bad).is_err(), "must reject {bad:?}");
+        }
+        assert!(validate_remote_http_url("https://cdn.test/k1.png").is_ok());
+        assert!(validate_remote_http_url("  http://127.0.0.1:8765/a.png  ").is_ok());
+    }
+
+    #[test]
+    fn image_signature_detects_supported_stills() {
+        assert_eq!(
+            image_signature(b"\x89PNG\r\n\x1a\nrest"),
+            Some(("png", "image/png"))
+        );
+        assert_eq!(
+            image_signature(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0]),
+            Some(("jpg", "image/jpeg"))
+        );
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&[0; 4]);
+        webp.extend_from_slice(b"WEBPVP8 ");
+        assert_eq!(image_signature(&webp), Some(("webp", "image/webp")));
+        assert_eq!(image_signature(b"<html>nope</html>"), None);
+        assert_eq!(image_signature(b""), None);
+    }
+
+    #[tokio::test]
+    async fn download_remote_image_stub_writes_local_copy_and_returns_result() {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "vm_download_image_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nstub-bytes";
+        let mut fetched: Vec<String> = Vec::new();
+        let out = download_remote_image_to(&dir, "k1", "  https://cdn.test/k1.png  ", |url| {
+            fetched.push(url);
+            let bytes = png.to_vec();
+            async move { Ok::<Vec<u8>, String>(bytes) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fetched, vec!["https://cdn.test/k1.png".to_string()]);
+        assert_eq!(out["remoteUrl"], "https://cdn.test/k1.png");
+        assert_eq!(out["mimeType"], "image/png");
+        let local = out["localPath"].as_str().unwrap();
+        assert!(std::path::Path::new(local).is_file());
+        assert!(local.contains("local-k1"), "safe filename from ref_id: {local}");
+        assert!(local.ends_with(".png"), "extension from signature: {local}");
+        assert_eq!(std::fs::read(local).unwrap(), png.to_vec());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn download_remote_image_stub_rejects_bad_signature_and_over_cap() {
+        let dir = std::env::temp_dir().join(format!(
+            "vm_download_bad_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // HTTP 200 with an HTML error page must fail the signature check.
+        let err = download_remote_image_to(&dir, "k1", "https://cdn.test/x.png", |_| async {
+            Ok::<Vec<u8>, String>(b"<html>not an image</html>".to_vec())
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("signature"), "{err}");
+        // An over-cap body is refused before anything is persisted.
+        let err = download_remote_image_to(&dir, "k1", "https://cdn.test/x.png", |_| async {
+            Ok::<Vec<u8>, String>(vec![0x89u8; DOWNLOAD_IMAGE_MAX_BYTES + 1])
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("byte cap"), "{err}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no partial file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+

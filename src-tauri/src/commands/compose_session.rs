@@ -611,3 +611,33 @@ pub async fn cancel_session_video_composition(
 ) -> Result<bool, String> {
     Ok(state.compose_registry.cancel(&input.session_id))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composition_errors_are_stable_json_envelopes() {
+        let error = map_composition_error(ComposeError::BothStrategiesFailed {
+            copy_detail: "copy failed".into(),
+            filter_detail: "filter failed".into(),
+        });
+        let payload: serde_json::Value = serde_json::from_str(&error).unwrap();
+        assert_eq!(payload["code"], "COMPOSITION_FFMPEG_FAILED");
+        assert_eq!(payload["details"]["copy"], "copy failed");
+        assert_eq!(payload["details"]["filter"], "filter failed");
+        assert!(payload["message"].as_str().unwrap().contains("compose"));
+    }
+
+    #[test]
+    fn composition_error_preserves_frontend_string_compatibility() {
+        let error = composition_error(
+            "COMPOSITION_NO_PIPES",
+            "No pipes selected",
+            serde_json::json!({}),
+        );
+        let payload: serde_json::Value = serde_json::from_str(&error).unwrap();
+        assert_eq!(payload["code"], "COMPOSITION_NO_PIPES");
+        assert_eq!(payload["message"], "No pipes selected");
+    }
+}

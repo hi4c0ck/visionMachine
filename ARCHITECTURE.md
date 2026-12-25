@@ -62,9 +62,22 @@ suites:
 | 4     | `commands/media_audio.rs`        | `reveal_media_folder`, `read_media_file`, `copy_audio_to_session`, `read_audio_peaks` (+`compute_audio_peaks`→`pub(crate)`), `open_media_in_player` | `ff85e94` |
 | 5     | `commands/compose_session.rs`    | `extract_pipe_last_frame`, `compose_session_video`, `cancel_session_video_composition` + `composition_error`/`map_composition_error` (the fattest, ~590 lines) | this commit |
 
-**Remaining cluster** in the god file (the hub to keep shrinking): the core
-start/poll/cancel hub. The god file went 149 KB / 3722 lines → 44 KB / 1058 lines
-across slices 1–5 (≈70% of the original mass is now in self-contained cubes).
+**Test ownership (rule 4).** Every cube owns its tests: after the slices the
+ex-resident test-dump that had leaked back into the god file (≈540 lines of
+audio/image/composition tests re-imported via `pub(crate)`) was moved home —
+`media_audio.rs` carries the waveform tests, `compose_session.rs` the
+error-envelope tests, `session_images.rs` the image-cluster tests. The god
+file keeps only the tests that exercise its own remaining symbols
+(`pending_spec_error`, `StartGenerationInput`). Result: the god file is now
+~520 lines of real hub code, not 1058 with a test tail. The hub itself
+(start/poll/cancel + `resolve_media_root`) stays as the module center — that
+is the legitimate core, not debt.
+
+**Note on `models/composer.rs`:** the ~1k composer data model is NOT a god
+object — it is a pure leaf document (schema structs + its own 10 schema
+tests, zero I/O/logic/upward edges). It was deliberately left whole;
+fragmenting a serde document across files adds re-export noise without
+isolation gain.
 
 **DRY pass (shared handlers / closed loops):** `commands/media_proxies.rs`
 carried byte-identical local copies of the canonical `generation::media` path
