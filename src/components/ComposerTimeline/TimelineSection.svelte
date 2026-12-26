@@ -3,6 +3,7 @@
 	import type { PipeRow, Segment, TagElement, GlobalElement, SoundElement } from '$types';
 	import { TAG_SPECIFICATIONS, type TagType } from '$types';
 	import { APP_CONSTANTS } from '$constants';
+	import { swallow } from '$lib/swallow';
 	import FrameRuler from '../FrameRuler.svelte';
 	import ChromeIcon from '../ChromeIcon.svelte';
 	import '../composer-timeline.css';
@@ -13,7 +14,7 @@
 		clientXToFrame,
 		rangeWidthPx,
 	} from '$lib/frameGeometry';
-	import { getFreeGaps, minZoneSpan } from '$lib/frameMath';
+	import { getFreeGaps, minZoneSpan, followZoneEdge } from '$lib/frameMath';
 	import {
 		calculateElementDrag,
 		getDragBounds,
@@ -441,6 +442,27 @@
 		);
 	}
 
+	// Left-grip disambiguation on the seam between two adjacent zones. When the
+	// two 10px grip strips overlap on screen (the previous zone's right strip
+	// and this zone's left strip share the same px, and whichever element is
+	// later in the DOM wins the pointerdown — the grab then "feels random"),
+	// the left half of this grip (offsetX < 5px, the side that visually
+	// belongs to the PREVIOUS zone's right edge) forwards the drag to that
+	// zone's right grip instead. The grab now follows the side you're on.
+	function handleLeftGripDown(e: PointerEvent, segIdx: number, seg: Segment) {
+		const prev = tl?.segments[segIdx - 1];
+		if (
+			prev &&
+			rulerGeometry &&
+			frameToPx(seg.frameStart, rulerGeometry) - frameToPx(prev.frameEnd, rulerGeometry) < 10 &&
+			e.offsetX < 5
+		) {
+			handleElementPointerDown(e, 'segment', prev.id, prev.id, 'right', prev.frameStart, prev.frameEnd);
+			return;
+		}
+		handleElementPointerDown(e, 'segment', seg.id, seg.id, 'left', seg.frameStart, seg.frameEnd);
+	}
+
 	// Get preview state for a segment during drag
 	function getPreviewSegment(seg: Segment) {
 		if (!previewDragState || previewDragState.type !== 'segment' || previewDragState.id !== seg.id) {
@@ -471,6 +493,31 @@
 			return null;
 		}
 		return previewDragState;
+	}
+
+	// Live range for a tag pill: its own direct-drag preview, else — when the
+	// PARENT zone is being dragged — the followed position of the tags pinned
+	// to that zone's moving edge (the same followZoneEdge math the commit
+	// applies), else the tag's stored range. This is what makes the tag pills
+	// track the zone edge while the owner drags it.
+	function tagPreviewRange(seg: Segment, tag: TagElement) {
+		const direct = getPreviewTag(tag.id);
+		if (direct && direct.segmentId === seg.id) {
+			return { startFrame: direct.startFrame, endFrame: direct.endFrame };
+		}
+		const zPrev = getPreviewSegment(seg);
+		if (zPrev) {
+			const followed = followZoneEdge(
+				zPrev.handle ?? 'body',
+				seg.frameStart,
+				seg.frameEnd,
+				zPrev.startFrame,
+				zPrev.endFrame,
+				[tag],
+			)[0];
+			return { startFrame: followed.frameStart, endFrame: followed.frameEnd };
+		}
+		return { startFrame: tag.frameStart, endFrame: tag.frameEnd };
 	}
 
 	// One pointerdown for every temporal element (segment thumb/body, tag thumb/body, global grips).
@@ -595,8 +642,9 @@
 
 		try {
 			dragState.captureElement.releasePointerCapture(dragState.pointerId);
-		} catch {
+		} catch (e) {
 			// Already released
+			swallow('TimelineSection: releasePointerCapture on a settled drag', e);
 		}
 
 		dragState = null;
@@ -864,7 +912,7 @@
 									<div
 										class="segment-handle segment-handle-left"
 										style="left: {frameToPx(sStart, rulerGeometry)}px;"
-										onpointerdown={(e) => handleElementPointerDown(e, 'segment', seg.id, seg.id, 'left', seg.frameStart, seg.frameEnd)}
+										onpointerdown={(e) => handleLeftGripDown(e, segIdx, seg)}
 										onpointermove={handlePointerMove}
 										onpointerup={handlePointerUp}
 										role="slider" aria-orientation="horizontal" tabindex="0"
@@ -905,7 +953,7 @@
 											{@const zoneIndex = tl.segments.indexOf(seg) + 1}
 											<div
 												class="tag-body"
-												style="left: {frameToPx(getPreviewTag(tag.id)?.startFrame ?? tag.frameStart, rulerGeometry)}px; width: {rangeWidthPx(getPreviewTag(tag.id)?.startFrame ?? tag.frameStart, getPreviewTag(tag.id)?.endFrame ?? tag.frameEnd, rulerGeometry)}px; --tag-color: {tag.spec?.color};"
+												style="left: {frameToPx(tagPreviewRange(seg, tag).startFrame, rulerGeometry)}px; width: {rangeWidthPx(tagPreviewRange(seg, tag).startFrame, tagPreviewRange(seg, tag).endFrame, rulerGeometry)}px; --tag-color: {tag.spec?.color};"
 												role="button"
 												tabindex="0"
 												title="{tag.spec?.name}: {tag.frameStart}–{tag.frameEnd} · Zone {zoneIndex}{tag.prompt ? ' · \u201c' + tag.prompt + '\u201d' : ''} · Drag to move, grips to resize, click to edit prompt"
@@ -933,7 +981,7 @@
 													onpointerup={handlePointerUp}
 													role="slider" aria-orientation="horizontal" tabindex="0"
 													aria-valuemin={seg.frameStart} aria-valuemax={seg.frameEnd}
-													aria-valuenow={getPreviewTag(tag.id)?.startFrame ?? tag.frameStart}
+													aria-valuenow={tagPreviewRange(seg, tag).startFrame}
 													title="Drag to resize tag start"></div>
 												<div
 													class="tag-handle tag-handle-right"
@@ -943,7 +991,7 @@
 													onpointerup={handlePointerUp}
 													role="slider" aria-orientation="horizontal" tabindex="0"
 													aria-valuemin={seg.frameStart} aria-valuemax={seg.frameEnd}
-													aria-valuenow={getPreviewTag(tag.id)?.endFrame ?? tag.frameEnd}
+													aria-valuenow={tagPreviewRange(seg, tag).endFrame}
 													title="Drag to resize tag end"></div>
 											</div>
 										{/each}

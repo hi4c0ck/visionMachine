@@ -303,8 +303,11 @@
 }
 
 /* Precise resize grips, revealed on lane hover (E2E expects ±5px centers).
-   10px element stays the hit target; only a thin centered bar shows.
-   Positioned in the shared lane's coordinate space, not inside the pill. */
+   10px element stays the hit target; only a thin bar shows.
+   Positioned in the shared lane's coordinate space, not inside the pill.
+   Base opacity 0.35 (not 0): the grip is the only visible marker of which
+   zone's edge sits under the cursor, so the owner always sees what they
+   are about to grab on the seam between two adjacent zones. */
 .segment-handle {
 	position: absolute;
 	top: 0;
@@ -315,7 +318,7 @@
 	z-index: 4;
 	background: transparent;
 	border-radius: 0;
-	opacity: 0;
+	opacity: 0.35;
 	transition: opacity 0.12s ease;
 }
 .segment-handle::after {
@@ -323,12 +326,17 @@
 	position: absolute;
 	top: 8px;
 	bottom: 8px;
-	left: 50%;
-	transform: translateX(-50%);
 	width: 2px;
 	background: var(--accent-color);
 	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4);
 }
+/* The grip bar sits on its OWN half of the 10px strip: the left grip's bar
+   in the half that belongs to the zone it starts, the right grip's in the
+   half that belongs to the zone it ends. On a shared seam that is exactly
+   the visual half the pointer is in — "the side you're on is the zone you
+   grab" (handleLeftGripDown forwards the other half to the prev zone). */
+.segment-handle-left::after { left: 8px; }
+.segment-handle-right::after { left: 0; }
 .segment-lane:hover .segment-handle { opacity: 0.9; }
 .segment-handle:hover,
 .segment-handle:active { opacity: 1; }

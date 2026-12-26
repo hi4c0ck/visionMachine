@@ -328,5 +328,42 @@ describe('Segment Service', () => {
       expect(pipe.elements[0].segments[0].frameEnd).toBe(40);
       expect(pipe.elements[0].segments[2].frameStart).toBe(88);
     });
+
+    it('tags pinned to the moving edge follow the zone (R7 tag-follow fix)', async () => {
+      const session = createMockSession();
+      sessions.set(session.id, session);
+      await addPipe(session.id);
+
+      const pipe = session.pipes[0];
+      await addSegment(session.id, pipe.id, 0, 120);
+      const seg = pipe.elements[0].segments[0];
+      // Pin one tag to the start edge, one to the end edge, one interior.
+      seg.tags.push({ id: 't-start', tag: 'scene', frameStart: 0, frameEnd: 40, value: 0 } as any);
+      seg.tags.push({ id: 't-end', tag: 'scene', frameStart: 80, frameEnd: 120, value: 0 } as any);
+      seg.tags.push({ id: 't-mid', tag: 'scene', frameStart: 8, frameEnd: 32, value: 0 } as any);
+
+      // Shrink the RIGHT edge: the end-pinned tag must follow to 40, keeping
+      // the invariant frameStart <= frameEnd (the old clamp-only code broke it
+      // for any tag past the new end).
+      await resizeSegment(session.id, pipe.id, seg.id, 0, 40);
+      const byId = Object.fromEntries(seg.tags.map((t) => [t.id, t]));
+      expect(byId['t-end'].frameEnd).toBe(40);
+      for (const t of seg.tags) {
+        expect(t.frameStart).toBeLessThanOrEqual(t.frameEnd);
+        expect(t.frameStart).toBeGreaterThanOrEqual(0);
+        expect(t.frameEnd).toBeLessThanOrEqual(40);
+      }
+      expect(byId['t-mid']).toEqual({ id: 't-mid', tag: 'scene', frameStart: 8, frameEnd: 32, value: 0 });
+
+      // Now shrink the LEFT edge from the shrunken [0,40] → [16,40]: the
+      // start-pinned tag follows to 16.
+      await resizeSegment(session.id, pipe.id, seg.id, 16, 40);
+      const byId2 = Object.fromEntries(seg.tags.map((t) => [t.id, t]));
+      expect(byId2['t-mid'].frameStart).toBe(16);
+      expect(byId2['t-mid'].frameEnd).toBe(32);
+      for (const t of seg.tags) {
+        expect(t.frameStart).toBeLessThanOrEqual(t.frameEnd);
+      }
+    });
   });
 });

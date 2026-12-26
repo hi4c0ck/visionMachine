@@ -3,7 +3,7 @@
 
 import type { SegmentService, ServiceResult } from './interfaces';
 import type { SessionData, PipeRow, Segment, TimelineElement } from '$types';
-import { snapTo8, rangesOverlapStrict, getNextAvailableRange, validateSegments, minZoneSpan } from '$lib/frameMath';
+import { snapTo8, rangesOverlapStrict, getNextAvailableRange, validateSegments, minZoneSpan, followZoneEdge } from '$lib/frameMath';
 import { MIN_SPAN } from '$lib/frameGeometry';
 
 export class SegmentServiceImpl implements SegmentService {
@@ -120,18 +120,30 @@ export class SegmentServiceImpl implements SegmentService {
       }
     }
 
+    // Move the zone: tags anchored to the moved edge FOLLOW it, the rest are
+    // clamped into the new range (one shared function with the live drag
+    // preview, so the data can never end up with frameStart > frameEnd).
+    const prevStart = segment.frameStart;
+    const prevEnd = segment.frameEnd;
     segment.frameStart = snappedStart;
     segment.frameEnd = snappedEnd;
 
-    // Resize tags that exceed new bounds
-    for (const tag of segment.tags) {
-      if (tag.frameEnd > snappedEnd) {
-        tag.frameEnd = Math.min(tag.frameEnd, snappedEnd);
-      }
-      if (tag.frameStart < snappedStart) {
-        tag.frameStart = Math.max(tag.frameStart, snappedStart);
-      }
-    }
+    const moved = followZoneEdge(
+      snappedStart !== prevStart && snappedEnd === prevEnd
+        ? 'left'
+        : snappedEnd !== prevEnd && snappedStart === prevStart
+          ? 'right'
+          : 'body',
+      prevStart,
+      prevEnd,
+      snappedStart,
+      snappedEnd,
+      segment.tags,
+    );
+    segment.tags.forEach((tag, i) => {
+      tag.frameStart = moved[i].frameStart;
+      tag.frameEnd = moved[i].frameEnd;
+    });
 
     return { errors: [] };
   }

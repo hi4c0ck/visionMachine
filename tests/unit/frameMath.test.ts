@@ -28,6 +28,7 @@ import {
   DEFAULT_FRAME_GRID,
   frameGridForModel,
   fitFramesToGrid,
+  followZoneEdge,
 } from '../../src/lib/frameMath';
 import { validatePipeLength } from '../../src/lib/composerStore/validators';
 
@@ -478,5 +479,66 @@ describe('evenSplitZone', () => {
       expect(parts![i + 1].start).toBe(parts![i].end);
       expect(parts![i + 1].start - parts![i].start).toBeGreaterThanOrEqual(8);
     }
+  });
+
+  // ── followZoneEdge: tags anchored to a moving zone edge follow it ────────
+
+  describe('followZoneEdge', () => {
+    it('left-edge shrink pulls the tag pinned to the old start along with it', () => {
+      // Zone [0,120] → [16,120]; tag flush with start [0,40] follows to [16,40];
+      // tag pinned to end [80,120] stays; interior tag clamped (start < 16).
+      const out = followZoneEdge(
+        'left', 0, 120, 16, 120,
+        [{ frameStart: 0, frameEnd: 40 }, { frameStart: 80, frameEnd: 120 }, { frameStart: 8, frameEnd: 32 }]
+      );
+      expect(out[0]).toEqual({ frameStart: 16, frameEnd: 40 });
+      expect(out[1]).toEqual({ frameStart: 80, frameEnd: 120 });
+      expect(out[2]).toEqual({ frameStart: 16, frameEnd: 32 });
+    });
+
+    it('right-edge shrink pulls the tag pinned to the old end along with it', () => {
+      // Zone [0,120] → [0,40]; tag flush with end [80,120] follows to [40,40]…
+      // no — MIN_SPAN floor: [40-8,40] = [32,40]; interior tag clamped.
+      const out = followZoneEdge(
+        'right', 0, 120, 0, 40,
+        [{ frameStart: 80, frameEnd: 120 }, { frameStart: 16, frameEnd: 96 }]
+      );
+      expect(out[0]).toEqual({ frameStart: 32, frameEnd: 40 });
+      expect(out[1]).toEqual({ frameStart: 16, frameEnd: 40 });
+    });
+
+    it('body drag shifts every tag by the zone delta', () => {
+      const out = followZoneEdge(
+        'body', 0, 120, 8, 128,
+        [{ frameStart: 0, frameEnd: 40 }, { frameStart: 80, frameEnd: 120 }]
+      );
+      expect(out[0]).toEqual({ frameStart: 8, frameEnd: 48 });
+      expect(out[1]).toEqual({ frameStart: 88, frameEnd: 128 });
+    });
+
+    it('never emits frameStart > frameEnd, even for a fully-orphaned tag', () => {
+      // Old clamp-only code gave [80, 40] here (start > end — corrupt state).
+      const out = followZoneEdge(
+        'right', 0, 120, 0, 40,
+        [{ frameStart: 80, frameEnd: 100 }]
+      );
+      for (const t of out) {
+        expect(t.frameStart).toBeLessThanOrEqual(t.frameEnd);
+        expect(t.frameStart).toBeGreaterThanOrEqual(0);
+        expect(t.frameEnd).toBeLessThanOrEqual(40);
+      }
+    });
+
+    it('a tag squeezed under MIN_SPAN re-pins to the nearest new edge', () => {
+      // Zone [0,120] → [0,24]; interior tag [8,16] (span 8) stays; tag [16,20]
+      // (span 4 < 8) re-pins to [16,24]… nearest new edge is end (24): [24-8,24].
+      const out = followZoneEdge(
+        'right', 0, 120, 0, 24,
+        [{ frameStart: 16, frameEnd: 20 }]
+      );
+      expect(out[0].frameEnd - out[0].frameStart).toBe(8);
+      expect(out[0].frameStart).toBeGreaterThanOrEqual(0);
+      expect(out[0].frameEnd).toBeLessThanOrEqual(24);
+    });
   });
 });

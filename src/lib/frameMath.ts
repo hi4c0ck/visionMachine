@@ -9,7 +9,7 @@
 //     e.g. for 241 total → last segment ends at 240
 //   - Minimum span: 8 frames (one inference batch)
 
-import { snapFrameDown, FRAME_STEP } from './frameGeometry';
+import { snapFrameDown, FRAME_STEP, MIN_SPAN } from './frameGeometry';
 import { PRESETS } from './settings/catalog';
 
 // ── Per-model frame grids ──────────────────────────────────────────────────
@@ -415,6 +415,61 @@ export function validateTagFrames(
  */
 export function snapSegmentEnd(end: number, maxSegmentEnd: number): number {
   return Math.min(snapTo8(end), maxSegmentEnd);
+}
+
+/**
+ * Re-anchor a zone's tags after the zone's range moved (left / right / body
+ * drag). ONE source of truth, shared by the live drag preview and the
+ * commit (segments.resize):
+ *  - a tag FLUSH with the edge that moved follows that edge ("прикреплён к
+ *    грани" — shrinking the zone shrinks the attached tag with it);
+ *  - body drags shift every tag by the zone's delta;
+ *  - every result is clamped into the new range, so the invariant
+ *    `frameStart <= frameEnd` can never break (the old clamp-only code could
+ *    emit start > end when a tag was fully outside the shrunken zone);
+ *  - a tag whose shrunken span would fall under MIN_SPAN re-pins to the
+ *    nearest new zone edge at exactly MIN_SPAN.
+ * Pure: takes + returns data, no DOM / store.
+ */
+export function followZoneEdge(
+  handle: 'left' | 'right' | 'body',
+  prevStart: number,
+  prevEnd: number,
+  newStart: number,
+  newEnd: number,
+  tags: ReadonlyArray<{ frameStart: number; frameEnd: number }>,
+  minSpan: number = MIN_SPAN
+): Array<{ frameStart: number; frameEnd: number }> {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  return tags.map((t) => {
+    let s = t.frameStart;
+    let e = t.frameEnd;
+    if (handle === 'body') {
+      const d = newStart - prevStart;
+      s += d;
+      e += d;
+    } else if (handle === 'left') {
+      if (s === prevStart) s = newStart; // flush with the moving edge → follows it
+    } else {
+      if (e === prevEnd) e = newEnd;
+    }
+    s = clamp(s, newStart, newEnd);
+    e = clamp(e, newStart, newEnd);
+    // Keep the MIN_SPAN floor against the NEW zone (degenerate zones — shorter
+    // than the floor — just carry the whole shrunken range).
+    if (e - s < minSpan && newEnd - newStart >= minSpan) {
+      if (e === newEnd) s = newEnd - minSpan;
+      else if (s === newStart) e = newStart + minSpan;
+      else {
+        // Interior tag squeezed below the floor: pin to the nearer new edge.
+        if (s - newStart <= newEnd - e) e = s + minSpan;
+        else s = e - minSpan;
+        s = clamp(s, newStart, newEnd);
+        e = clamp(e, newStart, newEnd);
+      }
+    }
+    return { frameStart: s, frameEnd: e };
+  });
 }
 
 /**
