@@ -1,0 +1,6 @@
+target/
+smoke/
+# Block-local runtime: owner-dropped models + config are NOT committed.
+# Only the example config ships (as the documented default).
+voice-block/models/
+!voice-block/config.json

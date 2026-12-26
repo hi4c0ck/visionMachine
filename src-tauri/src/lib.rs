@@ -17,6 +17,12 @@ pub mod generation;
 /// for the mastering layer that ffmpeg cannot do. See `dsp.rs` docs.
 pub mod dsp;
 
+/// Modular voice stand (R7 voice): discovers + registers the EXTERNAL voice
+/// engine sidecar (Piper/RVC runtime lives outside the app binary). Pure cube
+/// with its own tests + the sidecar I/O contract. See `voice_stand.rs` docs.
+#[allow(dead_code)] // exercised at startup by its own registration + its tests
+mod voice_stand;
+
 /// Static layering guardrail for the "cubes" architecture: a pure module that
 /// lints cross-layer imports and is unit-tested against the real tree so any
 /// NEW upward/pure-block edge fails the build. See `ARCHITECTURE.md`.
@@ -363,6 +369,13 @@ pub fn run() {
 
     log::info!("[Setup] Starting Tauri app...");
 
+    // ── Modular voice stand (R7 voice) ─────────────────────────────
+    // Discover the EXTERNAL voice-engine sidecar (Piper/RVC runtime lives in
+    // its own process, outside the app binary) and register it with the
+    // pluggable seam. A missing block is logged, never fatal: the voice lane
+    // stays on the honest silent-placeholder path until a block is placed.
+    voice_stand::register_from_environment();
+
     tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -619,6 +632,8 @@ commands::compose_session::extract_pipe_last_frame,
             commands::voice::generate_voice_sample,
             commands::voice::list_voice_profiles,
             commands::voice::save_voice_recording,
+            commands::voice::probe_voice_stand,
+            commands::voice::set_voice_engine_user_path,
             commands::media_proxies::backfill_media_proxies,
             commands::media_proxies::retry_failed_video_downloads,
             // Settings & provider system (Phase 1)

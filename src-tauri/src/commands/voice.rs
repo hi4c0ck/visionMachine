@@ -90,12 +90,19 @@ static VOICE_ENGINES: RwLock<Vec<Arc<dyn VoiceEngine>>> = RwLock::new(Vec::new()
 
 /// Register a pluggable voice backend. Adding Piper/RVC later is exactly this:
 /// `register_voice_engine(Arc::new(PiperEngine));` — nothing else changes.
+///
+/// Semantics: a block with the SAME `id()` REPLACES any prior one (the registry
+/// holds one live block per engine identity). This is what makes the settings
+/// layer's "point the stand at a new path" re-register safe: it never stacks
+/// duplicate engines, it just swaps the block in.
 #[allow(dead_code)] // the block's join point; a future Piper/RVC bridge calls this at startup
 pub fn register_voice_engine(engine: Arc<dyn VoiceEngine>) {
-    VOICE_ENGINES
+    let id = engine.id().to_string();
+    let mut reg = VOICE_ENGINES
         .write()
-        .expect("voice engine registry poisoned")
-        .push(engine);
+        .expect("voice engine registry poisoned");
+    reg.retain(|e| e.id() != &id);
+    reg.push(engine);
 }
 
 /// True when at least one registered engine can produce real audio. Replaces
@@ -463,6 +470,35 @@ pub async fn save_voice_recording(
         asset_path: out_path.to_string_lossy().into_owned(),
         bytes: data.len() as u32,
     })
+}
+
+/// Probe the modular voice stand for the frontend Settings/voice UI: where a
+/// block was found, its `--version` line, and whether a ready engine is
+/// registered (so the UI shows "engine: … (piper-rus)" or "no block —
+/// placeholder audio"). Pure read; the discovery itself is a 5 s
+/// `--version` probe, never a synthesis.
+#[tauri::command]
+pub async fn probe_voice_stand() -> Result<crate::voice_stand::VoiceStandAvailability, String> {
+    Ok(crate::voice_stand::resolve_voice_stand())
+}
+
+/// Set the user-supplied external voice-engine path for the stand's locator
+/// chain (the frontend mirrors settings.tools.voiceEnginePath here on load +
+/// commit). Empty string clears it so the chain falls through to the
+/// sidecar-next-to-exe / system `$PATH`. Pure env write — no exec; the path
+/// is only probed with `--version` when the stand next resolves it (the same
+/// contract as `VM_FFMPEG_USER_PATH`).
+#[tauri::command]
+pub async fn set_voice_engine_user_path(path: String) -> Result<(), String> {
+    std::env::set_var(
+        "VM_VOICE_ENGINE_PATH",
+        path.trim().to_string(),
+    );
+    // Re-register so a path change takes effect immediately (idempotent: a
+    // missing block keeps the placeholder live; the engine registry is the
+    // seam the whole point of the modular stand).
+    crate::voice_stand::register_from_environment();
+    Ok(())
 }
 
 fn sanitize_id(s: &str) -> String {

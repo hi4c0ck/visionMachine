@@ -1,0 +1,4 @@
+{
+  "backend": "sine",
+  "_note": "Default dev backend: pure tone, zero deps, keeps the pipeline green. Swap to a real runtime WITHOUT rebuilding the app - see the Piper example below (replace this file). Unknown fields like _note are ignored."
+}
