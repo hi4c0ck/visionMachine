@@ -28,6 +28,7 @@ import { preflight, freeRamMB } from './health.mjs';
 import { statusHead, statusDetail, fmtMs, fmtGB } from './render.mjs';
 import { buildCommand, spawnBuild, killTree } from './spawn.mjs';
 import { stageFfmpegIfEnabled } from './fetch-ffmpeg.mjs';
+import { stageVoiceIfEnabled } from './stage-voice.mjs';
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
@@ -131,6 +132,20 @@ try {
   process.exit(1);
 }
 
+// ── Voice block staging (voice-variant / super-variant ship) ─────────────
+// When the `bundled-voice` cargo feature is requested, build + stage the
+// external vision-voice-engine block into src-tauri/binaries/ BEFORE the
+// build so Tauri's `bundle.externalBin` (tauri.voice/super conf) ships it.
+// No-op for the tiny variant. Same try/catch contract as ffmpeg: on failure
+// write a failed state record and exit cleanly.
+try {
+  await stageVoiceIfEnabled({ root, features, target: targetTriple });
+} catch (err) {
+  console.error(`✗ voice block staging failed: ${err.message}`);
+  state.write({ ...state.read(), status: 'failed', failReason: `voice staging: ${err.message}`, finishedAt: Date.now() });
+  process.exit(1);
+}
+
 // ── Log + state slot ─────────────────────────────────────────────────────────
 
 const stamp = new Date().toISOString().slice(0, 16).replace('T', '_').replace(':', '-');
@@ -210,8 +225,17 @@ const stateDir = path.join(root, 'build-state');
 // config override (deep-merged over tauri.conf.json) so the tiny variant's
 // base config stays sidecar-free (tauri-build hard-fails when an
 // externalBin entry has no staged binary).
-const bundledFfmpeg = features ? String(features).includes('bundled-ffmpeg') : false;
-const configOverride = bundledFfmpeg ? 'src-tauri/tauri.full.conf.json' : undefined;
+// Variant-specific Tauri config override (deep-merged over tauri.conf.json):
+// both sidecars -> super; ffmpeg only -> full; voice only -> voice; neither
+// -> the base config (tiny variant stays sidecar-free; tauri-build hard-fails
+// when an externalBin entry has no staged binary).
+const feat = features ? String(features) : '';
+const hasFfmpeg = feat.includes('bundled-ffmpeg');
+const hasVoice = feat.includes('bundled-voice');
+let configOverride;
+if (hasFfmpeg && hasVoice) configOverride = 'src-tauri/tauri.super.conf.json';
+else if (hasFfmpeg) configOverride = 'src-tauri/tauri.full.conf.json';
+else if (hasVoice) configOverride = 'src-tauri/tauri.voice.conf.json';
 const spec = buildCommand({
   jobs,
   noLto,

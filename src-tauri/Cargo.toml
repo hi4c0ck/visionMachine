@@ -40,6 +40,13 @@ default = []
 # the Tauri resource dir; the backend resolves it first in the ffmpeg locator.
 # Off by default (tiny variant = no binary, user-path/system only).
 bundled-ffmpeg = []
+# Voice-variant ship: stage + bundle the external vision-voice-engine block
+# sidecar next to the exe; the voice stand resolves it from the exe dir on
+# startup. Off by default (no block = voice lane stays on the silent
+# placeholder). Like bundled-ffmpeg this controls STAGING only — the
+# voice_stand cube is always compiled; a block already next to the exe is
+# picked up even by a tiny build.
+bundled-voice = []
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["winbase"] }
