@@ -82,6 +82,11 @@ pub struct SynthRequest<'a> {
     /// Where to write the produced clip (a real wav when the engine is wired;
     /// the caller falls back to a silent placeholder otherwise).
     pub out_path: &'a std::path::Path,
+    /// Optional INPUT audio (a recorded lane's wav / a prior TTS clip) to be
+    /// CONVERTED to the target model. `Some` = conversion path (audio in, audio
+    /// out); `None` = pure TTS (text in). This is what makes the same stand
+    /// carry the RVC-conversion route without a second bridge.
+    pub in_path: Option<&'a std::path::Path>,
 }
 
 /// The global engine registry. Empty by default -> the silent-placeholder
@@ -155,6 +160,12 @@ pub struct GenerateVoiceSampleInput {
     pub session_id: String,
     /// The voice-lane payload (text / profile / speed / pitch / mode).
     pub lane: VoiceLane,
+    /// CONVERSION path: the source audio to convert into the lane's target
+    /// voice (the recorded lane's `assetPath`, a prior TTS clip, …). When set
+    /// the engine reshapes THAT clip rather than synthesizing from `text` —
+    /// this is the RVC route. Absent = pure TTS.
+    #[serde(default)]
+    pub input_audio_path: Option<String>,
 }
 
 /// Result of `generate_voice_sample` ? where the produced wav landed so the
@@ -235,11 +246,26 @@ pub async fn generate_voice_sample(
         source: "lane".into(),
         engine: input.lane.engine.clone(),
     };
+    let in_path = match &input.input_audio_path {
+        Some(p) if !p.trim().is_empty() => {
+            let pp = std::path::PathBuf::from(p.trim());
+            if !pp.is_file() {
+                return Err(format!(
+                    "generate_voice_sample: inputAudioPath not found: {p}"
+                ));
+            }
+            Some(pp)
+        }
+        _ => None,
+    };
     let req = SynthRequest {
         text: input.lane.text.as_str(),
         speed: input.lane.speed,
         pitch_semitones: input.lane.pitch_semitones,
         out_path: &out_path,
+        // Conversion path: the recorded / source clip to reshape into the
+        // target voice (RVC route); `None` = pure TTS from text.
+        in_path: in_path.as_deref(),
     };
     let is_real = match pick_engine(&profile) {
         Some(engine) => engine

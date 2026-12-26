@@ -29,9 +29,11 @@
 //! Request (stdin, one JSON object):
 //! ```json
 //! {"text":"привет","speed":1.0,"pitchSemitones":0,"outPath":"C:\\…\\v-1.wav",
-//!  "profile":"rasskazhatel-ru","engine":"piper"}
+//!  "inPath":null,"profile":"rasskazhatel-ru","engine":"piper"}
 //! ```
-//! The block writes the wav to `outPath` itself; non-zero exit = hard error
+//! `inPath` is `null` for pure TTS; a source wav path for a CONVERSION
+//! request (RVC route — reshape `inPath` into the `profile`'s voice). The
+//! block writes the wav to `outPath` itself; non-zero exit = hard error
 //! (the note surfaces to the owner, no fake success).
 //!
 //! Swapping Piper → RVC → any other runtime = replacing the block's files;
@@ -196,12 +198,18 @@ pub struct VoiceStandEngine {
 
 /// Build the exact stdin payload the block expects. Pure — unit-testable and
 /// the single source of the protocol (owner reads this shape, not prose).
+///
+/// `inPath` mirrors `engine`: present (a path) when this is a CONVERSION
+/// request (audio in → audio out, the RVC route); `null` for pure TTS. A
+/// block author reads the `inPath` key to know whether to run a text synthesizer
+/// or a voice converter — the stand itself stays blind to which.
 pub fn build_engine_request(profile: &VoiceProfile, req: &SynthRequest<'_>) -> serde_json::Value {
     serde_json::json!({
         "text": req.text,
         "speed": req.speed,
         "pitchSemitones": req.pitch_semitones,
         "outPath": req.out_path.to_string_lossy(),
+        "inPath": req.in_path.map(|p| p.to_string_lossy().into_owned()),
         "profile": profile.id,
         "engine": profile.engine,
     })
@@ -350,14 +358,41 @@ mod tests {
             speed: 1.25,
             pitch_semitones: 2.0,
             out_path: Path::new("/tmp/v-1.wav"),
+            in_path: None,
         };
         let v = build_engine_request(&profile, &req);
         assert_eq!(v["text"], "привет");
         assert_eq!(v["speed"], 1.25);
         assert_eq!(v["pitchSemitones"], 2.0);
         assert_eq!(v["outPath"], "/tmp/v-1.wav");
+        assert!(v["inPath"].is_null()); // pure TTS: no input audio
         assert_eq!(v["profile"], "rasskazhatel-ru");
         assert_eq!(v["engine"], "piper");
+    }
+
+    /// A CONVERSION request carries `inPath` as a path (the RVC route: audio in
+    /// → audio out), whereas pure TTS carries `null` — the block keys its
+    /// text-vs-conversion branch on exactly this.
+    #[test]
+    fn engine_request_conversion_carries_in_path() {
+        let profile = VoiceProfile {
+            id: "rvc-voice-1".into(),
+            name: "RVC Voice 1".into(),
+            kind: "conversion".into(),
+            lang: "ru".into(),
+            source: "voice-bank".into(),
+            engine: Some("rvc".into()),
+        };
+        let req = SynthRequest {
+            text: "", // conversion: text unused, the source is the clip
+            speed: 1.0,
+            pitch_semitones: 0.0,
+            out_path: Path::new("out.wav"),
+            in_path: Some(Path::new("in.wav")),
+        };
+        let v = build_engine_request(&profile, &req);
+        assert_eq!(v["inPath"], "in.wav", "a conversion request must carry the source clip");
+        assert_eq!(v["engine"], "rvc");
     }
 
     /// A profile without a pinned engine serializes `engine: null` (the block
@@ -377,6 +412,7 @@ mod tests {
             speed: 1.0,
             pitch_semitones: 0.0,
             out_path: Path::new("out.wav"),
+            in_path: None,
         };
         let v = build_engine_request(&profile, &req);
         assert!(v["engine"].is_null());

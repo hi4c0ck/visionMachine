@@ -9,9 +9,11 @@
 //! - `vision-voice-engine --version`
 //!     Print one line: `vision-voice-engine 0.1.0 [backend:<name>]`, exit 0.
 //! - no args, one JSON object on stdin:
-//!     `{"text","speed","pitchSemitones","outPath","profile","engine"}`
+//!     `{"text","speed","pitchSemitones","outPath","inPath","profile","engine"}`
 //!   The block writes a 16-bit PCM mono wav to `outPath` and exits 0.
-//!   Any protocol/config error: exit 1 + a line on stderr.
+//!   `inPath` = `null` → pure TTS (synthesize from `text`); `inPath` = a
+//!   wav path → CONVERSION (reshape that clip into the target voice, RVC
+//!   route). Any protocol/config error: exit 1 + a line on stderr.
 //!
 //! ## Backends (modular slot, chosen by `block-dir/config.json`)
 //!
@@ -27,7 +29,8 @@
 //! {"backend":"cmd","command":"piper-rus",  // any external TTS/voice tool:
 //!  "args":["--model","m.onnx","--output","{out}","--text-file","{text}"]}
 //! ```
-//! `{cmd}` tokens: `{out}` wav path, `{text}` text (also written to
+//! `{cmd}` tokens: `{out}` wav path, `{in}` source wav (conversion, empty
+//! when absent), `{text}` text (also written to
 //! `VM_VOICE_TEXT_FILE`), `{speed}`, `{pitch}`, `{profile}`, `{engine}`.
 //! Exit status of the spawned tool IS the block's; stderr passes through.
 
@@ -52,6 +55,9 @@ struct SynthIn {
     #[serde(default)]
     pitch_semitones: f64,
     out_path: String,
+    /// CONVERSION source clip (RVC route). `None` = pure TTS from `text`.
+    #[serde(default)]
+    in_path: Option<String>,
     #[serde(default)]
     profile: String,
     #[serde(default)]
@@ -133,6 +139,7 @@ fn version_line() -> String {
 
 fn substitute(tok: &str, in_: &SynthIn, out: &Path) -> String {
     tok.replace("{out}", &out.to_string_lossy())
+        .replace("{in}", in_.in_path.as_deref().unwrap_or(""))
         .replace("{text}", &in_.text)
         .replace("{speed}", &in_.speed.to_string())
         .replace("{pitch}", &in_.pitch_semitones.to_string())
@@ -145,7 +152,20 @@ fn substitute(tok: &str, in_: &SynthIn, out: &Path) -> String {
 
 /// Dev/pipeline backend: a 22 kHz sine wav whose length follows the text
 /// (so timing/measurement flows through the graph realistically).
+/// CONVERSION pass-through: when `inPath` names a source clip, the clip is
+/// carried through the contract (16-bit mono PCM at the source rate) instead
+/// of beeping — proving audio-in → audio-out without a model. The real RVC
+/// tool (cmd backend, placed by the installer) replaces this with a real
+/// conversion; the stand and the app never change.
 fn synth_sine(in_: &SynthIn, out: &Path) -> Result<(), String> {
+    if let Some(src) = in_.in_path.as_deref() {
+        if !src.trim().is_empty() {
+            let (rate, mono) = read_wav_16_mono(Path::new(src))?;
+            write_wav_16_mono(out, rate, &mono)
+                .map_err(|e| format!("sine passthrough write: {e}"))?;
+            return Ok(());
+        }
+    }
     const RATE: u32 = 22_050;
     // ~50 ms per character of text, floored at 0.2 s so a short lane always
     // has a measurable span; the speed knob shortens the rendered clip.
@@ -189,6 +209,9 @@ fn synth_cmd(cfg: &BlockConfig, in_: &SynthIn, out: &Path) -> Result<(), String>
     cmd.env("VM_VOICE_OUT", out.as_os_str());
     cmd.env("VM_VOICE_SPEED", in_.speed.to_string());
     cmd.env("VM_VOICE_PITCH", in_.pitch_semitones.to_string());
+    // CONVERSION source clip (RVC route): the tool reshapes this clip into
+    // the target voice. Empty for a pure-TTS request.
+    cmd.env("VM_VOICE_IN", in_.in_path.as_deref().unwrap_or(""));
     let res = cmd
         .status()
         .map_err(|e| format!("spawn {NAME} cmd backend: {e}"))?;
@@ -231,6 +254,78 @@ fn write_wav_16_mono(path: &Path, rate: u32, samples: &[i16]) -> std::io::Result
     }
     std::fs::write(path, buf)?;
     Ok(())
+}
+
+/// Minimal 16-bit PCM mono wav reader (no crates): returns (rate, mono
+/// samples). Accepts 16-bit little-endian PCM; multi-channel mixes to mono.
+/// Anything else (float, 8-bit, non-PCM) is a hard error with a hint —
+/// the installer's RVC tools always hand us 16-bit PCM, so this covers the
+/// whole modular contract with std only.
+fn read_wav_16_mono(path: &Path) -> Result<(u32, Vec<i16>), String> {
+    let buf =
+        std::fs::read(path).map_err(|e| format!("read source wav {}: {e}", path.display()))?;
+    if buf.len() < 44 {
+        return Err(format!("{}: too small to be a wav ({} bytes)", path.display(), buf.len()));
+    }
+    let r32 = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let r16 = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+    if &buf[0..4] != b"RIFF" || &buf[8..12] != b"WAVE" {
+        return Err(format!("{}: not a RIFF/WAVE file", path.display()));
+    }
+    let mut i = 12usize;
+    let mut rate = 0u32;
+    let mut channels = 0u16;
+    let mut bits = 0u16;
+    let mut data_off = 0usize;
+    let mut data_len = 0usize;
+    while i + 8 <= buf.len() {
+        let cid = std::str::from_utf8(&buf[i..i + 4]).unwrap_or("");
+        let clen = r32(&buf, i + 4) as usize;
+        let cbody = i + 8;
+        match cid {
+            "fmt " => {
+                if cbody + 16 > buf.len() {
+                    break;
+                }
+                channels = r16(&buf, cbody + 2);
+                rate = r32(&buf, cbody + 4);
+                bits = r16(&buf, cbody + 14);
+            }
+            "data" => {
+                data_off = cbody;
+                data_len = clen.min(buf.len() - cbody);
+            }
+            _ => {}
+        }
+        if clen == 0 {
+            break;
+        }
+        i = cbody + clen + (clen & 1); // chunks are word-aligned
+    }
+    if rate == 0 || data_off == 0 {
+        return Err(format!("{}: missing fmt/data chunks", path.display()));
+    }
+    if bits != 16 {
+        return Err(format!(
+            "{}: this stand reads 16-bit PCM, the source is {bits}-bit (convert it first)",
+            path.display()
+        ));
+    }
+    let ch = if channels == 0 { 1 } else { channels as usize };
+    let frames = (data_len / 2) / ch;
+    if frames == 0 {
+        return Err(format!("{}: no decodable frames", path.display()));
+    }
+    let mut mono = Vec::with_capacity(frames);
+    for f in 0..frames {
+        let mut sum = 0i32;
+        for c in 0..ch {
+            let idx = data_off + (f * ch + c) * 2;
+            sum += i16::from_le_bytes([buf[idx], buf[idx + 1]]) as i32;
+        }
+        mono.push((sum / ch as i32) as i16);
+    }
+    Ok((rate, mono))
 }
 
 fn one() -> f64 {
