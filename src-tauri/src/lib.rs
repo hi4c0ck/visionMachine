@@ -369,13 +369,6 @@ pub fn run() {
 
     log::info!("[Setup] Starting Tauri app...");
 
-    // ── Modular voice stand (R7 voice) ─────────────────────────────
-    // Discover the EXTERNAL voice-engine sidecar (Piper/RVC runtime lives in
-    // its own process, outside the app binary) and register it with the
-    // pluggable seam. A missing block is logged, never fatal: the voice lane
-    // stays on the honest silent-placeholder path until a block is placed.
-    voice_stand::register_from_environment();
-
     tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -478,6 +471,17 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // ── Modular voice stand (R7 voice) ─────────────────────────
+            // Discover the EXTERNAL voice-engine sidecar (Piper/RVC runtime
+            // lives in its own process, outside the app binary) and register
+            // it with the pluggable seam. Lives in `.setup` — NOT before the
+            // builder — because the global logger is initialized INSIDE the
+            // builder chain; registering earlier would drop the discovery
+            // log lines into the no-op default logger. A missing block is
+            // logged, never fatal: the voice lane stays on the honest
+            // silent-placeholder path until a block is placed.
+            voice_stand::register_from_environment();
+
             // Populate the media-roots cache for the `media://` handler.
             // The handler is synchronous and must never block_on an async DB
             // lock (deadlock at startup). Roots are cached here and refreshed
