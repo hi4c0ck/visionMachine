@@ -1,0 +1,8 @@
+{
+  "_doc": "VisionMachine voice block - RVC conversion backend template. COPY this to config.json and fill in your tool + model, then restart the app. The app + stand never rebuild when you do.",
+  "_how": "Replace {out} with your tool's output-wav arg and {in} with the source-clip arg. The block also exports VM_VOICE_IN (source clip) / VM_VOICE_OUT (output wav) / VM_VOICE_SPEED / VM_VOICE_PITCH / VM_VOICE_PROFILE / VM_VOICE_ENGINE as env, so a wrapper script that ignores argv still works. The tool's exit code is the block's exit code.",
+  "backend": "cmd",
+  "command": "<path-to-your-rvc-tool>",
+  "args": ["--in", "{in}", "--out", "{out}", "--model", "<path-to-model-dir>", "--speed", "{speed}", "--pitch", "{pitch}", "--profile", "{profile}"],
+  "_note": "If your tool reads paths from env instead of argv, set args: [] and it will still receive VM_VOICE_IN / VM_VOICE_OUT / VM_VOICE_SPEED / VM_VOICE_PITCH / VM_VOICE_PROFILE / VM_VOICE_ENGINE."
+}

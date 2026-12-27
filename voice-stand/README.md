@@ -47,3 +47,21 @@ cargo build --release
 Place the binary next to `vision-machine.exe` (or set
 `VM_VOICE_ENGINE_PATH` in the app's settings), and the stand
 automatically picks it up on the next app startup.
+
+## Switching to a real RVC converter (no rebuild)
+
+The ship default is `voice-block/config.json` = `sine` (dev tone, keeps the
+pipeline green). To use a real conversion runtime, the owner's installer drops
+its tool + models into `voice-block/` and the owner copies the ready template:
+
+```
+copy voice-block\config.rvc.example.json voice-block\config.json
+# …then fill command + args (or env-only args) in config.json…
+```
+
+The template pre-wires the `cmd` backend with `{in}`/`{out}`/`{speed}`/`{pitch}`/
+`{profile}` argv placeholders AND the `VM_VOICE_IN`/`VM_VOICE_OUT`/… env pair, so
+either a flag-based tool or an env-reading script works. Restart the app; the
+stand re-probes the block with `--version` and the recorded-voice lane's
+“convert” button now reshapes the source clip through the real runtime.
+

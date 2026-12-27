@@ -246,6 +246,7 @@
 		voiceModalTab = 'text';
 		recording = false;
 		recAssetPath = '';
+		recTrackId = '';
 		recPreviewUrl = '';
 		voiceNote = '';
 		voiceModalOpen = true;
@@ -316,6 +317,9 @@
 	let mediaRec: MediaRecorder | null = null;
 	let recMime = $state('audio/webm');
 	let recAssetPath = $state('');
+	// The recorded lane added on save; lets the “convert” action re-point ITS
+	// assetPath at the RVC-converted wav (conversion route, vs the TTS route).
+	let recTrackId = $state('');
 	async function recToggle() {
 		if (recording) {
 			mediaRec?.stop();
@@ -375,6 +379,7 @@
 						];
 						commit();
 						decodePeaks(tracks[tracks.length - 1].id, res.assetPath);
+						recTrackId = tracks[tracks.length - 1].id; // capture for the convert action
 						voiceNote = '';
 					} catch (e) {
 						voiceNote = 'Запись не сохранилась: ' + String(e).replace(/^Error:/, '').slice(0, 120);
@@ -386,6 +391,43 @@
 			recording = true;
 		} catch {
 			voiceNote = 'Микрофон недоступен (нет разрешений/webview).';
+		}
+	}
+
+	// RVC conversion route: hand the just-saved recording to the engine as
+	// inputAudioPath so it is RESHAPED into the selected profile (audio in →
+	// audio out), then re-point the recorded lane's assetPath at the result.
+	// Honesty: with no RVC tool installed the block runs the dev pass-through
+	// (the source clip carried through, not yet actually converted) — the
+	// placeholder note surfaces so the owner knows it isn't real speech.
+	async function convertVoice() {
+		const sid = session?.id;
+		if (!sid || !recAssetPath) return;
+		try {
+			const res = await invoke<{ assetPath: string; isRealAudio: boolean; note: string }>(
+				'generate_voice_sample',
+				{
+					input: {
+						sessionId: sid,
+						lane: {
+							mode: 'recorded',
+							text: '',
+							profile: voiceProfile,
+							speed: voiceSpeed,
+							pitchSemitones: voicePitch,
+						},
+						inputAudioPath: recAssetPath,
+					},
+				},
+			);
+			if (recTrackId) {
+				patchTrack(recTrackId, { assetPath: res.assetPath });
+				void decodePeaks(recTrackId, res.assetPath);
+			}
+			recPreviewUrl = (await toMediaUrl(res.assetPath)) ?? recPreviewUrl;
+			voiceNote = res.isRealAudio ? '' : res.note;
+		} catch (e) {
+			voiceNote = String(e).replace(/^Error:/, '').slice(0, 160);
 		}
 	}
 	// Preview the just-saved recording in the modal (the "прослушать" step).
@@ -934,6 +976,16 @@
 			<div class="vm-preview">
 				<span class="vm-lbl">2 · Прослушать (запись сохранена в сессию)</span>
 				<audio controls src={recPreviewUrl} style="width:100%"></audio>
+			</div>
+			{/if}
+			{#if recAssetPath}
+			<!-- RVC route: the recording (audio in) is reshaped into the selected
+			     profile (audio out) by the external engine block, not re-synthesized.
+			     Until the owner drops a real RVC tool into the block's cmd backend, the
+			     block's dev pass-through carries the source clip through. -->
+			<div class="vm-convert">
+				<button class="go" onclick={convertVoice}>⇄ Конвертировать запись в профиль →</button>
+				<span class="muted" title="Conversion runs through the external vision-voice-engine block">RVC: аудио → аудио</span>
 			</div>
 			{/if}
 			{/if}
@@ -1541,6 +1593,8 @@
 	.vm-recbtn.recording { background: var(--accent-color); color: var(--bg-primary); }
 	.vm-preview { display: grid; gap: 6px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
 	.vm-preview audio { width: 100%; }
+	.vm-convert { display: grid; gap: 4px; grid-template-columns: auto 1fr; align-items: center; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+	.vm-convert .go { background: var(--accent-color); color: var(--bg-primary); border: 0; font: 600 13px var(--font-family); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
 	.vm-profiles { display: grid; gap: 6px; }
 	.vm-lbl { font-size: 11px; color: var(--text-secondary); }
 	.vm-picks { display: flex; flex-wrap: wrap; gap: 6px; }
