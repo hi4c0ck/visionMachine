@@ -1,4 +1,4 @@
-const APP_VERSION = '0.7.11';
+const APP_VERSION = '0.8.0-pre-alpha';
 
 // Footer / attribution copy. The repo lives at hi4c0ck/visionMachine and
 // the copyright holder is @HorizonesMachines (see NOTICE.md / LICENSE); the

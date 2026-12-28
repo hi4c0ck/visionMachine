@@ -131,6 +131,7 @@
 				<!-- D1: the source-range strip. Drag either edge grip; the
 				     readout below is live — no number entry on this surface. -->
 				<div class="cut-strip" role="group" aria-label={`Range ${r.pipe.name} (in ${rg.in}f, out ${rg.out}f)`}>
+					<i class="cut-strip-ticks" aria-hidden="true"></i>
 					<div class="cut-strip-fill" style="left:{rg.in / len * 100}%; width:{(rg.out - rg.in) / len * 100}%"></div>
 					<button
 						class="cut-grip"
@@ -160,7 +161,7 @@
 					></button>
 				</div>
 				<div class="cut-readout mono muted">
-					{rg.in}f – {rg.out}f / {len}f
+					{rg.in}f – {rg.out}f / {len}f · {((rg.out - rg.in) / fps).toFixed(2)}s
 				</div>
 			</div>
 			{#if i < rows.length - 1}
@@ -261,10 +262,24 @@
 		user-select: none;
 		overflow: visible;
 	}
+	/* The ruler: a light 10%-interval tick band under the fill — the same
+	   spatial reference a DAW timeline gives its trim handles. */
+	.cut-strip-ticks {
+		position: absolute;
+		inset: 0;
+		background:
+			repeating-linear-gradient(
+				90deg,
+				transparent 0 calc(10% - 1px),
+				var(--border) calc(10% - 1px) 10%
+			);
+		opacity: .5;
+		pointer-events: none;
+	}
 	.cut-strip-fill {
 		position: absolute;
-		top: 2px;
-		bottom: 2px;
+		top: 3px;
+		bottom: 3px;
 		border-radius: 3px;
 		background: color-mix(in srgb, var(--accent-color, #59b5ff) 18%, transparent);
 		border-left: 2px solid var(--accent-color, #59b5ff);

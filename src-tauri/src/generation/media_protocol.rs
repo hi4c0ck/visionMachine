@@ -298,6 +298,11 @@ fn thumb_sibling_original(path: &Path) -> Option<PathBuf> {
 }
 
 /// Content-Type for a media file, by (case-insensitive) extension.
+///
+/// Audio types matter: a saved voice recording (webm/m4a/ogg/wav) served as
+/// `application/octet-stream` cannot be decoded by the webview's cross-origin
+/// `<audio>`, which is why the "прослушать" preview looked dead even though
+/// the file was on disk.
 fn content_type_for(path: &Path) -> &'static str {
     match path
         .extension()
@@ -311,6 +316,17 @@ fn content_type_for(path: &Path) -> &'static str {
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
         Some("json") => "application/json",
+        // Audio — voice recordings / TTS output / imported sound lanes.
+        Some("wav") => "audio/wav",
+        Some("mp3") => "audio/mpeg",
+        Some("ogg") => "audio/ogg",
+        Some("opus") => "audio/opus",
+        Some("webm") => "audio/webm",
+        Some("m4a") => "audio/mp4",
+        Some("aac") => "audio/aac",
+        Some("flac") => "audio/flac",
+        Some("mpg") | Some("mpeg") => "video/mpeg",
+        Some("mov") => "video/quicktime",
         _ => "application/octet-stream",
     }
 }

@@ -67,6 +67,9 @@
 			voicePitch = 0;
 			voiceModalTab = 'text';
 			recording = false;
+			stopRecTimer();
+			stopLevelMeter();
+			recSeconds = 0;
 			recAssetPath = '';
 			recTrackId = '';
 			recPreviewUrl = '';
@@ -138,10 +141,80 @@
 	// The recorded lane added on save; lets the “convert” action re-point ITS
 	// assetPath at the RVC-converted wav (conversion route, vs the TTS route).
 	let recTrackId = $state('');
+	// Live recording feedback: elapsed seconds, driven by a 1 s interval so the
+	// owner sees the capture actually running (not a dead button).
+	let recSeconds = $state(0);
+	let recTimer: ReturnType<typeof setInterval> | null = null;
+
+	// Chunked base64. The old `btoa(String.fromCharCode(...wholeBuf))` spreads the
+	// ENTIRE byte buffer into a single call-argument list: on any real recording
+	// (multi-MB) that exceeds V8's argument-stack limit and the whole save throws
+	// (“запись не сохранилась”). 32k-char chunks stay under the limit and are
+	// safe for arbitrarily large recordings. Pure — no state.
+	function bufToB64(bytes: Uint8Array): string {
+		let bin = '';
+		const CH = 0x8000;
+		for (let i = 0; i < bytes.length; i += CH) {
+			bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH) as unknown as number[]);
+		}
+		return btoa(bin);
+	}
+	function stopRecTimer() {
+		if (recTimer) { clearInterval(recTimer); recTimer = null; }
+	}
+	const fmtRec = (s: number) =>
+		`${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+	// Live input level: an AnalyserNode on the mic track so the owner sees a
+	// moving meter while recording (the old UI gave no feedback that capture
+	// was actually running). Non-reactive handles; only `recLevel` is state.
+	let audioCtx: AudioContext | null = null;
+	let analyser: AnalyserNode | null = null;
+	let levelRaf = 0;
+	let recLevel = $state(0);
+	function startLevelMeter(stream: MediaStream) {
+		stopLevelMeter();
+		const AC =
+			window.AudioContext ??
+			(window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+		if (!AC) return;
+		audioCtx = new AC();
+		const src = audioCtx.createMediaStreamSource(stream);
+		analyser = audioCtx.createAnalyser();
+		analyser.fftSize = 256;
+		analyser.smoothingTimeConstant = 0.75;
+		src.connect(analyser);
+		const data = new Uint8Array(analyser.frequencyBinCount);
+		const tick = () => {
+			if (analyser) {
+				analyser.getByteTimeDomainData(data);
+				let peak = 0;
+				for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i] - 128) / 128);
+				recLevel = peak;
+			}
+			levelRaf = requestAnimationFrame(tick);
+		};
+		levelRaf = requestAnimationFrame(tick);
+	}
+	function stopLevelMeter() {
+		if (levelRaf) cancelAnimationFrame(levelRaf);
+		levelRaf = 0;
+		analyser = null;
+		if (audioCtx) { void audioCtx.close().catch(() => {}); audioCtx = null; }
+		recLevel = 0;
+	}
 	async function recToggle() {
 		if (recording) {
 			mediaRec?.stop();
 			recording = false;
+			stopRecTimer();
+			return;
+		}
+		// No capture API in this webview → say exactly that instead of a silent no-op
+		// (the old catch lumped every failure into one generic “microphone
+		// unavailable”, which hid both “permission denied” and “API missing”).
+		if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+			voiceNote = 'Recording is unavailable in this build (the webview exposes no getUserMedia/MediaRecorder).';
 			return;
 		}
 		try {
@@ -154,14 +227,16 @@
 			const chunks: BlobPart[] = [];
 			mediaRec.ondataavailable = (e) => chunks.push(e.data);
 			mediaRec.onstop = async () => {
+				stopRecTimer();
+				stopLevelMeter();
 				const blob = new Blob(chunks, { type: recMime });
 				const sid = session?.id;
+				stream.getTracks().forEach((t) => t.stop());
 				if (sid && blob.size > 0) {
 					try {
-						// Cap: a long recording would bloat the base64 payload; 60 MB
-						// of raw audio (≈ hours at 16-bit) is far beyond a voice line.
-						const buf = await blob.arrayBuffer();
-						const b64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
+						// Chunked base64 — the old `...new Uint8Array(buf)` spread
+						// overflowed the argument stack on real recordings.
+						const b64 = bufToB64(new Uint8Array(await blob.arrayBuffer()));
 						const res = await invoke<{ assetPath: string; bytes: number }>(
 							'save_voice_recording',
 							{
@@ -198,12 +273,16 @@
 						voiceNote = 'Запись не сохранилась: ' + String(e).replace(/^Error:/, '').slice(0, 120);
 					}
 				}
-				stream.getTracks().forEach((t) => t.stop());
 			};
-			mediaRec.start();
+			mediaRec.start(250); // timeslice: emit chunks while recording, not only on stop
+			recSeconds = 0;
 			recording = true;
-		} catch {
-			voiceNote = 'Микрофон недоступен (нет разрешений/webview).';
+			recTimer = setInterval(() => (recSeconds = recSeconds + 1), 1000);
+			startLevelMeter(stream);
+		} catch (e) {
+			stopRecTimer();
+			recording = false;
+			voiceNote = 'Микрофон недоступен: ' + String((e as Error)?.message ?? e).replace(/^Error:/, '').slice(0, 120);
 		}
 	}
 
@@ -280,8 +359,15 @@
 	{/if}
 	{#if voiceModalTab === 'rec'}
 	<div class="vm-rec">
-		<button class="vm-recbtn" class:recording onclick={recToggle}>{recording ? '⏹ Стоп' : '⏺ Записать'}</button>
-		<span class="muted">Голос с микрофона — конвертируем в выбранный профиль.</span>
+		<button class="vm-recbtn" class:recording onclick={recToggle}>
+				{recording ? '⏹ Стоп · ' + fmtRec(recSeconds) : '⏺ Записать'}
+			</button>
+		{#if recording}
+			<span class="vm-level" role="status" aria-label="Запись идёт — уровень с микрофона">
+				<i style="width:{Math.round(recLevel * 100)}%"></i>
+			</span>
+		{/if}
+		<span class="muted">Голос с микрофона ({recMime.replace('audio/', '')}) — конвертируем в выбранный профиль.</span>
 	</div>
 	{#if recPreviewUrl}
 	<!-- 2 · Прослушать: the saved recording, played back before it joins the
@@ -351,6 +437,8 @@
 	.vm-tabs button.on { background: var(--accent-soft, rgba(89, 181, 255, 0.16)); border-color: var(--accent-color); color: var(--text-primary); }
 	.vm-text { width: 100%; min-height: 84px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; color: var(--text-primary); font: 14px var(--font-family); padding: 10px; resize: vertical; }
 	.vm-rec { background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 14px; text-align: center; display: grid; gap: 8px; justify-items: center; }
+	.vm-level { display: block; width: 100%; height: 8px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+	.vm-level i { display: block; height: 100%; background: var(--accent-color, #59b5ff); opacity: .9; transition: width .08s linear; }
 	.vm-recbtn { font: 600 13px var(--font-family); background: #ef4444; color: #fff; border: 0; border-radius: 8px; padding: 9px 18px; cursor: pointer; }
 	.vm-recbtn.recording { background: var(--accent-color); color: var(--bg-primary); }
 	.vm-preview { display: grid; gap: 6px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
