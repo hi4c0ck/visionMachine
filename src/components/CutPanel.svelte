@@ -2,7 +2,8 @@
 	// Cut page (final-presets R7 rev2): interactable compose list over the
 	// existing compose engine. Ranges/transitions/gains/tracks are local
 	// editor state; rendering/persistence lands with the audio rework (C6).
-	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, FinalCutRange, SessionFinalCut, CompositionPreset } from '$types';
+	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, SessionFinalCut, CompositionPreset } from '$types';
+import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, transOf as transOfModel, CROSSFADE_F } from '$lib/cutStore';
 	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { invoke } from '@tauri-apps/api/core';
 	import { toMediaUrl } from '$lib/mediaUrl';
@@ -101,22 +102,6 @@
 	//    through the cut sidecar or the shared session object. The owner arranges
 	//    the sound-engineering settings on the "Sound / Mastering" panel; an
 	//    absent/legacy preset falls back to a production default (−14 LUFS).
-	function defaultPreset(): CompositionPreset {
-		return {
-			targetLufs: -14, truePeakDb: -1.5, lra: 11, normalizeEnabled: true,
-			busCompressEnabled: true, busThresholdDb: -20, busRatio: 2, busAttackMs: 30,
-			busReleaseMs: 250, busKneeDb: 6, busMakeupDb: 0,
-			limiterEnabled: true, limiterThresholdDb: -1.5,
-			laneHighpassHz: 40, laneLowShelfDb: 0, laneLowShelfHz: 80, laneMidDb: 0,
-			laneMidHz: 3000, laneMidQ: 1, laneHighShelfDb: 0, laneHighShelfHz: 12000,
-			stereoEnabled: true,
-			// DSP post-pass (Rust sample-domain; all off by default).
-			dspWaveshaperDrive: 0.0, dspDeEsserEnabled: false, dspDeEsserThresholdDb: -12,
-			dspDeEsserReleaseMs: 80, dspLimiterEnabled: false, dspLimiterWindowMs: 5,
-			dspLimiterGainSmoothing: 0.8, dspSidechainEnabled: false, dspSidechainAmountDb: 6,
-			dspSidechainThresholdDb: -6,
-		};
-	}
 	let preset = $state<CompositionPreset>(defaultPreset());
 	let presetSeedFor = $state<string | null>(null);
 	let presetTimer: ReturnType<typeof setTimeout> | undefined;
@@ -148,9 +133,8 @@
 		presetCommit();
 	}
 
-	const CROSSFADE_F = 12;
 	function rangeOf(p: PipeRow): { in: number; out: number } {
-		return ranges[p.id] ?? { in: 0, out: p.lengthFrames };
+		return rangeOfModel(ranges, p);
 	}
 	function setRange(id: string, len: number, edge: 'in' | 'out', raw: number) {
 		const cur = ranges[id] ?? { in: 0, out: len };
@@ -162,8 +146,7 @@
 		ranges = { ...ranges, [id]: next };
 		commit();
 	}
-	const transOf = (id: string): FinalCutTransition =>
-		transitions[id] ?? { pipeId: id, kind: 'match_cut', xfadeFrames: 0 };
+	const transOf = (id: string): FinalCutTransition => transOfModel(transitions, id);
 	function setTrans(id: string, value: FinalCutTransition['kind']) {
 		transitions = {
 			...transitions,
@@ -591,20 +574,7 @@
 	// effects). Shared by commit() (persist) and "Compose final" (send to the
 	// backend cut-graph).
 	function buildCut(): SessionFinalCut {
-		const rangesArr: FinalCutRange[] = rows.map((r) => {
-			const rg = rangeOf(r.pipe);
-			return { pipeId: r.pipe.id, in: rg.in, out: rg.out };
-		});
-		const transArr: FinalCutTransition[] = rows
-			.slice(0, Math.max(0, rows.length - 1))
-			.map((r) => transOf(r.pipe.id));
-		return {
-			ranges: rangesArr,
-			transitions: transArr,
-			originalGainDb: origGain,
-			includeOriginalAudio: includeOrigAudio,
-			tracks: tracks.map((t) => ({ ...t })),
-		};
+		return buildCutModel({ rows, ranges, transitions, origGain, includeOrigAudio, tracks, rangeOf, transOf });
 	}
 	function commit() {
 		const sid = session?.id;
