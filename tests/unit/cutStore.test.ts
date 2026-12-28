@@ -16,6 +16,8 @@ import {
 	nextSpans,
 	spanLabel,
 	nextSrcEdge,
+	nextRange,
+	nextTrans,
 	WAVE_W,
 	WAVE_H,
 } from '../../src/lib/cutStore';
@@ -202,5 +204,27 @@ describe('nextSrcEdge (in/out clamped, in < out)', () => {
 		expect(nextSrcEdge(t, 'out', Number.NaN, 10)).toEqual({ srcOutSec: 10 });
 		const whole: FinalCutTrack = { id: 'w', source: 'added', label: 'w', srcInSec: 0, srcOutSec: 0 };
 		expect(nextSrcEdge(whole, 'in', Number.NaN, null)).toEqual({ srcInSec: 0 });
+	});
+});
+
+describe('nextRange (pure in<out clamp)', () => {
+	it('in edge never reaches out (range stays non-empty)', () => {
+		expect(nextRange({ in: 0, out: 100 }, 240, 'in', 100)).toEqual({ in: 99, out: 100 });
+		expect(nextRange({ in: 0, out: 100 }, 240, 'in', -5)).toEqual({ in: 0, out: 100 });
+	});
+	it('out edge never goes below in+1 or past the pipe length', () => {
+		expect(nextRange({ in: 40, out: 100 }, 240, 'out', 40)).toEqual({ in: 40, out: 41 });
+		expect(nextRange({ in: 40, out: 100 }, 240, 'out', 999)).toEqual({ in: 40, out: 240 });
+	});
+	it('a non-finite raw falls back to the current edge', () => {
+		expect(nextRange({ in: 7, out: 50 }, 240, 'in', NaN)).toEqual({ in: 7, out: 50 });
+	});
+});
+
+describe('nextTrans (pure junction)', () => {
+	it('crossfade carries the fixed overlap, others are hard boundaries', () => {
+		expect(nextTrans('p1', 'crossfade')).toEqual({ pipeId: 'p1', kind: 'crossfade', xfadeFrames: CROSSFADE_F });
+		expect(nextTrans('p1', 'hard')).toEqual({ pipeId: 'p1', kind: 'hard', xfadeFrames: 0 });
+		expect(nextTrans('p1', 'match_cut')).toEqual({ pipeId: 'p1', kind: 'match_cut', xfadeFrames: 0 });
 	});
 });

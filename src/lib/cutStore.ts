@@ -262,3 +262,29 @@ export function transOf(
 ): FinalCutTransition {
 	return transitions[id] ?? { pipeId: id, kind: 'match_cut', xfadeFrames: 0 };
 }
+
+/** Pure clamp for a pipe source-range edge edit: `in` may never reach `out`
+ *  (the range stays non-empty, out > in) and `out` may never go below `in+1`
+ *  or past the pipe length. This is the exact invariant the editor used to
+ *  enforce by hand in `setRange` — factored out so it is unit-testable and
+ *  the slice components stay presentational. */
+export function nextRange(
+	cur: { in: number; out: number },
+	len: number,
+	edge: 'in' | 'out',
+	raw: number,
+): { in: number; out: number } {
+	const v = Number.isFinite(raw) ? Math.round(raw) : cur[edge];
+	return edge === 'in'
+		? { in: Math.min(Math.max(0, v), cur.out - 1), out: cur.out }
+		: { in: cur.in, out: Math.max(cur.in + 1, Math.min(len, v)) };
+}
+
+/** Pure next-transition for a junction: a crossfade carries the fixed
+ *  CROSSFADE_F overlap, every other kind is a hard boundary (0 frames). */
+export function nextTrans(
+	id: string,
+	value: FinalCutTransition['kind'],
+): FinalCutTransition {
+	return { pipeId: id, kind: value, xfadeFrames: value === 'crossfade' ? CROSSFADE_F : 0 };
+}
