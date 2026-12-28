@@ -29,6 +29,145 @@ export interface CutRow {
 	hasVideo: boolean;
 }
 
+// ── S2f: decoded waveform envelopes (pure) ───────────────────────────────────
+// The live `wave` state (trackId → WaveRec) stays in the component; these
+// builders are the pure half — they read a rec + the track's source range and
+// emit the SVG / label strings the template injects. No IO, no $state.
+
+/** One decoded amplitude envelope for a track (transient, re-derived from the
+ *  persisted assetPath on load). */
+export interface WaveRec {
+	peaks: number[];
+	duration: number;
+	err?: string;
+	loading: boolean;
+}
+
+/** Fixed envelope strip geometry (the .tk-wave-svg box). */
+export const WAVE_W = 260;
+export const WAVE_H = 34;
+
+/** Render the REAL decoded envelope as a bar-strip, with the selected source
+ *  range (srcInSec..srcOutSec) drawn as a highlighted window over it. A `0`
+ *  srcOutSec = whole file (no window). Bars are peak magnitudes 0..1, centred
+ *  on a midline like a classic DAW waveform. Pure: reads rec + the range.
+ *  No decoded envelope yet → a concrete state, never a fabricated curve. */
+export function waveSvgFor(
+	rec: WaveRec | undefined,
+	srcInSec?: number,
+	srcOutSec?: number,
+	W = WAVE_W,
+	H = WAVE_H,
+): string {
+	const mid = H / 2;
+	let body = '';
+	if (rec && rec.peaks.length) {
+		const bw = W / rec.peaks.length;
+		let bars = '';
+		for (let i = 0; i < rec.peaks.length; i++) {
+			const h = Math.max(1, rec.peaks[i] * (H - 4));
+			bars += `<rect x='${(i * bw).toFixed(2)}' y='${(mid - h / 2).toFixed(2)}' width='${(bw * 0.62).toFixed(2)}' height='${h.toFixed(2)}' rx='1'/>`;
+		}
+		body += `<g fill='var(--text-secondary,#a0a0b0)'>${bars}</g>`;
+		// Selected source-range window (only when a partial range is set).
+		const si = srcInSec ?? 0;
+		const so = srcOutSec ?? 0;
+		if (rec.duration > 0 && (si > 0 || so > 0)) {
+			const x0 = (si / rec.duration) * W;
+			const x1 = ((so > 0 ? so : rec.duration) / rec.duration) * W;
+			body += `<rect x='${x0.toFixed(2)}' y='0' width='${Math.max(1, x1 - x0).toFixed(2)}' height='${H}' fill='rgba(89,181,255,.16)' stroke='var(--accent-color)' stroke-width='1'/>`;
+		}
+	} else {
+		// No decoded envelope yet — a concrete state, never a fake curve.
+		const msg = rec?.err
+			? rec.err.length > 40
+				? rec.err.slice(0, 39) + '…'
+				: rec.err
+			: rec?.loading
+				? 'decoding…'
+				: 'no audio loaded';
+		// The SVG is injected via {@html} so scoped CSS can't reach it: carry
+		// the text colour inline instead of through a .wave-* class.
+		const fill = rec?.err ? 'var(--danger-color,#ff6b6b)' : 'var(--text-muted,#6b6b80)';
+		body += `<text x='2' y='${H - 5}' font-size='9' fill='${fill}'>${msg}</text>`;
+	}
+	return `<svg class='wave' width='${W}' height='${H}' viewBox='0 0 ${W} ${H}' preserveAspectRatio='none' aria-hidden='true'><line x1='0' y1='${mid}' x2='${W}' y2='${mid}' stroke='var(--border-light,#3a3a4a)' stroke-dasharray='2 3'/>${body}</svg>`;
+}
+
+/** A track's decoded source duration — the bound for the in/out range inputs.
+ *  Null when not decoded yet (the UI then shows the raw value, not a cap). */
+export function trackDuration(rec: WaveRec | undefined): number | null {
+	return rec && !rec.loading && rec.duration > 0 ? rec.duration : null;
+}
+
+// ── Lane → pieces mapping (spans) ───────────────────────────────────────────
+// 'whole film' = the lane rides the ENTIRE video; a pipe subset = one segment
+// ON EACH selected pipe's master window (backend asplit fan-out). Legacy
+// tracks (no spans) fall back to their single span field.
+
+/** Resolve the effective span list for a track (legacy fallback included). */
+export function spansOf(t: { spans?: string[]; span?: string }): string[] {
+	if (t.spans && t.spans.length) return t.spans;
+	return t.span && t.span !== 'whole' ? [t.span] : ['whole'];
+}
+
+/** The next span list after toggling `val`: selecting a piece drops 'whole'
+ *  (exclusive: whole = everything); dropping the last piece returns to
+ *  'whole'. Pure — the component applies the result through its patcher. */
+export function nextSpans(cur: string[], val: string): string[] {
+	if (val === 'whole') return ['whole'];
+	const pieces = cur.filter((s) => s !== 'whole');
+	const i = pieces.indexOf(val);
+	if (i >= 0) pieces.splice(i, 1);
+	else pieces.push(val);
+	return pieces.length ? pieces : ['whole'];
+}
+
+/** The human label for a span list ('whole film' or 'P1 + P3'); `pipeIds`
+ *  carries the session's pipe order for the P-numbering. */
+export function spanLabel(spans: string[], pipeIds: string[]): string {
+	if (spans.includes('whole') || spans.length === 0) return 'whole film';
+	return spans
+		.map((s) => {
+			const idx = pipeIds.indexOf(s);
+			return idx >= 0 ? `P${idx + 1}` : s;
+		})
+		.join(' + ');
+}
+
+/** The next source-edge value after an in/out edit, clamped to the file's
+ *  decoded duration (unbounded when none yet) and kept in < out. 0 out =
+ *  run to the file end. Pure — was the SetSrcEdge math that let unbounded
+ *  dead numbers in. */
+export function nextSrcEdge(
+	t: FinalCutTrack,
+	edge: 'in' | 'out',
+	raw: number,
+	ceil: number | null,
+): Partial<FinalCutTrack> | null {
+	const hi = ceil ?? Infinity;
+	let v = Number.isFinite(raw) ? raw : edge === 'in' ? (t.srcInSec ?? 0) : (t.srcOutSec ?? 0);
+	v = Math.max(0, Math.min(hi, v));
+	const patch: Partial<FinalCutTrack> = {};
+	if (edge === 'in') {
+		patch.srcInSec = Math.round(v * 10) / 10;
+		if ((t.srcOutSec ?? 0) > 0 && patch.srcInSec! >= t.srcOutSec!) {
+			patch.srcInSec = Math.max(0, Math.round((t.srcOutSec! - 0.1) * 10) / 10);
+		}
+	} else {
+		patch.srcOutSec = Math.round(v * 10) / 10;
+	}
+	return patch;
+}
+
+// ── Time formatting (pure) ──────────────────────────────────────────────────
+
+/** `m:ss` wall-clock for a seconds value (the cut-head / track placement
+ *  labels). Pure — was an inline arrow in the component. */
+export const fmtTime = (s: number): string =>
+	`${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+
 /** Crossfade overlap in frames (the 'crossfade' transition default). */
 export const CROSSFADE_F = 12;
 

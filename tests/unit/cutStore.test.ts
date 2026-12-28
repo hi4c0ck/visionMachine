@@ -10,6 +10,14 @@ import {
 	rangeOf,
 	transOf,
 	CROSSFADE_F,
+	waveSvgFor,
+	trackDuration,
+	spansOf,
+	nextSpans,
+	spanLabel,
+	nextSrcEdge,
+	WAVE_W,
+	WAVE_H,
 } from '../../src/lib/cutStore';
 import type { FinalCutTrack, PipeRow } from '../../src/types/app';
 
@@ -120,5 +128,79 @@ describe('buildCut', () => {
 			includeOriginalAudio: false,
 			tracks: [{ id: 't1', source: 'voice', label: 'voice' }],
 		});
+	});
+});
+
+describe('waveSvgFor (S2f envelope → SVG)', () => {
+	it('draws centred bars + the selected source-range window', () => {
+		const rec = { peaks: [0, 1, 0.5], duration: 6, loading: false };
+		const svg = waveSvgFor(rec, 1, 4);
+		expect(svg).toContain(`viewBox='0 0 ${WAVE_W} ${WAVE_H}'`);
+		// 3 bars (one per peak), mid-centred.
+		expect((svg.match(/<rect/g) ?? []).length).toBe(4); // 3 bars + 1 range window
+		// The range window x0 = (1/6)*W exactly.
+		expect(svg).toContain(`x='${((1 / 6) * WAVE_W).toFixed(2)}'`);
+	});
+
+	it('no envelope → honest "no audio loaded" text, never a fabricated curve', () => {
+		const svg = waveSvgFor(undefined);
+		expect(svg).toContain('no audio loaded');
+		expect(svg).not.toContain('<rect');
+	});
+
+	it('a decode error renders in the danger color + the truncated reason', () => {
+		const svg = waveSvgFor({ peaks: [], duration: 0, loading: false, err: 'x'.repeat(80) });
+		expect(svg).toContain('var(--danger-color');
+		expect(svg).toContain('…');
+	});
+
+	it('a loading rec shows "decoding…"', () => {
+		expect(waveSvgFor({ peaks: [], duration: 0, loading: true })).toContain('decoding…');
+	});
+});
+
+describe('trackDuration', () => {
+	it('returns the decoded duration only when settled + non-zero', () => {
+		expect(trackDuration({ peaks: [], duration: 12.5, loading: false })).toBe(12.5);
+		expect(trackDuration({ peaks: [], duration: 0, loading: true })).toBeNull();
+		expect(trackDuration(undefined)).toBeNull();
+	});
+});
+
+describe('spans mapping (lane → pieces)', () => {
+	it('spansOf falls back whole → legacy single span → "whole"', () => {
+		expect(spansOf({ spans: ['p1', 'p3'] })).toEqual(['p1', 'p3']);
+		expect(spansOf({ span: 'p2' })).toEqual(['p2']);
+		expect(spansOf({})).toEqual(['whole']);
+	});
+
+	it('nextSpans: selecting a piece drops whole; dropping the last piece returns to whole', () => {
+		expect(nextSpans(['whole'], 'p1')).toEqual(['p1']);
+		expect(nextSpans(['p1', 'p2'], 'p1')).toEqual(['p2']);
+		expect(nextSpans(['p1', 'p2'], 'p3')).toEqual(['p1', 'p2', 'p3']);
+		expect(nextSpans(['p1'], 'p1')).toEqual(['whole']);
+	});
+
+	it('spanLabel maps span ids to P-numbers via the session pipe order', () => {
+		expect(spanLabel(['whole'], ['p1', 'p2'])).toBe('whole film');
+		expect(spanLabel(['p1', 'p3'], ['p1', 'p2', 'p3'])).toBe('P1 + P3');
+	});
+});
+
+describe('nextSrcEdge (in/out clamped, in < out)', () => {
+	const t: FinalCutTrack = { id: 't', source: 'added', label: 'x', srcInSec: 0, srcOutSec: 10 };
+	it('clamps the value to the decoded duration', () => {
+		expect(nextSrcEdge(t, 'out', 40, 10)).toEqual({ srcOutSec: 10 });
+		expect(nextSrcEdge(t, 'in', -5, 10)).toEqual({ srcInSec: 0 });
+	});
+
+	it('keeps in < out: an in that crosses out is pulled back to out − 0.1', () => {
+		expect(nextSrcEdge(t, 'in', 10, 10)).toEqual({ srcInSec: 9.9 });
+	});
+
+	it('a non-finite raw value keeps the current edge (0 out stays 0 = whole file)', () => {
+		expect(nextSrcEdge(t, 'out', Number.NaN, 10)).toEqual({ srcOutSec: 10 });
+		const whole: FinalCutTrack = { id: 'w', source: 'added', label: 'w', srcInSec: 0, srcOutSec: 0 };
+		expect(nextSrcEdge(whole, 'in', Number.NaN, null)).toEqual({ srcInSec: 0 });
 	});
 });
