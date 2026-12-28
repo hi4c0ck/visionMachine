@@ -3,7 +3,7 @@
 	// existing compose engine. Ranges/transitions/gains/tracks are local
 	// editor state; rendering/persistence lands with the audio rework (C6).
 	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, SessionFinalCut, CompositionPreset } from '$types';
-import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, transOf as transOfModel, nextRange, nextTrans, CROSSFADE_F } from '$lib/cutStore';
+import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, transOf as transOfModel, nextRange, nextTrans, spansOf, nextSpans, nextSrcEdge, trackDuration, fmtTime, type WaveRec, CROSSFADE_F } from '$lib/cutStore';
 	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { invoke } from '@tauri-apps/api/core';
 	import { toMediaUrl } from '$lib/mediaUrl';
@@ -61,13 +61,7 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	// from the (persisted) assetPath on load, so a restart just re-decodes.
 	// err = a concrete reason the decode couldn't run (no ffmpeg / bad file),
 	// shown inline instead of a fabricated flat curve.
-	interface PeakCache {
-		peaks: number[];
-		duration: number;
-		err?: string;
-		loading: boolean;
-	}
-	let wave = $state<Record<string, PeakCache>>({});
+	let wave = $state<Record<string, WaveRec>>({});
 	function decodePeaks(trackId: string, assetPath: string, replace = true) {
 		if (!assetPath) return;
 		if (!replace && wave[trackId] && !wave[trackId].loading && !wave[trackId].err) return;
@@ -169,7 +163,6 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		Math.max(0, usedFrames.reduce((a: number, b: number) => a + b, 0) - overlapFrames)
 	);
 	const totalSec = $derived(totalFramesUse / fps);
-	const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 	function addTrack() {
 		const n = tracks.length + 1;
@@ -233,15 +226,8 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	function setSrcEdge(id: string, edge: 'in' | 'out', raw: number) {
 		const t = tracks.find((x) => x.id === id);
 		if (!t) return;
-		const ceil = durOf(t) ?? Infinity;
-		let v = Number.isFinite(raw) ? raw : (edge === 'in' ? (t.srcInSec ?? 0) : (t.srcOutSec ?? 0));
-		v = Math.max(0, Math.min(ceil, v));
-		const patch: Partial<FinalCutTrack> = {};
-		patch[edge === 'in' ? 'srcInSec' : 'srcOutSec'] = Math.round(v * 10) / 10;
-		if (edge === 'in' && (t.srcOutSec ?? 0) > 0 && patch.srcInSec! >= t.srcOutSec!) {
-			patch.srcInSec = Math.max(0, Math.round((t.srcOutSec! - 0.1) * 10) / 10);
-		}
-		patchTrack(id, patch);
+		const patch = nextSrcEdge(t, edge, raw, trackDuration(wave[id]));
+		if (patch) patchTrack(id, patch);
 	}
 
 	// Pick an audio file for an added track (source-range model: the file is
@@ -283,78 +269,14 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 			importErr = { ...importErr, [trackId]: String(e).replace(/^Error:\s*/, '').slice(0, 180) };
 		}
 	}
-	function spanLabel(spans: string[] | string): string {
-		const arr = Array.isArray(spans) ? spans : [spans];
-		if (arr.includes('whole') || arr.length === 0) return 'whole film';
-		return arr
-			.map((s) => {
-				const idx = rows.findIndex((r) => r.pipe.id === s);
-				return idx >= 0 ? `P${idx + 1}` : s;
-			})
-			.join(' + ');
-	}
 	// ── Lane → pieces mapping (spans): 'whole film' = the lane rides the ENTIRE
 	//    video; a pipe subset = one segment ON EACH selected pipe's master
-	//    window (backend asplit fan-out). Legacy tracks (no spans) fall back
-	//    to their single span field.
-	function spansOf(t: FinalCutTrack): string[] {
-		if (t.spans && t.spans.length) return t.spans;
-		return t.span && t.span !== 'whole' ? [t.span] : ['whole'];
-	}
+	//    window (backend asplit fan-out). The pure half (spansOf / nextSpans)
+	//    lives in the cutStore cube (slice C4); this wrapper applies it through
+	//    the track patcher.
 	function toggleSpan(t: FinalCutTrack, val: string) {
-		if (val === 'whole') {
-			patchTrack(t.id, { spans: ['whole'], span: 'whole' });
-			return;
-		}
-		// Selecting a piece drops 'whole' (they are exclusive: whole = everything).
-		const cur = spansOf(t).filter((s) => s !== 'whole');
-		const i = cur.indexOf(val);
-		if (i >= 0) cur.splice(i, 1);
-		else cur.push(val);
-		patchTrack(t.id, { spans: cur.length ? cur : ['whole'], span: cur[0] ?? 'whole' });
-	}
-
-	// ── S2f: render the REAL decoded envelope as a bar-strip, with the
-	//    selected source range (srcInSec..srcOutSec) drawn as a highlighted
-	//    window over it. A `0` srcOutSec = whole file (no window). Bars are
-	//    peak magnitudes 0..1, centred on a midline like a classic DAW
-	//    waveform. Pure: reads wave[trackId] + the track's range; no IO.
-	const WAVE_W = 260;
-	const WAVE_H = 34;
-	function waveSvg(t: FinalCutTrack): string {
-		const rec = wave[t.id];
-		const H = WAVE_H;
-		const mid = H / 2;
-		let body = '';
-		if (rec && rec.peaks.length) {
-			const bw = WAVE_W / rec.peaks.length;
-			let bars = '';
-			for (let i = 0; i < rec.peaks.length; i++) {
-				const h = Math.max(1, rec.peaks[i] * (H - 4));
-				bars += `<rect x='${(i * bw).toFixed(2)}' y='${(mid - h / 2).toFixed(2)}' width='${(bw * 0.62).toFixed(2)}' height='${h.toFixed(2)}' rx='1'/>`;
-			}
-			body += `<g fill='var(--text-secondary,#a0a0b0)'>${bars}</g>`;
-			// Selected source-range window (only when a partial range is set).
-			const si = t.srcInSec ?? 0;
-			const so = t.srcOutSec ?? 0;
-			if (rec.duration > 0 && (si > 0 || so > 0)) {
-				const x0 = (si / rec.duration) * WAVE_W;
-				const x1 = ((so > 0 ? so : rec.duration) / rec.duration) * WAVE_W;
-				body += `<rect x='${x0.toFixed(2)}' y='0' width='${Math.max(1, x1 - x0).toFixed(2)}' height='${H}' fill='rgba(89,181,255,.16)' stroke='var(--accent-color)' stroke-width='1'/>`;
-			}
-		} else {
-			// No decoded envelope yet — a concrete state, never a fake curve.
-			const msg = rec?.err
-				? rec.err.length > 40 ? rec.err.slice(0, 39) + '…' : rec.err
-				: rec?.loading
-					? 'decoding…'
-					: 'no audio loaded';
-			// The SVG is injected via {@html} so scoped CSS can't reach it: carry
-			// the text colour inline instead of through a .wave-* class.
-			const fill = rec?.err ? 'var(--danger-color,#ff6b6b)' : 'var(--text-muted,#6b6b80)';
-			body += `<text x='2' y='${H - 5}' font-size='9' fill='${fill}'>${msg}</text>`;
-		}
-		return `<svg class='wave' width='${WAVE_W}' height='${H}' viewBox='0 0 ${WAVE_W} ${H}' preserveAspectRatio='none' aria-hidden='true'><line x1='0' y1='${mid}' x2='${WAVE_W}' y2='${mid}' stroke='var(--border-light,#3a3a4a)' stroke-dasharray='2 3'/>${body}</svg>`;
+		const next = nextSpans(spansOf(t), val);
+		patchTrack(t.id, { spans: next, span: next[0] ?? 'whole' });
 	}
 
 	// ── Persist: the Cut is a SEPARATE session slice — its own
@@ -448,11 +370,6 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		};
 	});
 	const mediaOf = (id: string) => mediaUrls[id];
-	// A track's decoded source duration — the bound for the in/out range inputs.
-	const durOf = (t: FinalCutTrack): number | null => {
-		const w = wave[t.id];
-		return w && !w.loading && w.duration > 0 ? w.duration : null;
-	};
 </script>
 
 <div class="cut-panel">
