@@ -8,6 +8,7 @@
 	// utility classes this section uses (duplicated from CutPanel; a later
 	// slice may hoist them to a shared style module).
 	import type { CompositionPreset } from '$types';
+	import CutFader from './CutFader.svelte';
 
 	let {
 		preset,
@@ -33,14 +34,12 @@
 			<span>normalize</span>
 		</label>
 		<span class="mst-field">Target
-			<input class="cut-inp mono" type="number" min="-40" max="0" step="0.5" value={preset.targetLufs}
-				aria-label="Target LUFS" oninput={(e) => onPatch({ targetLufs: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">LUFS</span>
+			<CutFader label="" min={-40} max={0} step={0.5} value={preset.targetLufs}
+				unit=" LUFS" width={80} onValue={(v) => onPatch({ targetLufs: v })} />
 		</span>
 		<span class="mst-field">True-peak
-			<input class="cut-inp mono" type="number" min="-6" max="0" step="0.5" value={preset.truePeakDb}
-				aria-label="True-peak ceiling (dB)" oninput={(e) => onPatch({ truePeakDb: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">dB</span>
+			<CutFader label="" min={-6} max={0} step={0.5} value={preset.truePeakDb}
+				unit=" dB" width={80} onValue={(v) => onPatch({ truePeakDb: v })} />
 		</span>
 	</div>
 
@@ -53,28 +52,24 @@
 			<span>on</span>
 		</label>
 		<span class="mst-field" title="Compressor threshold (dB)">Thr
-			<input class="cut-inp mono" type="number" min="-60" max="0" step="1" value={preset.busThresholdDb}
-				aria-label="Compressor threshold (dB)" oninput={(e) => onPatch({ busThresholdDb: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">dB</span>
+			<CutFader label="" min={-60} max={0} step={1} value={preset.busThresholdDb}
+				unit="dB" width={72} onValue={(v) => onPatch({ busThresholdDb: v })} />
 		</span>
 		<span class="mst-field" title="Compressor ratio">Ratio
-			<input class="cut-inp mono" type="number" min="1" max="20" step="0.5" value={preset.busRatio}
-				aria-label="Compressor ratio" oninput={(e) => onPatch({ busRatio: Number((e.currentTarget as HTMLInputElement).value) })} />
+			<CutFader label="" min={1} max={20} step={0.5} value={preset.busRatio}
+				unit="" width={72} onValue={(v) => onPatch({ busRatio: v })} />
 		</span>
 		<span class="mst-field" title="Attack (ms)">Atk
-			<input class="cut-inp mono" type="number" min="1" max="2000" step="1" value={preset.busAttackMs}
-				aria-label="Compressor attack (ms)" oninput={(e) => onPatch({ busAttackMs: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">ms</span>
+			<CutFader label="" min={1} max={2000} step={1} value={preset.busAttackMs} log
+				unit="ms" width={72} onValue={(v) => onPatch({ busAttackMs: v })} />
 		</span>
 		<span class="mst-field" title="Release (ms)">Rel
-			<input class="cut-inp mono" type="number" min="1" max="9000" step="1" value={preset.busReleaseMs}
-				aria-label="Compressor release (ms)" oninput={(e) => onPatch({ busReleaseMs: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">ms</span>
+			<CutFader label="" min={1} max={9000} step={1} value={preset.busReleaseMs} log
+				unit="ms" width={72} onValue={(v) => onPatch({ busReleaseMs: v })} />
 		</span>
 		<span class="mst-field" title="Make-up gain (dB)">Makeup
-			<input class="cut-inp mono" type="number" min="-12" max="12" step="0.5" value={preset.busMakeupDb}
-				aria-label="Makeup gain (dB)" oninput={(e) => onPatch({ busMakeupDb: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">dB</span>
+			<CutFader label="" min={-12} max={12} step={0.5} value={preset.busMakeupDb}
+				unit="dB" width={72} onValue={(v) => onPatch({ busMakeupDb: v })} />
 		</span>
 	</div>
 
@@ -87,9 +82,8 @@
 			<span>on</span>
 		</label>
 		<span class="mst-field" title="True-peak limiter ceiling (dB)">Ceiling
-			<input class="cut-inp mono" type="number" min="-6" max="0" step="0.5" value={preset.limiterThresholdDb}
-				aria-label="Limiter ceiling (dB)" oninput={(e) => onPatch({ limiterThresholdDb: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">dB</span>
+			<CutFader label="" min={-6} max={0} step={0.5} value={preset.limiterThresholdDb}
+				unit="dB" width={80} onValue={(v) => onPatch({ limiterThresholdDb: v })} />
 		</span>
 	</div>
 
@@ -97,30 +91,24 @@
 	<div class="mst-row">
 		<span class="mst-name">Lane tone</span>
 		<span class="mst-field" title="High-pass cutoff (Hz) — removes rumble/DC from each added lane">HP
-			<input class="cut-inp mono" type="number" min="0" max="500" step="5" value={preset.laneHighpassHz}
-				aria-label="Lane high-pass (Hz)" oninput={(e) => onPatch({ laneHighpassHz: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">Hz</span>
+			<CutFader label="" min={0} max={500} step={5} value={preset.laneHighpassHz} log
+				unit="Hz" width={72} onValue={(v) => onPatch({ laneHighpassHz: v })} />
 		</span>
 		<span class="mst-field" title="Low shelf (bass control) — gain in dB">Bass
-			<input class="cut-inp mono" type="number" min="-12" max="12" step="0.5" value={preset.laneLowShelfDb}
-				aria-label="Lane low-shelf gain (dB)" oninput={(e) => onPatch({ laneLowShelfDb: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">dB @</span>
-			<input class="cut-inp mono" type="number" min="20" max="500" step="5" value={preset.laneLowShelfHz}
-				aria-label="Lane low-shelf frequency (Hz)" oninput={(e) => onPatch({ laneLowShelfHz: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">Hz</span>
+			<CutFader label="" min={-12} max={12} step={0.5} value={preset.laneLowShelfDb}
+				unit="dB" width={56} onValue={(v) => onPatch({ laneLowShelfDb: v })} />
+			<CutFader label="@" min={20} max={500} step={5} value={preset.laneLowShelfHz} log
+				unit="Hz" width={56} onValue={(v) => onPatch({ laneLowShelfHz: v })} />
 		</span>
 		<span class="mst-field" title="Presence / mid peak — gain in dB">Mid
-			<input class="cut-inp mono" type="number" min="-12" max="12" step="0.5" value={preset.laneMidDb}
-				aria-label="Lane mid gain (dB)" oninput={(e) => onPatch({ laneMidDb: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">dB @</span>
-			<input class="cut-inp mono" type="number" min="100" max="8000" step="50" value={preset.laneMidHz}
-				aria-label="Lane mid frequency (Hz)" oninput={(e) => onPatch({ laneMidHz: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">Hz</span>
+			<CutFader label="" min={-12} max={12} step={0.5} value={preset.laneMidDb}
+				unit="dB" width={56} onValue={(v) => onPatch({ laneMidDb: v })} />
+			<CutFader label="@" min={100} max={8000} step={50} value={preset.laneMidHz} log
+				unit="Hz" width={56} onValue={(v) => onPatch({ laneMidHz: v })} />
 		</span>
 		<span class="mst-field" title="High shelf (air / top) — gain in dB">Air
-			<input class="cut-inp mono" type="number" min="-12" max="12" step="0.5" value={preset.laneHighShelfDb}
-				aria-label="Lane high-shelf gain (dB)" oninput={(e) => onPatch({ laneHighShelfDb: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">dB</span>
+			<CutFader label="" min={-12} max={12} step={0.5} value={preset.laneHighShelfDb}
+				unit="dB" width={56} onValue={(v) => onPatch({ laneHighShelfDb: v })} />
 		</span>
 	</div>
 
@@ -144,9 +132,8 @@
 			<span>shaper</span>
 		</label>
 		<span class="mst-field" title="Wave-shaper drive (0..1; 0 = off)">Drive
-			<input class="cut-inp mono" type="range" min="0" max="1" step="0.05" value={preset.dspWaveshaperDrive ?? 0}
-				aria-label="Wave-shaper drive" oninput={(e) => onPatch({ dspWaveshaperDrive: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">{(preset.dspWaveshaperDrive ?? 0).toFixed(2)}</span>
+			<CutFader label="" min={0} max={1} step={0.05} value={preset.dspWaveshaperDrive ?? 0}
+				unit="" width={72} onValue={(v) => onPatch({ dspWaveshaperDrive: v })} />
 		</span>
 		<label class="mst-toggle" title="De-esser: tames sibilant 'ss' transients">
 			<input type="checkbox" checked={!!preset.dspDeEsserEnabled}
@@ -154,14 +141,12 @@
 			<span>de-esser</span>
 		</label>
 		<span class="mst-field" title="De-esser threshold (dB) — transients above this are tamed">DeThr
-			<input class="cut-inp mono" type="number" min="-40" max="0" step="1" value={preset.dspDeEsserThresholdDb ?? -12}
-				aria-label="De-esser threshold (dB)" oninput={(e) => onPatch({ dspDeEsserThresholdDb: Number((e.currentTarget as HTMLInputElement).value), dspDeEsserEnabled: true })} />
-			<span class="mono muted">dB</span>
+			<CutFader label="" min={-40} max={0} step={1} value={preset.dspDeEsserThresholdDb ?? -12}
+				unit="dB" width={64} onValue={(v) => onPatch({ dspDeEsserThresholdDb: v, dspDeEsserEnabled: true })} />
 		</span>
 		<span class="mst-field" title="De-esser release (ms)">Rel
-			<input class="cut-inp mono" type="number" min="10" max="500" step="5" value={preset.dspDeEsserReleaseMs ?? 80}
-				aria-label="De-esser release (ms)" oninput={(e) => onPatch({ dspDeEsserReleaseMs: Number((e.currentTarget as HTMLInputElement).value) })} />
-			<span class="mono muted">ms</span>
+			<CutFader label="" min={10} max={500} step={5} value={preset.dspDeEsserReleaseMs ?? 80}
+				unit="ms" width={64} onValue={(v) => onPatch({ dspDeEsserReleaseMs: v })} />
 		</span>
 		<label class="mst-toggle" title="Rust look-ahead true-peak limiter (smoother than ffmpeg's hard clipper)">
 			<input type="checkbox" checked={!!preset.dspLimiterEnabled}
@@ -169,14 +154,12 @@
 			<span>limiter</span>
 		</label>
 		<span class="mst-field" title="Look-ahead window (ms)">Win
-			<input class="cut-inp mono" type="number" min="1" max="50" step="0.5" value={preset.dspLimiterWindowMs ?? 5}
-				aria-label="DSP limiter look-ahead window (ms)" oninput={(e) => onPatch({ dspLimiterWindowMs: Number((e.currentTarget as HTMLInputElement).value), dspLimiterEnabled: true })} />
-			<span class="mono muted">ms</span>
+			<CutFader label="" min={1} max={50} step={0.5} value={preset.dspLimiterWindowMs ?? 5}
+				unit="ms" width={64} onValue={(v) => onPatch({ dspLimiterWindowMs: v, dspLimiterEnabled: true })} />
 		</span>
 		<span class="mst-field" title="Gain smoothing (0..1; higher = less pump)">Smooth
-			<input class="cut-inp mono" type="range" min="0" max="1" step="0.05" value={preset.dspLimiterGainSmoothing ?? 0.8}
-				aria-label="DSP limiter gain smoothing" oninput={(e) => onPatch({ dspLimiterGainSmoothing: Number((e.currentTarget as HTMLInputElement).value), dspLimiterEnabled: true })} />
-			<span class="mono muted">{(preset.dspLimiterGainSmoothing ?? 0.8).toFixed(2)}</span>
+			<CutFader label="" min={0} max={1} step={0.05} value={preset.dspLimiterGainSmoothing ?? 0.8}
+				unit="" width={72} onValue={(v) => onPatch({ dspLimiterGainSmoothing: v, dspLimiterEnabled: true })} />
 		</span>
 		<label class="mst-toggle" title="Sidechain duck: a control track ducks the main mix (vocals over music). Wired once a vocal lane exists.">
 			<input type="checkbox" checked={!!preset.dspSidechainEnabled}
@@ -184,14 +167,12 @@
 			<span>sidechain</span>
 		</label>
 		<span class="mst-field" title="Sidechain duck depth (dB)">Amt
-			<input class="cut-inp mono" type="number" min="1" max="30" step="1" value={preset.dspSidechainAmountDb ?? 6}
-				aria-label="Sidechain amount (dB)" oninput={(e) => onPatch({ dspSidechainAmountDb: Number((e.currentTarget as HTMLInputElement).value), dspSidechainEnabled: true })} />
-			<span class="mono muted">dB</span>
+			<CutFader label="" min={1} max={30} step={1} value={preset.dspSidechainAmountDb ?? 6}
+				unit="dB" width={64} onValue={(v) => onPatch({ dspSidechainAmountDb: v, dspSidechainEnabled: true })} />
 		</span>
 		<span class="mst-field" title="Sidechain threshold (dB)">Thr
-			<input class="cut-inp mono" type="number" min="-40" max="0" step="1" value={preset.dspSidechainThresholdDb ?? -6}
-				aria-label="Sidechain threshold (dB)" oninput={(e) => onPatch({ dspSidechainThresholdDb: Number((e.currentTarget as HTMLInputElement).value), dspSidechainEnabled: true })} />
-			<span class="mono muted">dB</span>
+			<CutFader label="" min={-40} max={0} step={1} value={preset.dspSidechainThresholdDb ?? -6}
+				unit="dB" width={64} onValue={(v) => onPatch({ dspSidechainThresholdDb: v, dspSidechainEnabled: true })} />
 		</span>
 		<span class="mono muted mst-note">DSP runs in Rust on the raw mix, after the ffmpeg graph</span>
 	</div>
@@ -239,7 +220,6 @@
 		font-size: 10.5px;
 		color: var(--text-muted);
 	}
-	.mst-field .cut-inp { width: 54px; }
 	.mst-note { font-size: 9.5px; margin-left: auto; }
 
 	/* ── Shared utilities this section consumes (duplicated from CutPanel; a
@@ -253,15 +233,6 @@
 		font-weight: 700;
 		flex-wrap: wrap;
 		gap: 6px;
-	}
-	.cut-inp {
-		width: 62px;
-		background: var(--bg-tertiary);
-		border: 1px solid var(--border);
-		border-radius: 4px;
-		padding: 3px 7px;
-		color: var(--text-primary);
-		font-size: 11px;
 	}
 	.mono { font-family: var(--font-mono, monospace); }
 	.muted { color: var(--text-muted); }

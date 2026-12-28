@@ -3,6 +3,10 @@
 	// Presentational: reads rows/fps/ranges through props, reports edits back.
 	// The media thumbs are resolved by the parent (mediaOf) and passed in, since
 	// the media:// url cache lives on the parent session.
+	// D1 — interaction rework: the range number inputs are gone. Each pipe is
+	// a strip with two draggable edge grips (the pipe-timeline grip mechanic);
+	// numbers show only as live readouts. Transitions are tri-state chips
+	// (click cycles the kind match_cut → hard → crossfade).
 	import type { PipeRow, FinalCutTransition } from '$types';
 	import type { CutRow } from '$lib/cutStore';
 	import { CROSSFADE_F } from '$lib/cutStore';
@@ -29,6 +33,59 @@
 		onSetRange: (id: string, len: number, edge: 'in' | 'out', raw: number) => void;
 		onSetTrans: (id: string, value: FinalCutTransition['kind']) => void;
 	}>();
+
+	// ── Direct manipulation: drag a strip edge grip. The parent clamps through
+	//    nextRange (in ≤ out−1, 0 ≤ out ≤ len), so the grip can never produce
+	//    an empty range. Snap = whole frame; keyboard nudges ±8f, Shift ±1f.
+	function stripDown(e: PointerEvent, p: PipeRow, edge: 'in' | 'out') {
+		e.stopPropagation();
+		e.preventDefault();
+		const el = e.currentTarget as HTMLElement;
+		const strip = el.parentElement as HTMLElement;
+		if (!strip) return;
+		const rect = strip.getBoundingClientRect();
+		if (rect.width <= 0) return;
+		const len = p.lengthFrames;
+		const move = (ev: PointerEvent) => {
+			const raw = Math.max(0, Math.min(len, Math.round(((ev.clientX - rect.left) / rect.width) * len)));
+			onSetRange(p.id, len, edge, raw);
+		};
+		const up = () => {
+			el.removeEventListener('pointermove', move);
+			el.removeEventListener('pointerup', up);
+			el.removeEventListener('pointercancel', up);
+		};
+		el.setPointerCapture(e.pointerId);
+		el.addEventListener('pointermove', move);
+		el.addEventListener('pointerup', up);
+		el.addEventListener('pointercancel', up);
+	}
+	function gripKey(e: KeyboardEvent, p: PipeRow, edge: 'in' | 'out') {
+		const s = e.shiftKey ? 1 : 8;
+		let d = 0;
+		if (e.key === 'ArrowRight' || e.key === 'ArrowUp') d = s;
+		else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') d = -s;
+		else return;
+		e.preventDefault();
+		e.stopPropagation();
+		const rg = rangeOf(p);
+		const raw = edge === 'in' ? rg.in + d : rg.out + d;
+		onSetRange(p.id, p.lengthFrames, edge, raw);
+	}
+
+	// ── Transition kind chips (click = set; the kind cycles match_cut →
+	//    hard → crossfade → match_cut on repeat). The xfade overlap width,
+	//    when the junction is a crossfade, is its own fader.
+	const KINDS: FinalCutTransition['kind'][] = ['match_cut', 'hard', 'crossfade'];
+	const KIND_LBL: Record<FinalCutTransition['kind'], string> = {
+		match_cut: 'match',
+		hard: 'hard',
+		crossfade: `xfade −${CROSSFADE_F}f`,
+	};
+	function cycleKind(k: FinalCutTransition['kind']): FinalCutTransition['kind'] {
+		const i = KINDS.indexOf(k);
+		return KINDS[(i + 1) % KINDS.length];
+	}
 </script>
 
 {#if rows.length === 0}
@@ -36,6 +93,7 @@
 {:else}
 	{#each rows as r, i (r.pipe.id)}
 		{@const rg = rangeOf(r.pipe)}
+		{@const len = r.pipe.lengthFrames}
 		<div
 			class="cut-row"
 			class:sel={i === selectedIdx}
@@ -71,51 +129,55 @@
 						<span class="cut-status muted">○ draft</span>
 					{/if}
 				</div>
-				<div class="cut-range mono muted">
-					range
-					<input
-						class="cut-inp mono"
-						type="number"
-						min="0"
-						max={r.pipe.lengthFrames}
-						value={rg.in}
-						title="In frame"
-						onclick={(e) => e.stopPropagation()}
-						onchange={(e) =>
-							onSetRange(r.pipe.id, r.pipe.lengthFrames, 'in', Number((e.currentTarget as HTMLInputElement).value))}
-					/>f –
-					<input
-						class="cut-inp mono"
-						type="number"
-						min="0"
-						max={r.pipe.lengthFrames}
-						value={rg.out}
-						title="Out frame"
-						onclick={(e) => e.stopPropagation()}
-						onchange={(e) =>
-							onSetRange(r.pipe.id, r.pipe.lengthFrames, 'out', Number((e.currentTarget as HTMLInputElement).value))}
-					/>f
-					<span>of {r.pipe.lengthFrames}f</span>
+				<!-- D1: the source-range strip. Drag either edge grip; the
+				     readout below is live — no number entry on this surface. -->
+				<div class="cut-strip" role="group" aria-label={`Range ${r.pipe.name} (in ${rg.in}f, out ${rg.out}f)`}>
+					<div class="cut-strip-fill" style="left:{rg.in / len * 100}%; width:{(rg.out - rg.in) / len * 100}%"></div>
+					<button
+						class="cut-grip"
+						role="slider"
+						tabindex="0"
+						aria-label={`Край IN — ${r.pipe.name}`}
+						aria-valuemin={0}
+						aria-valuemax={len}
+						aria-valuenow={rg.in}
+						aria-valuetext={rg.in + 'f'}
+						style="left:calc({rg.in / len * 100}% - 6px)"
+						onpointerdown={(e) => stripDown(e, r.pipe, 'in')}
+						onkeydown={(e) => gripKey(e, r.pipe, 'in')}
+					></button>
+					<button
+						class="cut-grip"
+						role="slider"
+						tabindex="0"
+						aria-label={`Край OUT — ${r.pipe.name}`}
+						aria-valuemin={0}
+						aria-valuemax={len}
+						aria-valuenow={rg.out}
+						aria-valuetext={rg.out + 'f'}
+						style="left:calc({rg.out / len * 100}% - 6px)"
+						onpointerdown={(e) => stripDown(e, r.pipe, 'out')}
+						onkeydown={(e) => gripKey(e, r.pipe, 'out')}
+					></button>
+				</div>
+				<div class="cut-readout mono muted">
+					{rg.in}f – {rg.out}f / {len}f
 				</div>
 			</div>
 			{#if i < rows.length - 1}
-				<label class="cut-trans">
-					→
-					<select
-						value={transOf(r.pipe.id).kind}
-						onclick={(e) => e.stopPropagation()}
-						onchange={(e) =>
-							onSetTrans(
-								r.pipe.id,
-								e.currentTarget.value as FinalCutTransition['kind'],
-							)}
-						title="Transition into the next pipe — from the boundary chip; the crossfade feeds the S3 xfade graph"
-					>
-						<option value="match_cut">match_cut</option>
-						<option value="hard">hard cut</option>
-						<option value="crossfade">crossfade −{CROSSFADE_F}f</option>
-					</select>
-				</label>
+				<div class="cut-trans">
+					<span class="cut-trans-k mono muted" title="Transition into the next pipe; crossfade feeds the S3 xfade graph">→</span>
+					<div class="cut-chips" role="group" aria-label="Transition into the next pipe">
+						{#each KINDS as k (k)}
+							<button
+								class="cut-chip"
+								class:active={transOf(r.pipe.id).kind === k}
+								title={`Transition ${KIND_LBL[k]}`}
+								onclick={(e) => { e.stopPropagation(); onSetTrans(r.pipe.id, k); }}
+							>{KIND_LBL[k]}</button>
+						{/each}
+					</div>
+				</div>
 			{/if}
 		</div>
 	{/each}
@@ -189,40 +251,96 @@
 	}
 	.cut-status { font-size: 10.5px; color: var(--text-secondary); }
 	.cut-status.done { color: var(--success-color, #4ade80); }
-	.cut-range {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		flex-wrap: wrap;
-		font-size: 10.5px;
-		margin-top: 7px;
-	}
-	.cut-inp {
-		width: 62px;
-		background: var(--bg-tertiary);
+	/* ── D1: the source-range strip + edge grips ── */
+	.cut-strip {
+		position: relative;
+		height: 24px;
+		margin-top: 8px;
+		background: var(--bg-elevated);
 		border: 1px solid var(--border);
-		border-radius: 4px;
-		padding: 3px 7px;
-		color: var(--text-primary);
-		font-size: 11px;
+		border-radius: 5px;
+		user-select: none;
+		overflow: visible;
 	}
+	.cut-strip-fill {
+		position: absolute;
+		top: 2px;
+		bottom: 2px;
+		border-radius: 3px;
+		background: color-mix(in srgb, var(--accent-color, #59b5ff) 18%, transparent);
+		border-left: 2px solid var(--accent-color, #59b5ff);
+		border-right: 2px solid var(--accent-color, #59b5ff);
+		pointer-events: none;
+	}
+	.cut-grip {
+		position: absolute;
+		top: -3px;
+		width: 12px;
+		height: 30px;
+		padding: 0;
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border-light);
+		border-radius: 4px;
+		cursor: ew-resize;
+		opacity: .6;
+		transition: opacity .12s ease;
+	}
+	.cut-grip::after {
+		content: '';
+		position: absolute;
+		left: 5px;
+		top: 7px;
+		bottom: 7px;
+		width: 2px;
+		background: var(--accent-color, #59b5ff);
+		opacity: .7;
+		border-radius: 1px;
+	}
+	.cut-grip:hover,
+	.cut-grip:focus-visible,
+	.cut-grip:active { opacity: 1; border-color: var(--accent-color, #59b5ff); }
+	.cut-readout {
+		display: block;
+		font-size: 10px;
+		margin-top: 4px;
+	}
+	/* ── D1: transition chips + xfade width ── */
 	.cut-trans {
 		display: flex;
-		align-items: center;
+		flex-direction: column;
+		align-items: flex-end;
 		gap: 6px;
-		font-size: 11px;
-		color: var(--text-muted);
 		flex: none;
+		user-select: none;
 	}
-	.cut-trans select {
-		font: inherit;
+	.cut-trans-k {
 		font-size: 11px;
+	}
+	.cut-chips {
+		display: flex;
+		gap: 4px;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+	.cut-chip {
+		font: inherit;
+		font-size: 10px;
 		color: var(--text-secondary);
 		background: var(--bg-tertiary);
 		border: 1px solid var(--border);
-		border-radius: 6px;
-		padding: 4px 7px;
+		border-radius: 10px;
+		padding: 2px 9px;
+		cursor: pointer;
+	}
+	.cut-chip:hover { color: var(--text-primary); border-color: var(--border-light); }
+	.cut-chip.active {
+		color: var(--accent-color, #59b5ff);
+		border-color: var(--accent-color, #59b5ff);
+		background: var(--accent-soft, rgba(89, 181, 255, 0.14));
+		font-weight: 700;
 	}
 	@media (max-width: 900px) {
 		.cut-thumb { width: 72px; height: 44px; }
-	}</style>
+		.cut-trans { flex-direction: row; align-items: center; }
+	}
+</style>

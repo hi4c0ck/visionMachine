@@ -18,6 +18,7 @@
 		type CutRow,
 		type WaveRec,
 	} from '$lib/cutStore';
+	import CutFader from './CutFader.svelte';
 
 	let {
 		rows,
@@ -58,6 +59,52 @@
 	// Pipe ids in session order — the span-label P-numbering reference. Derived
 	// (re-runs on rows change), not a one-shot initial-value capture.
 	const pipeIds = $derived(rows.map((r: CutRow) => r.pipe.id));
+
+	// Fade faders cap at the decoded source duration when known, else 4 s.
+	function fadeCap(t: FinalCutTrack): number {
+		return trackDuration(wave[t.id]) ?? 4;
+	}
+
+	// ── D2: waveform trim grips. The decoded duration bounds the drag; the
+	//    parent clamps through nextSrcEdge (in < out, 0 out = whole file), so
+	//    a grip can never produce an invalid range. No number entry here —
+	//    the readout below the wave is live. Whole-frame… no: whole-0.1s snap.
+	function trimDown(e: PointerEvent, t: FinalCutTrack, edge: 'in' | 'out') {
+		const dur = trackDuration(wave[t.id]);
+		if (dur == null) return; // not decoded yet — the grips render disabled
+		e.preventDefault();
+		const el = e.currentTarget as HTMLElement;
+		const wrap = el.closest('.tk-wave-box') as HTMLElement | null;
+		if (!wrap) return;
+		const rect = wrap.getBoundingClientRect();
+		if (rect.width <= 0) return;
+		const move = (ev: PointerEvent) => {
+			const pct = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+			onSetSrcEdge(t.id, edge, Math.round(pct * dur * 10) / 10);
+		};
+		const up = () => {
+			el.removeEventListener('pointermove', move);
+			el.removeEventListener('pointerup', up);
+			el.removeEventListener('pointercancel', up);
+		};
+		el.setPointerCapture(e.pointerId);
+		el.addEventListener('pointermove', move);
+		el.addEventListener('pointerup', up);
+		el.addEventListener('pointercancel', up);
+	}
+	function trimKey(e: KeyboardEvent, t: FinalCutTrack, edge: 'in' | 'out') {
+		const dur = trackDuration(wave[t.id]);
+		if (dur == null) return;
+		const s = e.shiftKey ? 0.1 : 0.5;
+		let d = 0;
+		if (e.key === 'ArrowRight' || e.key === 'ArrowUp') d = s;
+		else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') d = -s;
+		else return;
+		e.preventDefault();
+		e.stopPropagation();
+		const raw = edge === 'in' ? (t.srcInSec ?? 0) + d : (t.srcOutSec ?? 0) + d;
+		onSetSrcEdge(t.id, edge, raw);
+	}
 </script>
 
 <section class="snd">
@@ -83,16 +130,11 @@
 			<span>on</span>
 		</label>
 		<span style="flex:1"></span>
-		<input
-			type="range"
-			min="-30"
-			max="0"
-			step="1"
-			value={origGain}
-			aria-label="Original track gain"
-			class:disabled={!includeOrigAudio}
-			oninput={(e) => onOriginalGain(Number((e.currentTarget as HTMLInputElement).value))}
-		/>
+		<CutFader
+			label="" min={-30} max={0} step={1}
+			value={origGain} unit="dB" width={96}
+			disabled={!includeOrigAudio}
+			onValue={(v) => onOriginalGain(v)} />
 		<span class="mono muted tk-db">{origGain}dB</span>
 	</div>
 	{#each tracks as t (t.id)}
@@ -130,30 +172,15 @@
 			<span class="muted mono tk-place">@ {fmtTime(t.placeAtFrame / fps)}</span>
 			<span style="flex:1"></span>
 			<span class="tk-mixer mono muted">
-				<span title="Fade in at the range enter (smooth scene enter)">IN
-					<input type="number" min="0" step="0.1" value={t.fadeInSec ?? 0}
-						aria-label="Fade in (s)" oninput={(e) =>
-							onPatch(t.id, { fadeInSec: Number((e.currentTarget as HTMLInputElement).value) })}
-					/>
-				</span>
-				<span title="Fade out at the range exit (smooth scene exit)">OUT
-					<input type="number" min="0" step="0.1" value={t.fadeOutSec ?? 0}
-						aria-label="Fade out (s)" oninput={(e) =>
-							onPatch(t.id, { fadeOutSec: Number((e.currentTarget as HTMLInputElement).value) })}
-					/>
-				</span>
+				<span title="Fade in at the range enter (smooth scene enter)">IN</span>
+				<span class="tk-mixval">{(t.fadeInSec ?? 0).toFixed(1)}s</span>
+				<span title="Fade out at the range exit (smooth scene exit)">OUT</span>
+				<span class="tk-mixval">{(t.fadeOutSec ?? 0).toFixed(1)}s</span>
 				<span title="Loop/tile the selected source range to fill the placement">×
 					<input type="checkbox" checked={!!t.loop} aria-label="Loop source range"
 						onchange={(e) => onPatch(t.id, { loop: (e.currentTarget as HTMLInputElement).checked })} />
 				</span>
-				<span>GAIN
-					<input
-						type="range" min="-30" max="0" step="1" value={t.gainDb}
-						aria-label="Track gain" oninput={(e) =>
-							onPatch(t.id, { gainDb: Number((e.currentTarget as HTMLInputElement).value) })}
-					/>
-				</span>
-				<span class="tk-db">{t.gainDb}dB</span>
+				<span class="tk-mixval">{t.gainDb}dB</span>
 			</span>
 			<button
 				class="tk-rm"
@@ -161,28 +188,51 @@
 				onclick={() => onRemove(t.id)}>✕</button>
 		</div>
 		<div class="tk-wave">
-			<div class="tk-wave-svg" role="img" aria-label="Audio amplitude envelope">
-				{@html waveSvgFor(wave[t.id], t.srcInSec, t.srcOutSec)}
+			<!-- D2: the wave box carries two trim grips (in/out of the source
+				     file) overlaid on the real envelope; the readout row below is
+				     live — the two number inputs are gone. -->
+			<div class="tk-wave-box" role="group" aria-label={`Source range ${t.label}`}
+				class:armed={trackDuration(wave[t.id]) != null}>
+				<div class="tk-wave-svg" role="img" aria-label="Audio amplitude envelope">
+					{@html waveSvgFor(wave[t.id], t.srcInSec, t.srcOutSec)}
+				</div>
+				{#if trackDuration(wave[t.id]) != null}
+					{@const dur = trackDuration(wave[t.id])!}
+					{@const so = (t.srcOutSec ?? 0) > 0 ? t.srcOutSec! : dur}
+					<button class="wave-grip wave-grip-in" role="slider" tabindex="0"
+						aria-label="Source in — {t.label}"
+						aria-valuemin={0} aria-valuemax={dur}
+						aria-valuenow={Math.round((t.srcInSec ?? 0) * 10) / 10}
+						aria-valuetext={`${(t.srcInSec ?? 0).toFixed(1)}s`}
+						style="left:{(t.srcInSec ?? 0) / dur * 100}%"
+						onpointerdown={(e) => trimDown(e, t, 'in')}
+						onkeydown={(e) => trimKey(e, t, 'in')}></button>
+					<button class="wave-grip wave-grip-out" role="slider" tabindex="0"
+						aria-label="Source out — {t.label}"
+						aria-valuemin={0} aria-valuemax={dur}
+						aria-valuenow={Math.round((so) * 10) / 10}
+						aria-valuetext={so === dur ? 'end' : so.toFixed(1) + 's'}
+						style="left:{so / dur * 100}%"
+						onpointerdown={(e) => trimDown(e, t, 'out')}
+						onkeydown={(e) => trimKey(e, t, 'out')}></button>
+				{/if}
 			</div>
+			<!-- D2: live readout + fade/gain faders — every number on this row is a
+			     readout or a drag handle; no text/number entry. -->
 			<span class="tk-sr mono muted" title="Select a slice of the source file; one file can back several placed ranges">
-				use
-				<input
-					class="cut-inp mono"
-					type="number" min="0" step="0.1" value={t.srcInSec ?? 0}
-					aria-label="Source in (s)"
-					onchange={(e) =>
-						onSetSrcEdge(t.id, 'in', Number((e.currentTarget as HTMLInputElement).value))}
-				/>
-				s –
-				<input
-					class="cut-inp mono"
-					type="number" min="0" step="0.1" value={t.srcOutSec ?? 0}
-					placeholder="whole"
-					aria-label="Source out (s, 0 = whole file)"
-					onchange={(e) =>
-						onSetSrcEdge(t.id, 'out', Number((e.currentTarget as HTMLInputElement).value))}
-				/>
-				s of {trackDuration(wave[t.id]) != null ? trackDuration(wave[t.id])!.toFixed(1) : (wave[t.id]?.duration ? wave[t.id]!.duration.toFixed(1) : '—')}s file
+				use {(t.srcInSec ?? 0).toFixed(1)}s – {(t.srcOutSec ?? 0) > 0 ? t.srcOutSec!.toFixed(1) + 's' : 'end'}
+				of {trackDuration(wave[t.id]) != null ? trackDuration(wave[t.id])!.toFixed(1) : (wave[t.id]?.duration ? wave[t.id]!.duration.toFixed(1) : '—')}s file
+			</span>
+			<span class="tk-faders">
+				<CutFader label="IN" min={0} max={fadeCap(t)} step={0.1}
+					value={t.fadeInSec ?? 0} unit="s" width={64}
+					onValue={(v) => onPatch(t.id, { fadeInSec: v })} />
+				<CutFader label="OUT" min={0} max={fadeCap(t)} step={0.1}
+					value={t.fadeOutSec ?? 0} unit="s" width={64}
+					onValue={(v) => onPatch(t.id, { fadeOutSec: v })} />
+				<CutFader label="GAIN" min={-30} max={0} step={1}
+					value={t.gainDb} unit="dB" width={80}
+					onValue={(v) => onPatch(t.id, { gainDb: v })} />
 			</span>
 		</div>
 	{/each}
@@ -242,7 +292,6 @@
 		accent-color: var(--accent-color, #f59e0b);
 		cursor: pointer;
 	}
-	.tk-row .disabled { opacity: .4; }
 	.tk-db { font-size: 10.5px; min-width: 38px; text-align: right; }
 	.tk-wave {
 		display: flex;
@@ -261,6 +310,40 @@
 		border-radius: 6px;
 		overflow: hidden;
 	}
+	/* D2: the wave box — the svg strip + two overlaid trim grips */
+	.tk-wave-box { position: relative; flex: none; }
+	.wave-grip {
+		position: absolute;
+		top: -4px;
+		width: 12px;
+		height: 42px;
+		margin-left: -6px;
+		padding: 0;
+		background: var(--bg-secondary);
+		border: 1px solid var(--border-light);
+		border-radius: 4px;
+		cursor: ew-resize;
+		z-index: 2;
+		opacity: .55;
+		transition: opacity .12s ease;
+	}
+	.wave-grip::after {
+		content: '';
+		position: absolute;
+		left: 5px;
+		top: 8px;
+		bottom: 8px;
+		width: 2px;
+		background: var(--accent-color, #59b5ff);
+		opacity: .8;
+		border-radius: 1px;
+	}
+	.wave-grip:hover,
+	.wave-grip:focus-visible,
+	.wave-grip:active { opacity: 1; border-color: var(--accent-color, #59b5ff); }
+	.tk-wave-box:not(.armed) .wave-grip { display: none; }
+	/* D2: fade/gain fader row */
+	.tk-faders { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 	.tk-sr {
 		display: inline-flex;
 		align-items: center;
@@ -268,7 +351,6 @@
 		font-size: 10px;
 		flex-wrap: wrap;
 	}
-	.tk-sr .cut-inp { width: 56px; }
 	.tk-import {
 		font: inherit;
 		width: 30px;
@@ -303,15 +385,7 @@
 	.tk-place { font-size: 9.5px; min-width: 54px; }
 	.tk-mixer { display: inline-flex; align-items: center; gap: 10px; }
 	.tk-mixer > span { display: inline-flex; align-items: center; gap: 3px; font-size: 9px; }
-	.tk-mixer input[type='number'] {
-		width: 38px;
-		background: var(--bg-tertiary);
-		border: 1px solid var(--border);
-		border-radius: 4px;
-		padding: 2px 4px;
-		color: var(--text-primary);
-		font-size: 10px;
-	}
+	.tk-mixval { min-width: 34px; color: var(--text-primary); font-size: 9px; }
 	.tk-mixer input[type='checkbox'] { accent-color: var(--accent-color, #7dd3fc); }
 	.tk-label {
 		font: inherit;
@@ -383,23 +457,10 @@
 	.tk-add:hover { color: var(--text-primary); background: var(--bg-tertiary); }
 	.tk-add-voice { color: var(--accent-color); font-weight: 600; border-color: var(--accent-color); }
 	.tk-add-voice:hover { background: var(--accent-soft, rgba(89, 181, 255, 0.14)); }
-	.tk-row input[type='range'] { accent-color: var(--accent-color); width: 110px; }
 	@media (max-width: 900px) {
-		.tk-row input[type='range'] { width: 80px; }
+		.tk-faders { gap: 8px; }
 	}
 
-	/* Shared utilities this section consumes (still defined in CutPanel for
-	   the remaining sections; duplicated here — Svelte scoped CSS cannot
-	   cross components; a later slice may hoist them to a shared module). */
-	.cut-inp {
-		width: 62px;
-		background: var(--bg-tertiary);
-		border: 1px solid var(--border);
-		border-radius: 4px;
-		padding: 3px 7px;
-		color: var(--text-primary);
-		font-size: 11px;
-	}
 	.mono { font-family: var(--font-mono, monospace); }
 	.muted { color: var(--text-muted); }
 </style>

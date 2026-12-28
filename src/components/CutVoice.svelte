@@ -10,6 +10,7 @@
 	import type { FinalCutTrack, SessionData } from '$types';
 	import { invoke } from '@tauri-apps/api/core';
 	import { toMediaUrl } from '$lib/mediaUrl';
+	import CutFader from './CutFader.svelte';
 
 	let {
 		session,
@@ -314,12 +315,14 @@
 
 	<div class="vm-tune">
 		<span>Скорость
-			<input type="number" min="0.5" max="2" step="0.1" value={voiceSpeed}
-				aria-label="Скорость" oninput={(e) => (voiceSpeed = Number((e.currentTarget as HTMLInputElement).value))} />
+			<CutFader label="" min={0.5} max={2} step={0.1}
+				value={voiceSpeed} unit="×" width={100}
+				onValue={(v) => (voiceSpeed = v)} />
 		</span>
 		<span>Тон (полутона)
-			<input type="number" min="-12" max="12" step="1" value={voicePitch}
-				aria-label="Тон (полутона)" oninput={(e) => (voicePitch = Number((e.currentTarget as HTMLInputElement).value))} />
+			<CutFader label="" min={-12} max={12} step={1}
+				value={voicePitch} unit="st" width={100}
+				onValue={(v) => (voicePitch = v)} />
 		</span>
 		<span class="muted" title="Предпрослушивание появляется, когда TTS-рантайм подключён">Прослушать — скоро (TTS)</span>
 	</div>
@@ -359,9 +362,8 @@
 	.vm-picks { display: flex; flex-wrap: wrap; gap: 6px; }
 	.vm-picks button { font: 12px var(--font-family); color: var(--text-primary); background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 16px; padding: 6px 12px; cursor: pointer; }
 	.vm-picks button.active { border-color: var(--accent-color); color: var(--accent-color); background: var(--accent-soft, rgba(89, 181, 255, 0.12)); }
-	.vm-tune { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; font-size: 11px; color: var(--text-secondary); }
-	.vm-tune span { display: grid; gap: 4px; }
-	.vm-tune input { width: 100%; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 6px; color: var(--text-primary); font: 12px var(--font-mono); padding: 6px; }
+	.vm-tune { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; font-size: 11px; color: var(--text-secondary); align-items: center; }
+	.vm-tune span { display: grid; gap: 4px; grid-auto-flow: column; align-items: center; }
 	.vm-note { font-size: 11px; color: #f59e0b; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 6px; padding: 8px; }
 	.vm-foot { display: flex; justify-content: flex-end; gap: 10px; }
 	.vm-foot button { font: 600 13px var(--font-family); border-radius: 8px; padding: 9px 16px; cursor: pointer; border: 1px solid var(--border); }
