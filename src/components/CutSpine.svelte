@@ -10,7 +10,6 @@
 	import type { PipeRow, FinalCutTransition } from '$types';
 	import type { CutRow } from '$lib/cutStore';
 	import { CROSSFADE_F } from '$lib/cutStore';
-	import ChromeIcon from './ChromeIcon.svelte';
 
 	let {
 		rows,
