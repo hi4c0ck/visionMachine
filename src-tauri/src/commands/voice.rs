@@ -254,7 +254,10 @@ pub async fn generate_voice_sample(
                     "generate_voice_sample: inputAudioPath not found: {p}"
                 ));
             }
-            Some(pp)
+            // The stand + RVC tools read 16-bit PCM wav only; the webview's
+            // MediaRecorder emits webm/opus, so hand the engine a transcoded
+            // sibling when the source isn't already a wav.
+            Some(ensure_pcm16_wav(&pp, &out_dir)?)
         }
         _ => None,
     };
@@ -267,17 +270,31 @@ pub async fn generate_voice_sample(
         // target voice (RVC route); `None` = pure TTS from text.
         in_path: in_path.as_deref(),
     };
-    let is_real = match pick_engine(&profile) {
-        Some(engine) => engine
-            .synthesize(&profile, &req)
-            .unwrap_or(false),
-        None => false, // no block registered yet -> placeholder path
-    };
-
-    let note = if is_real {
-        "Real synthesized audio (a voice engine is registered and produced a clip).".to_string()
-    } else {
-        "No voice engine is registered yet; wrote a silent placeholder so the pipeline stays green. Plug Piper/RVC in via register_voice_engine to get real speech.".to_string()
+    let (is_real, note) = match pick_engine(&profile) {
+        Some(engine) => match engine.synthesize(&profile, &req) {
+            Ok(true) => (
+                true,
+                "Real synthesized audio (a voice engine is registered and produced a clip).".into(),
+            ),
+            Ok(false) => (
+                false,
+                "Voice engine is registered but reported it could not produce audio right now; wrote a silent placeholder.".into(),
+            ),
+            // A REGISTERED engine that hard-failed: surface the real reason
+            // (the stand's stderr) instead of masking it with the "no engine"
+            // placeholder note — that masking is what produced the misleading
+            // "No voice engine is registered" text on a live stand.
+            Err(e) => {
+                return Err(format!(
+                    "generate_voice_sample: voice engine '{}' failed: {e}",
+                    engine.id()
+                ))
+            }
+        },
+        None => (
+            false,
+            "No voice engine is registered yet; wrote a silent placeholder so the pipeline stays green. Plug Piper/RVC in via register_voice_engine to get real speech.".into(),
+        ),
     };
     if !is_real {
         // Write a minimal valid silent 16-bit PCM WAV (44.1 kHz, 2 ch, ~0.5 s).
@@ -546,6 +563,60 @@ fn write_silent_wav(
     let total = frames * channels as usize;
     let data = vec![0i16; total];
     crate::dsp::write_wav(path, channels, sample_rate, &data)
+}
+
+/// Make a conversion source clip 16-bit PCM wav — the stand + RVC tools read
+/// only that (the block's `read_wav_16_mono`, and the README's "the installer's
+/// RVC tools always hand us 16-bit PCM"). A `.wav` is passed through; any other
+/// audio container (the webview records webm/opus) is transcoded to a 16-bit
+/// mono sibling in `into_dir` with the located ffmpeg. A hard transcode failure
+/// is `Err` (the engine-error path then surfaces it), not a silent fallback.
+fn ensure_pcm16_wav(
+    src: &std::path::Path,
+    into_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    if ext.as_deref() == Some("wav") {
+        return Ok(src.to_path_buf());
+    }
+    let ffmpeg = crate::generation::resolve_ffmpeg();
+    if ffmpeg.source == "none" {
+        return Err(format!(
+            "voice conversion needs ffmpeg to turn the {:?} recording into 16-bit PCM wav, but no ffmpeg is available (use a super build or set a Tools ffmpeg path)",
+            ext.unwrap_or_default()
+        ));
+    }
+    let stem = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "rec".into());
+    let dst = into_dir.join(format!("{stem}.pcm16.wav"));
+    let mut cmd = crate::generation::ffmpeg::silent_command(&ffmpeg.path);
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"])
+        .arg("-i")
+        .arg(src)
+        .args(["-ac", "1", "-acodec", "pcm_s16le", "-y"])
+        .arg(&dst);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("transcode recording to wav: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "ffmpeg failed to transcode the recording to 16-bit PCM wav: {}",
+            err.chars().take(240).collect::<String>()
+        ));
+    }
+    if !dst.is_file() {
+        return Err(format!(
+            "transcode reported success but no file at {}",
+            dst.display()
+        ));
+    }
+    Ok(dst)
 }
 
 impl VoiceLane {
