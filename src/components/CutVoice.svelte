@@ -51,6 +51,10 @@
 	//    A voice track is a FinalCutTrack with source:'voice' + a voice payload.
 	//    Its assetPath is the synthesized/recorded wav under <session>/voice/.
 	let modalReady = $state(false);
+	// A long-running engine call is in flight (TTS synthesize / convert): the
+	// progress bar + disabled actions keep the owner from re-clicking into the
+	// same 120 s window.
+	let busy = $state(false);
 	let voiceModalTab = $state<'text' | 'rec'>('text');
 	let voiceText = $state('');
 	let voiceProfile = $state('rasskazhatel-ru');
@@ -154,7 +158,8 @@
 	//    “Добавить в ленту”, so the owner hears + converts before committing.
 	async function generateTtsPreview() {
 		const sid = session?.id;
-		if (!sid || !voiceText.trim()) return;
+		if (!sid || !voiceText.trim() || busy) return;
+		busy = true;
 		try {
 			const res = await invoke<{ assetPath: string; isRealAudio: boolean; note: string }>(
 				'generate_voice_sample',
@@ -174,10 +179,14 @@
 			ttsAssetPath = res.assetPath;
 			ttsRealAudio = res.isRealAudio;
 			ttsConverted = false;
-			ttsPreviewUrl = (await toMediaUrl(res.assetPath)) ?? '';
+			// The media protocol re-serves current on-disk bytes on every load;
+			// a cache-buster keeps the <audio> element from keeping a stale clip.
+			ttsPreviewUrl = ((await toMediaUrl(res.assetPath)) ?? '') + '?v=' + Date.now();
 			voiceNote = res.isRealAudio ? '' : res.note;
 		} catch (e) {
 			voiceNote = String(e).replace(/^Error:/, '').slice(0, 160);
+		} finally {
+			busy = false;
 		}
 	}
 
@@ -185,7 +194,8 @@
 	// then re-point the modal preview at the converted wav.
 	async function convertTts() {
 		const sid = session?.id;
-		if (!sid || !ttsAssetPath) return;
+		if (!sid || !ttsAssetPath || busy) return;
+		busy = true;
 		try {
 			const res = await invoke<{ assetPath: string; isRealAudio: boolean; note: string }>(
 				'generate_voice_sample',
@@ -205,10 +215,13 @@
 			);
 			ttsAssetPath = res.assetPath;
 			ttsConverted = true;
-			ttsPreviewUrl = (await toMediaUrl(res.assetPath)) ?? ttsPreviewUrl;
+			// Same output file as the TTS step: force the player to re-fetch.
+			ttsPreviewUrl = ((await toMediaUrl(res.assetPath)) ?? ttsPreviewUrl) + '?v=' + Date.now();
 			voiceNote = res.isRealAudio ? '' : res.note;
 		} catch (e) {
 			voiceNote = String(e).replace(/^Error:/, '').slice(0, 160);
+		} finally {
+			busy = false;
 		}
 	}
 
@@ -435,7 +448,8 @@
 	// placeholder note surfaces so the owner knows it isn't real speech.
 	async function convertVoice() {
 		const sid = session?.id;
-		if (!sid || !recAssetPath) return;
+		if (!sid || !recAssetPath || busy) return;
+		busy = true;
 		try {
 			const res = await invoke<{ assetPath: string; isRealAudio: boolean; note: string }>(
 				'generate_voice_sample',
@@ -454,12 +468,17 @@
 				},
 			);
 			if (recTrackId) {
+				// The repointed lane is the SAME wav path (pass-through), but the
+				// DSP preset in the block may have reshaped the bytes on disk, so
+				// the track row's <audio> must re-fetch: cache-bust the url.
 				onRepointTrack(recTrackId, res.assetPath);
 			}
-			recPreviewUrl = (await toMediaUrl(res.assetPath)) ?? recPreviewUrl;
+			recPreviewUrl = ((await toMediaUrl(res.assetPath)) ?? recPreviewUrl) + '?v=' + Date.now();
 			voiceNote = res.isRealAudio ? '' : res.note;
 		} catch (e) {
 			voiceNote = String(e).replace(/^Error:/, '').slice(0, 160);
+		} finally {
+			busy = false;
 		}
 	}
 	// Preview the just-saved recording in the modal (the "прослушать" step).
@@ -486,9 +505,18 @@
 		</div>
 
 		<div class="vm-body">
+			<!-- Progress: a long-running engine call (TTS / convert) is in flight.
+			     An indeterminate bar + a disabled tab set keep the owner from
+			     double-firing the 120 s window. -->
+			{#if busy}
+				<div class="vm-busy" role="status" aria-label="Идёт обработка голосом">
+					<span class="vm-busy-lbl">Обрабатываю…</span>
+					<span class="vm-bar"><i></i></span>
+				</div>
+			{/if}
 			<div class="vm-tabs" role="tablist">
-				<button role="tab" class:on={voiceModalTab === 'text'} onclick={() => (voiceModalTab = 'text')}>✍ Текст → TTS</button>
-				<button role="tab" class:on={voiceModalTab === 'rec'} onclick={() => (voiceModalTab = 'rec')}>🎙 Записать</button>
+				<button role="tab" class:on={voiceModalTab === 'text'} onclick={() => (voiceModalTab = 'text')} disabled={busy}>✍ Текст → TTS</button>
+				<button role="tab" class:on={voiceModalTab === 'rec'} onclick={() => (voiceModalTab = 'rec')} disabled={busy}>🎙 Записать</button>
 			</div>
 
 			{#if voiceModalTab === 'text'}
@@ -500,9 +528,9 @@
 				oninput={(e) => (voiceText = (e.currentTarget as HTMLTextAreaElement).value)}
 			></textarea>
 			<div class="vm-tts-actions">
-				<button class="go" onclick={generateTtsPreview} disabled={!voiceText.trim()}>▶ Сгенерировать и прослушать</button>
+				<button class="go" onclick={generateTtsPreview} disabled={!voiceText.trim() || busy}>{busy ? '…' : '▶ Сгенерировать и прослушать'}</button>
 				{#if ttsAssetPath}
-					<button onclick={convertTts}>⇄ Конвертировать в профиль «{voiceProfile}»</button>
+					<button onclick={convertTts} disabled={busy}>{busy ? '…' : '⇄ Конвертировать в профиль «' + voiceProfile + '»'}</button>
 				{/if}
 			</div>
 			{#if ttsPreviewUrl}
@@ -546,7 +574,7 @@
 			<!-- 3 · опционально: RVC-конвертация в выбранный профиль -->
 			{#if recAssetPath}
 				<div class="vm-convert">
-					<button onclick={convertVoice}>⇄ Конвертировать в профиль «{voiceProfile}»</button>
+					<button onclick={convertVoice} disabled={busy}>{busy ? '…' : '⇄ Конвертировать в профиль «' + voiceProfile + '»'}</button>
 					<span class="vm-cap muted">RVC: аудио → аудио · внешний vision-voice-engine</span>
 				</div>
 			{/if}
@@ -664,10 +692,51 @@
 		flex: 1;
 		min-height: 0;
 	}
+	/* Indeterminate progress bar shown while an engine call (TTS / convert)
+	   is in flight. A looping fill, not a % — the block's duration is unknown
+	   up front and a fake percentage would read as a lie. */
+	.vm-busy {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		align-items: center;
+		gap: 10px;
+		padding: 8px 10px;
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+	}
+	.vm-busy-lbl {
+		font: 600 11px var(--font-family);
+		color: var(--accent-color, #59b5ff);
+		white-space: nowrap;
+	}
+	.vm-bar {
+		display: block;
+		height: 4px;
+		border-radius: 3px;
+		background: var(--bg-elevated);
+		overflow: hidden;
+	}
+	.vm-bar i {
+		display: block;
+		height: 100%;
+		width: 40%;
+		border-radius: 3px;
+		background: linear-gradient(90deg, transparent, var(--accent-color, #59b5ff), transparent);
+		animation: vm-busy-slide 1.1s ease-in-out infinite;
+	}
+	@keyframes vm-busy-slide {
+		0%   { transform: translateX(-120%); }
+		100% { transform: translateX(320%); }
+	}
 	.vm-tabs {
 		display: flex;
 		gap: 8px;
 		flex: none;
+	}
+	.vm-tabs button:disabled, .vm-tts-actions button:disabled, .vm-convert button:disabled {
+		opacity: .5;
+		cursor: not-allowed;
 	}
 	.vm-tabs button {
 		flex: 1;

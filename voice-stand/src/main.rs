@@ -279,6 +279,14 @@ fn synth_cmd(cfg: &BlockConfig, in_: &SynthIn, out: &Path) -> Result<(), String>
     for a in &cfg.args {
         cmd.arg(substitute(a, in_, out, block.as_deref()));
     }
+    // CREATE_NO_WINDOW: the block's tool (powershell / python / …) is a
+    // console-subsystem process; without this flag every synthesis flashes a
+    // visible console in front of the GUI. Piped stdio still works.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
     cmd.env("VM_VOICE_TEXT_FILE", text_file.as_os_str());
     cmd.env("VM_VOICE_OUT", out.as_os_str());
     cmd.env("VM_VOICE_SPEED", in_.speed.to_string());
@@ -307,7 +315,40 @@ fn synth_cmd(cfg: &BlockConfig, in_: &SynthIn, out: &Path) -> Result<(), String>
     if out.metadata().map(|m| m.len()).unwrap_or(0) < 44 {
         return Err("cmd backend reported success but the output wav is empty".into());
     }
+    // CONVERSION honesty: a TTS-only tool (SAPI/Piper) carries the source clip
+    // through byte-for-byte. Detect that exact case and apply the profile's
+    // model-free DSP preset (chipmunk/deep resampling, the same table as the
+    // sine backend) so "convert into profile X" is audibly different from the
+    // source. A real RVC tool's output is never byte-identical to its input,
+    // so it is left untouched.
+    if let Some(src) = in_.in_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        if same_bytes(Path::new(src), out) {
+            let (rate, mono) = read_wav_16_mono(out).map_err(|e| format!("preset read: {e}"))?;
+            let speed = pitch_for(&in_.profile, &cfg.pitch_table);
+            if (speed - 1.0).abs() > 0.001 {
+                let shaped = resample_by_speed(&mono, rate, speed);
+                write_wav_16_mono(out, rate, &shaped).map_err(|e| format!("preset write: {e}"))?;
+                let _ = writeln!(
+                    std::io::stdout(),
+                    "{NAME}: conversion was a byte-identical pass-through; applied DSP preset factor {speed} for profile {}", in_.profile
+                );
+            }
+        }
+    }
     Ok(())
+}
+
+/// True when both files exist and hold exactly the same bytes (the pass-
+/// through detector for conversion honesty, see `synth_cmd`).
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    let va = match std::fs::read(a) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    match std::fs::read(b) {
+        Ok(vb) => va == vb,
+        Err(_) => false,
+    }
 }
 
 /// Minimal 16-bit mono PCM wav writer (no crates needed for a dev backend).

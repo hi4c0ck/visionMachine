@@ -92,10 +92,18 @@ fn candidate_paths(user_path: Option<&str>) -> Vec<PathBuf> {
 /// Probe a candidate with `--version` under a hard 5 s deadline. A missing or
 /// hung block yields `None` (the stand then keeps the placeholder path).
 fn probe_sidecar(path: &Path) -> Option<String> {
-    let mut child = Command::new(path)
-        .arg("--version")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+    let mut cmd = Command::new(path);
+    cmd.arg("--version");
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::null());
+    // Keep the probe off-screen (a console tool would otherwise flash a
+    // terminal at every startup).
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd
         .spawn()
         .ok()?;
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -245,10 +253,18 @@ impl VoiceEngine for VoiceStandEngine {
             .to_string()
             .into_bytes();
 
-        let mut child = Command::new(&self.stand.path)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
+        let mut cmd = Command::new(&self.stand.path);
+        cmd.stdin(std::process::Stdio::piped());
+        cmd.stdout(std::process::Stdio::null());
+        cmd.stderr(std::process::Stdio::piped());
+        // CREATE_NO_WINDOW: the sidecar may spawn a console tool (the cmd
+        // backend); keep it off-screen so the GUI never flashes a terminal.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("voice stand spawn: {e}"))?;
 
