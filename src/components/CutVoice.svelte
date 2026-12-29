@@ -237,13 +237,19 @@
 						// Chunked base64 — the old `...new Uint8Array(buf)` spread
 						// overflowed the argument stack on real recordings.
 						const b64 = bufToB64(new Uint8Array(await blob.arrayBuffer()));
+						// Rust takes ONE struct argument named `input` (SaveVoiceRecordingInput) —
+						// nest the fields the same way generate_voice_sample / save_final_cut
+						// do. The previous flat {sessionId, dataB64, …} call was rejected by
+						// Tauri ("missing required key input"), which is why the save failed.
 						const res = await invoke<{ assetPath: string; bytes: number }>(
 							'save_voice_recording',
 							{
-								sessionId: sid,
-								dataB64: b64,
-								mime: recMime,
-								name: `voice-${Date.now()}`,
+								input: {
+									sessionId: sid,
+									dataB64: b64,
+									mime: recMime,
+									name: `voice-${Date.now()}`,
+								},
 							},
 						);
 						recAssetPath = res.assetPath;
