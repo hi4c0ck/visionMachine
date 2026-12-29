@@ -39,12 +39,13 @@
 		/// EDIT mode: apply a patch to the existing lane (the parent does
 		/// patchTrack + commit; no new lane is ever created).
 		onEditTrack?: (id: string, patch: Partial<FinalCutTrack>) => void;
-		/// NEW-LANE draft (text + tuning) persisted by the parent across modal
-		/// open/close, so closing the modal never wipes the typed text.
-		draft?: { text: string; profile: string; speed: number; pitch: number } | null;
+		/// NEW-LANE draft (mode + text + tuning) persisted by the parent across
+		/// modal open/close, so closing the modal never wipes the typed text or
+		/// the active tab (text → TTS vs record).
+		draft?: { mode: 'text' | 'rec'; text: string; profile: string; speed: number; pitch: number } | null;
 		/// NEW-LANE: called on close with the current values so the parent can
 		/// keep them for the next open. Edit mode never writes the draft.
-		onDraft?: (d: { text: string; profile: string; speed: number; pitch: number }) => void;
+		onDraft?: (d: { mode: 'text' | 'rec'; text: string; profile: string; speed: number; pitch: number }) => void;
 	}>();
 
 	// ── Voice lane (source:'voice'): the "ввести / записать / прослушать / тунить" flow.
@@ -99,12 +100,13 @@
 				engineLine = '';
 			}
 			// NEW-LANE: pre-fill from the persisted draft (blank slate when
-			// there is none) — closing the modal must not wipe typed text.
+			// there is none) — closing the modal must not wipe typed text or
+			// the active tab (text → TTS vs record).
 			voiceText = draft?.text ?? '';
 			voiceProfile = draft?.profile || voiceProfiles[0]?.id || 'rasskazhatel-ru';
 			voiceSpeed = draft?.speed ?? 1.0;
 			voicePitch = draft?.pitch ?? 0;
-			voiceModalTab = 'text';
+			voiceModalTab = draft?.mode ?? 'text';
 			recording = false;
 			stopRecTimer();
 			stopLevelMeter();
@@ -142,13 +144,13 @@
 	// the open handler; drives whether a closing snapshot is taken.
 	let lastMode: 'edit' | 'new' = 'new';
 
-	// NEW-LANE: keep the typed text + tuning across close/reopen so closing
-	// the modal without "Добавить в ленту" never wipes the draft. Called from
-	// the two close buttons; a successful commit (commitTts) closes directly
-	// and skips this, so the next open starts clean.
+	// NEW-LANE: keep the typed text + active tab (mode) + tuning across
+	// close/reopen so closing the modal without "Добавить в ленту" never
+	// wipes the draft. Called from the two close buttons; a successful commit
+	// (commitTts) closes directly and skips this, so the next open starts clean.
 	function requestClose() {
 		if (lastMode === 'new') {
-			onDraft({ text: voiceText, profile: voiceProfile, speed: voiceSpeed, pitch: voicePitch });
+			onDraft({ mode: voiceModalTab, text: voiceText, profile: voiceProfile, speed: voiceSpeed, pitch: voicePitch });
 		}
 		onOpenChange(false);
 	}

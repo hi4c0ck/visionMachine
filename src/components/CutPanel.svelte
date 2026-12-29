@@ -195,9 +195,10 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	// Set by the ✎ button on a voice row in the sound section; the modal
 	// pre-fills from it and every action patches that same lane (no dupes).
 	let voiceEditTrack = $state<FinalCutTrack | null>(null);
-	// NEW-LANE draft (text + profile + tuning) kept across modal open/close so
-	// closing the modal without "Добавить в ленту" never wipes the typed text.
-	let voiceDraft = $state<{ text: string; profile: string; speed: number; pitch: number } | null>(null);
+	// NEW-LANE draft (mode + text + profile + tuning) kept across modal open/close so
+	// closing the modal without "Добавить в ленту" never wipes the typed text
+	// or the active tab (text → TTS vs record).
+	let voiceDraft = $state<{ mode: 'text' | 'rec'; text: string; profile: string; speed: number; pitch: number } | null>(null);
 	// ── Voice lane (source:'voice') handlers. The S3 modal flow (text → TTS, record →
 	//    save, RVC convert) now lives in CutVoice (slice C3); the parent keeps the
 	//    tracks array + commit and receives finished tracks back through the props.
@@ -460,7 +461,13 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 					if (!o) voiceEditTrack = null;
 				}}
 				totalFrames={totalFramesUse}
-				onAddTrack={(t) => { addVoiceTrack(t); voiceDraft = null; }}
+				onAddTrack={(t) => {
+					addVoiceTrack(t);
+					// Only a committed TTS lane consumes the draft (its text went
+					// onto the timeline). The recorded lane auto-commits on mic
+					// stop and must NOT wipe the owner's typed TTS text.
+					if (t.voice?.mode === 'text') voiceDraft = null;
+				}}
 				onRepointTrack={reparentVoiceTrack}
 				editTrack={voiceEditTrack}
 				onEditTrack={editVoiceTrack}
