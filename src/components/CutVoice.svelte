@@ -382,8 +382,8 @@
 <div class="voice-modal" role="dialog" aria-modal="true" aria-label="Голос">
 	<div class="vm">
 		<div class="vm-head">
-			<span class="vm-title">🎤 Голос</span>
-			<span class="vm-sub muted">записать · прослушать · в ленту</span>
+			<span class="vm-title">🎤 {editTrack ? 'Голос · ' + (editTrack.label || 'дорожка') : 'Голос'}</span>
+			<span class="vm-sub muted">{editTrack ? 'редактирование дорожки — изменения применяются на ней' : 'записать · прослушать · в ленту'}</span>
 			<button class="vm-x" onclick={() => onOpenChange(false)} aria-label="Закрыть">✕</button>
 		</div>
 
