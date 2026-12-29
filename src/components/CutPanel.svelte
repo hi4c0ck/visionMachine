@@ -438,7 +438,8 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 				if (t) toggleSpan(t, val);
 			}}
 			onSetSrcEdge={setSrcEdge}
-			onOpenVoice={() => (voiceModalOpen = true)} />
+			onOpenVoice={() => { voiceEditTrack = null; voiceModalOpen = true; }}
+			onEditVoice={(t) => { voiceEditTrack = t; voiceModalOpen = true; }} />
 
 
 		<!-- Voice lane modal: 4-step «ввести / записать / прослушать / тунить» -->

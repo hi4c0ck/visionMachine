@@ -81,6 +81,10 @@
 			recAssetPath = '';
 			recTrackId = '';
 			recPreviewUrl = '';
+			ttsAssetPath = '';
+			ttsPreviewUrl = '';
+			ttsRealAudio = false;
+			ttsConverted = false;
 			voiceNote = '';
 			// EDIT mode: pre-fill from the lane being edited so the actions
 			// below (regenerate / re-record / RVC) update THAT lane in place.
@@ -91,18 +95,20 @@
 				voiceSpeed = et.voice?.speed ?? 1.0;
 				voicePitch = et.voice?.pitchSemitones ?? 0;
 				voiceModalTab = et.voice?.mode === 'recorded' ? 'rec' : 'text';
-				recAssetPath = et.assetPath ?? '';
+				recAssetPath = et.voice?.mode === 'recorded' ? (et.assetPath ?? '') : '';
+				ttsAssetPath = et.voice?.mode === 'recorded' ? '' : (et.assetPath ?? '');
 				recTrackId = et.id; // the RVC convert acts on this same lane
 			}
 			modalReady = true;
 		})();
 	});
 
-	// Synthesize the TTS clip into <session>/voice/<profile>.wav and attach it
-	// to the lane (assetPath). Honesty: when the TTS runtime is not integrated
-	// yet, the backend writes a SILENT placeholder and isRealAudio=false — we
-	// surface that so the owner knows it's not real audio yet.
-	async function generateVoice() {
+	let voiceNote = $state('');
+
+	// ── TTS in-modal flow (Q2): generate a clip, PREVIEW it in the modal,
+	//    optionally RVC-convert it, THEN commit. The lane is not created until
+	//    “Добавить в ленту”, so the owner hears + converts before committing.
+	async function generateTtsPreview() {
 		const sid = session?.id;
 		if (!sid || !voiceText.trim()) return;
 		try {
@@ -121,24 +127,65 @@
 					},
 				},
 			);
-			if (editTrack) {
-				// EDIT mode: regenerate THIS lane's TTS clip in place — a new
-				// assetPath on the same lane id, so no duplicate row is created.
-				onEditTrack(editTrack.id, {
-					assetPath: res.assetPath,
-					voice: { mode: 'text', text: voiceText, profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
-					label: res.isRealAudio ? `Голос · ${voiceProfile}` : `Голос · ${voiceProfile} (тихо)`,
-				});
-				if (!res.isRealAudio) voiceNote = res.note;
-				onOpenChange(false);
-				return;
-			}
-			// Add the voice lane to the timeline (same mechanic as added tracks).
+			ttsAssetPath = res.assetPath;
+			ttsRealAudio = res.isRealAudio;
+			ttsConverted = false;
+			ttsPreviewUrl = (await toMediaUrl(res.assetPath)) ?? '';
+			voiceNote = res.isRealAudio ? '' : res.note;
+		} catch (e) {
+			voiceNote = String(e).replace(/^Error:/, '').slice(0, 160);
+		}
+	}
+
+	// RVC-convert the just-generated TTS clip (audio → audio into the profile),
+	// then re-point the modal preview at the converted wav.
+	async function convertTts() {
+		const sid = session?.id;
+		if (!sid || !ttsAssetPath) return;
+		try {
+			const res = await invoke<{ assetPath: string; isRealAudio: boolean; note: string }>(
+				'generate_voice_sample',
+				{
+					input: {
+						sessionId: sid,
+						lane: {
+							mode: 'text',
+							text: '',
+							profile: voiceProfile,
+							speed: voiceSpeed,
+							pitchSemitones: voicePitch,
+						},
+						inputAudioPath: ttsAssetPath,
+					},
+				},
+			);
+			ttsAssetPath = res.assetPath;
+			ttsConverted = true;
+			ttsPreviewUrl = (await toMediaUrl(res.assetPath)) ?? ttsPreviewUrl;
+			voiceNote = res.isRealAudio ? '' : res.note;
+		} catch (e) {
+			voiceNote = String(e).replace(/^Error:/, '').slice(0, 160);
+		}
+	}
+
+	// Commit the (optionally converted) TTS clip to the timeline — either a new
+	// lane or an in-place patch of the lane being edited. Uses ttsAssetPath so
+	// the owner commits what they actually listened to.
+	async function commitTts() {
+		const sid = session?.id;
+		if (!sid || !ttsAssetPath) return;
+		if (editTrack) {
+			onEditTrack(editTrack.id, {
+				assetPath: ttsAssetPath,
+				voice: { mode: 'text', text: voiceText, profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
+				label: `Голос · ${voiceProfile}${ttsConverted ? ' · RVC' : ''}${ttsRealAudio ? '' : ' (тихо)'}`,
+			});
+		} else {
 			onAddTrack({
 				id: `trk-${Date.now()}`,
 				source: 'voice',
-				label: res.isRealAudio ? `Голос · ${voiceProfile}` : `Голос · ${voiceProfile} (тихо: TTS не подключён)`,
-				assetPath: res.assetPath,
+				label: `Голос · ${voiceProfile}${ttsConverted ? ' · RVC' : ''}${ttsRealAudio ? '' : ' (тихо)'}`,
+				assetPath: ttsAssetPath,
 				srcInSec: 0,
 				srcOutSec: 0,
 				placeAtFrame: 0,
@@ -151,15 +198,9 @@
 				spans: ['whole'],
 				voice: { mode: 'text', text: voiceText, profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
 			});
-			onOpenChange(false);
-			if (!res.isRealAudio) {
-				voiceNote = res.note;
-			}
-		} catch (e) {
-			voiceNote = String(e).replace(/^Error:/, '').slice(0, 160);
 		}
+		onOpenChange(false);
 	}
-	let voiceNote = $state('');
 
 	// Mic capture (mode 'rec'). Records via the webview's MediaRecorder; on stop
 	// the blob is SAVED into <session>/voice/ (save_voice_recording — a stable,
@@ -177,6 +218,14 @@
 	// owner sees the capture actually running (not a dead button).
 	let recSeconds = $state(0);
 	let recTimer: ReturnType<typeof setInterval> | null = null;
+
+	// TTS preview state (Q2): generate a clip in-modal, preview it, optionally
+	// RVC-convert it, THEN commit to the timeline. No lane is created until
+	// “Добавить в ленту” — the owner can listen + convert before committing.
+	let ttsAssetPath = $state('');
+	let ttsPreviewUrl = $state('');
+	let ttsRealAudio = $state(false);
+	let ttsConverted = $state(false);
 
 	// Chunked base64. The old `btoa(String.fromCharCode(...wholeBuf))` spreads the
 	// ENTIRE byte buffer into a single call-argument list: on any real recording
@@ -401,7 +450,21 @@
 				aria-label="Текст для TTS"
 				oninput={(e) => (voiceText = (e.currentTarget as HTMLTextAreaElement).value)}
 			></textarea>
-			<span class="vm-cap muted">Пока TTS-рантайм не подключён (voice-block), в ленту пойдёт тихая заглушка — дорожка уже режется и миксуется.</span>
+			<div class="vm-tts-actions">
+				<button class="go" onclick={generateTtsPreview} disabled={!voiceText.trim()}>▶ Сгенерировать и прослушать</button>
+				{#if ttsAssetPath}
+					<button onclick={convertTts}>⇄ Конвертировать в профиль «{voiceProfile}»</button>
+				{/if}
+			</div>
+			{#if ttsPreviewUrl}
+				<div class="vm-preview">
+					<span class="vm-lbl">Прослушать TTS {ttsConverted ? '· RVC' : ''}</span>
+					<audio controls src={ttsPreviewUrl} style="width:100%"></audio>
+					<span class="vm-cap" class:ok={ttsRealAudio} class:muted={!ttsRealAudio}>
+						{ttsRealAudio ? '✓ реальная озвучка' : 'тихая заглушка: TTS-рантайм не подключён (voice-block)'}
+					</span>
+				</div>
+			{/if}
 			{/if}
 
 			{#if voiceModalTab === 'rec'}
@@ -471,7 +534,7 @@
 
 		<div class="vm-foot">
 			{#if voiceModalTab === 'text'}
-				<button class="go" onclick={generateVoice} disabled={!voiceText.trim()}>Добавить в ленту →</button>
+				<button class="go" onclick={commitTts} disabled={!ttsAssetPath}>{ttsConverted ? 'Добавить в ленту (RVC) →' : 'Добавить в ленту →'}</button>
 			{/if}
 			<button class="ghost" onclick={() => onOpenChange(false)}>
 				{recAssetPath ? 'Готово — запись в ленте' : 'Отмена'}
@@ -567,6 +630,30 @@
 		resize: vertical;
 		box-sizing: border-box;
 	}
+	/* TTS in-modal flow: generate/preview/convert actions above the preview player. */
+	.vm-tts-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+	.vm-tts-actions button {
+		font: 600 12px var(--font-family);
+		color: var(--text-primary);
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border-light);
+		border-radius: 8px;
+		padding: 8px 12px;
+		cursor: pointer;
+	}
+	.vm-tts-actions button:hover { border-color: var(--accent-color); color: var(--accent-color); }
+	.vm-tts-actions button.go {
+		background: var(--accent-color);
+		color: var(--bg-primary);
+		border-color: var(--accent-color);
+		font-weight: 700;
+	}
+	.vm-tts-actions button.go:hover { opacity: .9; }
+	.vm-tts-actions button:disabled { opacity: .4; cursor: not-allowed; }
 	/* ── recording flow (record → listen → optional RVC) ── */
 	.vm-rec {
 		background: var(--bg-tertiary);
