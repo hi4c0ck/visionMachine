@@ -50,6 +50,13 @@
 	let voicePitch = $state(0);
 	let recording = $state(false);
 	let voiceProfiles = $state<{ id: string; name: string }[]>([]);
+	// The live voice engine (probe_voice_stand on open): '' = no stand (the
+	// silent placeholder), '[backend:sine]' = the dev tone/preset stand,
+	// '[backend:cmd/…]' = a real tool. The UI's honest captions key off this —
+	// the sine stand reports "real audio" by its own contract, but a tone is
+	// NOT speech, so the modal must not claim "реальная озвучка" for it.
+	let engineLine = $state('');
+	const engineTag = $derived(engineLine ? engineLine.slice(engineLine.indexOf('[')) : '');
 
 	// Open handler (the old openVoiceModal body): load the voice bank (base
 	// profiles + session-trained, cached per open) then show the modal, exactly
@@ -69,6 +76,15 @@
 					voiceProfiles = [];
 				}
 			}
+			// Which engine is live right now (the stand's --version line, or
+			// '' when no block is registered). A pure read; the whole honest
+			// caption scheme in the modal hangs off this one string.
+			try {
+				const st = await invoke<{ source: string; versionLine: string }>('probe_voice_stand');
+				engineLine = st.source && st.source !== 'none' ? st.versionLine : '';
+			} catch {
+				engineLine = '';
+			}
 			voiceText = '';
 			voiceProfile = voiceProfiles[0]?.id ?? 'rasskazhatel-ru';
 			voiceSpeed = 1.0;
@@ -85,6 +101,7 @@
 			ttsPreviewUrl = '';
 			ttsRealAudio = false;
 			ttsConverted = false;
+			engineLine = '';
 			voiceNote = '';
 			// EDIT mode: pre-fill from the lane being edited so the actions
 			// below (regenerate / re-record / RVC) update THAT lane in place.
@@ -433,6 +450,11 @@
 		<div class="vm-head">
 			<span class="vm-title">🎤 {editTrack ? 'Голос · ' + (editTrack.label || 'дорожка') : 'Голос'}</span>
 			<span class="vm-sub muted">{editTrack ? 'редактирование дорожки — изменения применяются на ней' : 'записать · прослушать · в ленту'}</span>
+			{#if engineLine}
+				<span class="vm-engine" title={engineLine}>движок: {engineLine.includes('cmd') ? 'внешняя тулза' : engineLine.includes('sine') ? 'sine (DSP-тон)' : 'станд'}</span>
+			{:else}
+				<span class="vm-engine off" title="Никакой voice-блок не зарегистрирован — TTS будет тихой заглушкой">движок: нет (тихая заглушка)</span>
+			{/if}
 			<button class="vm-x" onclick={() => onOpenChange(false)} aria-label="Закрыть">✕</button>
 		</div>
 
@@ -460,8 +482,12 @@
 				<div class="vm-preview">
 					<span class="vm-lbl">Прослушать TTS {ttsConverted ? '· RVC' : ''}</span>
 					<audio controls src={ttsPreviewUrl} style="width:100%"></audio>
-					<span class="vm-cap" class:ok={ttsRealAudio} class:muted={!ttsRealAudio}>
-						{ttsRealAudio ? '✓ реальная озвучка' : 'тихая заглушка: TTS-рантайм не подключён (voice-block)'}
+					<span class="vm-cap" class:ok={engineLine.includes('cmd')} class:muted={!engineLine.includes('cmd')}>
+						{engineLine.includes('cmd')
+							? '✓ реальная озвучка (внешняя тулза)'
+							: engineLine.includes('sine')
+							? 'DSP-тон/презет (sine-станд): не речь, а калибровочный тон с пометками по высоте. Для реальной речи — внешняя RVC/TTS-тулза (voice-block, backend:cmd)'
+							: 'тихая заглушка: voice-блок не зарегистрирован'}
 					</span>
 				</div>
 			{/if}
@@ -578,6 +604,20 @@
 	}
 	.vm-title { font-weight: 700; font-size: 14px; }
 	.vm-sub { font-size: 10.5px; letter-spacing: .04em; }
+	.vm-engine {
+		font: 600 9.5px var(--font-family);
+		letter-spacing: .03em;
+		color: var(--accent-color, #59b5ff);
+		background: var(--accent-soft, rgba(89, 181, 255, 0.12));
+		border: 1px solid rgba(89, 181, 255, 0.35);
+		border-radius: 10px;
+		padding: 2px 8px;
+		max-width: 220px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.vm-engine.off { color: var(--text-muted); background: var(--bg-tertiary); border-color: var(--border); }
 	.vm-x {
 		margin-left: auto;
 		background: none;

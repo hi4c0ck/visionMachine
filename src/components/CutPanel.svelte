@@ -220,7 +220,13 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		}
 	}
 	function reparentVoiceTrack(id: string, assetPath: string) {
-		patchTrack(id, { assetPath });
+		// This callback is ONLY the RVC-convert route (CutVoice calls it from
+		// convertVoice, never a plain re-point), so mark the lane's label with a
+		// "· RVC" marker: the CutSound row badge (/RVC/i) lights up from it, and
+		// the owner can see from the list which lane was actually reshaped.
+		const t = tracks.find((x) => x.id === id);
+		const base = (t?.label ?? '').replace(/ · RVC$/g, '');
+		patchTrack(id, { assetPath, label: base ? base + ' · RVC' : 'RVC' });
 		void decodePeaks(id, assetPath);
 	}
 

@@ -18,6 +18,7 @@
 		type CutRow,
 		type WaveRec,
 	} from '$lib/cutStore';
+	import { toMediaUrl } from '$lib/mediaUrl';
 	import CutFader from './CutFader.svelte';
 
 	let {
@@ -66,6 +67,41 @@
 	// Fade faders cap at the decoded source duration when known, else 4 s.
 	function fadeCap(t: FinalCutTrack): number {
 		return trackDuration(wave[t.id]) ?? 4;
+	}
+
+	// ── Q3: per-row audio preview + a voice-type badge. Before this, a TTS
+	//    lane, a recorded lane, and an RVC-converted lane looked identical in
+	//    the list and the only way to hear one was reopening the voice modal.
+	//    One shared <audio> element; ▶ re-points its src + plays. voiceKind()
+	//    gives the self-explanatory code (TTS / REC / +RVC) off the lane's
+	//    source + mode + RVC marker in its label.
+	let playingId = $state('');
+	let audioRef: HTMLAudioElement | null = null;
+	function voiceKind(t: FinalCutTrack): { code: string; hint: string } | null {
+		if (t.source !== 'voice') return null;
+		const rvc = /RVC|конв/i.test(t.label ?? '');
+		if (t.voice?.mode === 'recorded')
+			return rvc
+				? { code: 'REC·RVC', hint: 'запись с микрофона + RVC-конвертация' }
+				: { code: 'REC', hint: 'запись с микрофона' };
+		return rvc
+			? { code: 'TTS·RVC', hint: 'текст → TTS + RVC-конвертация' }
+			: { code: 'TTS', hint: 'текст → TTS' };
+	}
+	async function playTrack(t: FinalCutTrack) {
+		if (!t.assetPath) return;
+		const url = await toMediaUrl(t.assetPath);
+		if (!url) return;
+		if (playingId === t.id) {
+			audioRef?.pause();
+			playingId = '';
+			return;
+		}
+		playingId = t.id;
+		if (audioRef) {
+			audioRef.src = url;
+			void audioRef.play().catch(() => {});
+		}
 	}
 
 	// ── D2: waveform trim grips. The decoded duration bounds the drag; the
@@ -152,6 +188,16 @@
 					class="tk-import tk-edit" title="Редактировать голосовую дорожку (текст / запись / RVC)"
 					onclick={() => onEditVoice(t)}>
 					✎
+				</button>
+				{@const vk = voiceKind(t)}
+				{#if vk}
+					<span class="tk-kind" class:rvc={/RVC/.test(vk.code)} title={vk.hint}>{vk.code}</span>
+				{/if}
+				<button
+					class="tk-play" class:playing={playingId === t.id}
+					title="Прослушать дорожку (общий плеер)"
+					onclick={() => playTrack(t)}>
+					{playingId === t.id ? '⏸' : '▶'}
 				</button>
 			{/if}
 			<input
@@ -246,6 +292,9 @@
 			</span>
 		</div>
 	{/each}
+	<!-- Q3: one shared player for the per-row ▶ buttons (the list has no way
+	     to hear a lane before this; re-points src + plays on demand). -->
+	<audio bind:this={audioRef} style="display:none" aria-hidden="true"></audio>
 	<div class="tk-addrow">
 		<button class="tk-add" onclick={onAddTrack}>+ add source track</button>
 		<button class="tk-add tk-add-voice" onclick={onOpenVoice} title="Добавить голосовую дорожку (текст → TTS или запись с микрофона)">＋ Голос</button>
@@ -379,6 +428,36 @@
 	.tk-import:hover { color: var(--accent-color, #7dd3fc); border-color: var(--accent-color, #7dd3fc); }
 	.tk-edit { color: var(--text-secondary); border-color: var(--border-light, var(--border)); }
 	.tk-edit:hover { color: var(--accent-color, #7dd3fc); border-color: var(--accent-color, #7dd3fc); }
+	/* Q3: the voice-lane kind badge (TTS / REC / +RVC) — which lane is which,
+	   visible without opening the modal. RVC variant is accent-tinted. */
+	.tk-kind {
+		flex: none;
+		font: 700 9px var(--font-mono, monospace);
+		letter-spacing: .06em;
+		color: var(--accent-color, #7dd3fc);
+		background: rgba(89, 181, 255, 0.12);
+		border: 1px solid rgba(89, 181, 255, 0.35);
+		border-radius: 4px;
+		padding: 2px 5px;
+	}
+	.tk-kind.rvc { color: var(--success-color, #4ade80); background: rgba(74, 222, 128, 0.12); border-color: rgba(74, 222, 128, 0.35); }
+	/* Q3: the per-row play/stop button (the shared hidden <audio> does the work). */
+	.tk-play {
+		flex: none;
+		font: 600 11px var(--font-family);
+		width: 26px;
+		height: 26px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: var(--bg-elevated);
+		border: 1px solid var(--border-light);
+		border-radius: 6px;
+		color: var(--text-secondary);
+		cursor: pointer;
+	}
+	.tk-play:hover { color: var(--accent-color, #7dd3fc); border-color: var(--accent-color, #7dd3fc); }
+	.tk-play.playing { color: var(--accent-color, #7dd3fc); border-color: var(--accent-color, #7dd3fc); background: rgba(89, 181, 255, 0.12); }
 	.tk-err {
 		max-width: 240px;
 		overflow: hidden;

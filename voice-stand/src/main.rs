@@ -246,7 +246,11 @@ fn synth_sine(in_: &SynthIn, out: &Path, pitch_table: &std::collections::BTreeMa
         let t = n as f64 / RATE as f64;
         let env = t.min((frames as f64 - n as f64) / (RATE as f64 * 0.01)).max(0.0);
         // 10 ms fade in/out so the sine never clicks into the mix.
-        let s = freq * t * std::f64::consts::TAU.sin() * 0.25 * env;
+        // A real sine at `freq` Hz: phase = 2*pi*freq*t. The old expression
+        // `freq * t * TAU.sin() * 0.25` evaluated sin(2*pi) ~ 0, so every sample
+        // was 0 - the tone was literally silent (the "no sound" report).
+        let phase = std::f64::consts::TAU * freq * t;
+        let s = phase.sin() * 0.35 * env;
         samples.push((s * 32_767.0).round().clamp(-32_767.0, 32_767.0) as i16);
     }
     write_wav_16_mono(out, RATE, &samples).map_err(|e| format!("sine write: {e}"))?;
