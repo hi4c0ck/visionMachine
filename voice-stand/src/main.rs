@@ -193,17 +193,21 @@ fn version_line() -> String {
     }
 }
 
-fn substitute(tok: &str, in_: &SynthIn, out: &Path) -> String {
-    tok.replace("{out}", &out.to_string_lossy())
+fn substitute(tok: &str, in_: &SynthIn, out: &Path, block: Option<&Path>) -> String {
+    let s = tok
+        .replace("{out}", &out.to_string_lossy())
         .replace("{in}", in_.in_path.as_deref().unwrap_or(""))
         .replace("{text}", &in_.text)
         .replace("{speed}", &in_.speed.to_string())
         .replace("{pitch}", &in_.pitch_semitones.to_string())
         .replace("{profile}", &in_.profile)
-        .replace(
-            "{engine}",
-            in_.engine.as_deref().unwrap_or(""),
-        )
+        .replace("{engine}", in_.engine.as_deref().unwrap_or(""));
+    // The block's own dir so a config can reference its bundled tool/models
+    // portably (`{block}/sapi-tts.ps1`, `{block}/models/…`).
+    match block {
+        Some(b) => s.replace("{block}", &b.to_string_lossy()),
+        None => s,
+    }
 }
 
 /// Dev/pipeline backend: a 22 kHz sine wav whose length follows the text
@@ -270,14 +274,22 @@ fn synth_cmd(cfg: &BlockConfig, in_: &SynthIn, out: &Path) -> Result<(), String>
     }
     let text_file = out.with_extension("txt");
     let _ = std::fs::write(&text_file, &in_.text);
+    let block = block_dir();
     let mut cmd = Command::new(&cfg.command);
     for a in &cfg.args {
-        cmd.arg(substitute(a, in_, out));
+        cmd.arg(substitute(a, in_, out, block.as_deref()));
     }
     cmd.env("VM_VOICE_TEXT_FILE", text_file.as_os_str());
     cmd.env("VM_VOICE_OUT", out.as_os_str());
     cmd.env("VM_VOICE_SPEED", in_.speed.to_string());
     cmd.env("VM_VOICE_PITCH", in_.pitch_semitones.to_string());
+    // Profile + engine let the tool pick a voice / model (README contract);
+    // the block's own dir lets `{block}/tool` args + env-only tools resolve.
+    cmd.env("VM_VOICE_PROFILE", in_.profile.as_str());
+    cmd.env("VM_VOICE_ENGINE", in_.engine.as_deref().unwrap_or(""));
+    if let Some(bd) = &block {
+        cmd.env("VM_VOICE_BLOCK_DIR", bd.as_os_str());
+    }
     // CONVERSION source clip (RVC route): the tool reshapes this clip into
     // the target voice. Empty for a pure-TTS request.
     cmd.env("VM_VOICE_IN", in_.in_path.as_deref().unwrap_or(""));

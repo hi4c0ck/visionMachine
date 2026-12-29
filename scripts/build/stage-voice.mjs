@@ -20,7 +20,7 @@
 //   super  (--features bundled-ffmpeg,bundled-voice)
 //                        : both sidecars in one ship.
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
@@ -83,6 +83,26 @@ function buildBlock() {
   }
 }
 
+// The block dir (config.json + tooling, e.g. voice-block/sapi-tts.ps1) lives
+// NEXT TO THE SIDEcar exe, not the app exe: the sidecar's block_dir() resolver
+// checks current_exe().parent()/voice-block after the VM_VOICE_BLOCK_DIR override.
+// Tauri's externalBin ships only the .exe, so stage the directory explicitly into
+// the release dir (where the sidecar resolves its block in dev/test).
+function stageBlockDir() {
+  const src = path.join(root, 'voice-block');
+  if (!existsSync(src)) {
+    console.log('[stage-voice] no voice-block/ source dir - skipping (pure binary sidecar, sine default).');
+    return;
+  }
+  const destDir = path.join(root, 'src-tauri', 'target', 'release', 'voice-block');
+  mkdirSync(destDir, { recursive: true });
+  for (const f of readdirSync(src)) {
+    if (!statSync(path.join(src, f)).isFile()) continue;
+    copyFileSync(path.join(src, f), path.join(destDir, f));
+    console.log(`[stage-voice] staged block file → ${path.relative(root, path.join(destDir, f))}`);
+  }
+}
+
 function stageForTarget(target, { throwOnNoBlock = true } = {}) {
   buildBlock();
   const isWin = target.includes('windows');
@@ -95,6 +115,7 @@ function stageForTarget(target, { throwOnNoBlock = true } = {}) {
   const dest = path.join(binariesDir, sidecarName(target));
   copyFileSync(src, dest);
   assertRealBinary(dest);
+  stageBlockDir();
   if (!isWin && process.platform !== 'win32') {
     // Non-Windows sidecars are launched directly; keep the exec bit. A
     // Windows cross-build target ships to Windows where the bit is meaningless,

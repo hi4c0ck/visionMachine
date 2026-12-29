@@ -1,0 +1,11 @@
+{
+  "backend": "cmd",
+  "command": "powershell",
+  "args": [
+    "-NoProfile",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    "{block}\\sapi-tts.ps1"
+  ]
+}
