@@ -191,6 +191,10 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	// The modal's open/close flag stays here (the trigger button in the sound
 	// section drives it); CutVoice owns the whole 4-step flow + RVC-convert.
 	let voiceModalOpen = $state(false);
+	// The voice lane the modal is editing IN PLACE (null = add-a-new-lane mode).
+	// Set by the ✎ button on a voice row in the sound section; the modal
+	// pre-fills from it and every action patches that same lane (no dupes).
+	let voiceEditTrack = $state<FinalCutTrack | null>(null);
 	// ── Voice lane (source:'voice') handlers. The S3 modal flow (text → TTS, record →
 	//    save, RVC convert) now lives in CutVoice (slice C3); the parent keeps the
 	//    tracks array + commit and receives finished tracks back through the props.
@@ -200,6 +204,20 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		// A recorded lane gets its live waveform now (exact old recToggle behavior);
 		// the TTS lane keeps the old flat-curve behavior — no new invoke for it.
 		if (track.voice?.mode === 'recorded') decodePeaks(track.id, track.assetPath ?? '');
+	}
+	// EDIT mode: patch the EXISTING voice lane (regenerated TTS / re-recorded /
+	// RVC-repointed asset) — the lane id is preserved, so no duplicate row and
+	// no lost placement/spans. decodePeaks refreshes the waveform from the
+	// new asset so the owner sees the edited clip, not the old one.
+	function editVoiceTrack(id: string, patch: Partial<FinalCutTrack>) {
+		const next = tracks.map((t) => (t.id === id ? { ...t, ...patch } : t));
+		if (!next.some((t) => t.id === id)) return;
+		tracks = next;
+		commit();
+		const done = tracks.find((t) => t.id === id);
+		if (done?.assetPath && done.assetPath !== (patch.assetPath ?? done.assetPath)) {
+			void decodePeaks(id, done.assetPath);
+		}
 	}
 	function reparentVoiceTrack(id: string, assetPath: string) {
 		patchTrack(id, { assetPath });
@@ -427,10 +445,15 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 			<CutVoice
 				session={session}
 				open={voiceModalOpen}
-				onOpenChange={(o) => (voiceModalOpen = o)}
+				onOpenChange={(o) => {
+					voiceModalOpen = o;
+					if (!o) voiceEditTrack = null;
+				}}
 				totalFrames={totalFramesUse}
 				onAddTrack={addVoiceTrack}
-				onRepointTrack={reparentVoiceTrack} />
+				onRepointTrack={reparentVoiceTrack}
+				editTrack={voiceEditTrack}
+				onEditTrack={editVoiceTrack} />
 
 
 		<CutMastering preset={preset} onPatch={patchPreset} />

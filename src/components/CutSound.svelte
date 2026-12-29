@@ -37,6 +37,7 @@
 		onToggleSpan,
 		onSetSrcEdge,
 		onOpenVoice,
+		onEditVoice = () => {},
 	} = $props<{
 		rows: readonly CutRow[];
 		fps: number;
@@ -54,6 +55,8 @@
 		onToggleSpan: (id: string, val: string) => void;
 		onSetSrcEdge: (id: string, edge: 'in' | 'out', raw: number) => void;
 		onOpenVoice: () => void;
+		/// Open the voice modal in EDIT mode for this existing voice lane.
+		onEditVoice?: (track: FinalCutTrack) => void;
 	}>();
 
 	// Pipe ids in session order — the span-label P-numbering reference. Derived
@@ -144,6 +147,13 @@
 				onclick={() => onImportAudio(t.id)}>
 				🎵
 			</button>
+			{#if t.source === 'voice'}
+				<button
+					class="tk-import tk-edit" title="Редактировать голосовую дорожку (текст / запись / RVC)"
+					onclick={() => onEditVoice(t)}>
+					✎
+				</button>
+			{/if}
 			<input
 				class="tk-label"
 				type="text"
@@ -367,6 +377,8 @@
 		font-size: 13px;
 	}
 	.tk-import:hover { color: var(--accent-color, #7dd3fc); border-color: var(--accent-color, #7dd3fc); }
+	.tk-edit { color: var(--text-secondary); border-color: var(--border-light, var(--border)); }
+	.tk-edit:hover { color: var(--accent-color, #7dd3fc); border-color: var(--accent-color, #7dd3fc); }
 	.tk-err {
 		max-width: 240px;
 		overflow: hidden;

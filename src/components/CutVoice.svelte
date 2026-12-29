@@ -19,6 +19,8 @@
 		totalFrames,
 		onAddTrack,
 		onRepointTrack,
+		editTrack = null,
+		onEditTrack = () => {},
 	} = $props<{
 		session: SessionData | null;
 		open: boolean;
@@ -29,6 +31,12 @@
 		onAddTrack: (track: FinalCutTrack) => void;
 		/// RVC route: re-point the recorded lane's assetPath at the converted wav.
 		onRepointTrack: (id: string, assetPath: string) => void;
+		/// EDIT mode: the lane this modal edits in place (the ✎ on a voice lane in
+		/// the sound section). Absent/null = "add a new lane" mode.
+		editTrack?: FinalCutTrack | null;
+		/// EDIT mode: apply a patch to the existing lane (the parent does
+		/// patchTrack + commit; no new lane is ever created).
+		onEditTrack?: (id: string, patch: Partial<FinalCutTrack>) => void;
 	}>();
 
 	// ── Voice lane (source:'voice'): the "ввести / записать / прослушать / тунить" flow.
@@ -74,6 +82,18 @@
 			recTrackId = '';
 			recPreviewUrl = '';
 			voiceNote = '';
+			// EDIT mode: pre-fill from the lane being edited so the actions
+			// below (regenerate / re-record / RVC) update THAT lane in place.
+			if (editTrack) {
+				const et = editTrack;
+				voiceText = et.voice?.text ?? '';
+				voiceProfile = et.voice?.profile || voiceProfiles[0]?.id || 'rasskazhatel-ru';
+				voiceSpeed = et.voice?.speed ?? 1.0;
+				voicePitch = et.voice?.pitchSemitones ?? 0;
+				voiceModalTab = et.voice?.mode === 'recorded' ? 'rec' : 'text';
+				recAssetPath = et.assetPath ?? '';
+				recTrackId = et.id; // the RVC convert acts on this same lane
+			}
 			modalReady = true;
 		})();
 	});
@@ -101,6 +121,18 @@
 					},
 				},
 			);
+			if (editTrack) {
+				// EDIT mode: regenerate THIS lane's TTS clip in place — a new
+				// assetPath on the same lane id, so no duplicate row is created.
+				onEditTrack(editTrack.id, {
+					assetPath: res.assetPath,
+					voice: { mode: 'text', text: voiceText, profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
+					label: res.isRealAudio ? `Голос · ${voiceProfile}` : `Голос · ${voiceProfile} (тихо)`,
+				});
+				if (!res.isRealAudio) voiceNote = res.note;
+				onOpenChange(false);
+				return;
+			}
 			// Add the voice lane to the timeline (same mechanic as added tracks).
 			onAddTrack({
 				id: `trk-${Date.now()}`,
@@ -253,27 +285,37 @@
 							},
 						);
 						recAssetPath = res.assetPath;
-						// Add a recorded voice lane to the timeline: same placement
-						// mechanic as added/voice-text tracks, so it mixes for real.
-						const track: FinalCutTrack = {
-							id: `trk-${Date.now()}`,
-							source: 'voice',
-							label: `Запись · ${recMime.replace('audio/', '')} (${(res.bytes / 1024).toFixed(0)} KB)`,
-							assetPath: res.assetPath,
-							srcInSec: 0,
-							srcOutSec: 0,
-							placeAtFrame: 0,
-							placeLenFrames: totalFrames,
-							loop: false,
-							fadeInSec: 0.1,
-							fadeOutSec: 0.1,
-							gainDb: -6,
-							span: 'whole',
-							spans: ['whole'],
-							voice: { mode: 'recorded', text: '', profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
-						};
-						onAddTrack(track);
-						recTrackId = track.id; // capture for the convert action
+						if (editTrack && recTrackId) {
+							// EDIT mode: re-recording replaces THIS lane's asset in
+							// place — the same lane id is patched, no duplicate row.
+							onEditTrack(recTrackId, {
+								assetPath: res.assetPath,
+								label: `Запись · ${recMime.replace('audio/', '')} (${(res.bytes / 1024).toFixed(0)} KB)`,
+								voice: { mode: 'recorded', text: '', profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
+							});
+						} else {
+							// Add a recorded voice lane to the timeline: same placement
+							// mechanic as added/voice-text tracks, so it mixes for real.
+							const track: FinalCutTrack = {
+								id: `trk-${Date.now()}`,
+								source: 'voice',
+								label: `Запись · ${recMime.replace('audio/', '')} (${(res.bytes / 1024).toFixed(0)} KB)`,
+								assetPath: res.assetPath,
+								srcInSec: 0,
+								srcOutSec: 0,
+								placeAtFrame: 0,
+								placeLenFrames: totalFrames,
+								loop: false,
+								fadeInSec: 0.1,
+								fadeOutSec: 0.1,
+								gainDb: -6,
+								span: 'whole',
+								spans: ['whole'],
+								voice: { mode: 'recorded', text: '', profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
+							};
+							onAddTrack(track);
+							recTrackId = track.id; // capture for the convert action
+						}
 						voiceNote = '';
 					} catch (e) {
 						voiceNote = 'Запись не сохранилась: ' + String(e).replace(/^Error:/, '').slice(0, 120);
