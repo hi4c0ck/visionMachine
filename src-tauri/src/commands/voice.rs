@@ -195,10 +195,13 @@ fn voice_bank_dir(session_root: &std::path::Path) -> std::path::PathBuf {
     session_root.join("voice-bank")
 }
 
-fn voice_out_dir(session_root: &std::path::Path) -> std::path::PathBuf {
+fn voice_out_dir(session_root: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let d = session_root.join("voice");
-    let _ = std::fs::create_dir_all(&d);
-    d
+    // A create failure used to be swallowed (`let _ =`): the engine then died
+    // inside its tool with a bare "exit Some(1)" and no clue. Surface it.
+    std::fs::create_dir_all(&d)
+        .map_err(|e| format!("create voice dir {}: {e}", d.display()))?;
+    Ok(d)
 }
 
 /// Synthesize a TTS clip from the lane's text into `<session>/voice/<id>.wav`.
@@ -229,8 +232,29 @@ pub async fn generate_voice_sample(
         base.join(&composer.name)
     };
 
-    let out_dir = voice_out_dir(&session_root);
-    let fname = format!("voice-{}.wav", sanitize_id(&input.lane.id_or_default()));
+    let out_dir = voice_out_dir(&session_root)?;
+    let base = sanitize_id(&input.lane.id_or_default());
+    let is_conversion = input
+        .input_audio_path
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let fname = if is_conversion {
+        // CONVERSION route: the source clip (inPath) must never equal the
+        // output file. The modal's "convert the TTS clip" hands us the just
+        // synthesized voice-<profile>.wav as the source; a profile-keyed
+        // output would then be that SAME file -> the tool is told to "copy a
+        // file onto itself" and hard-fails (Copy-Item IOException ->
+        // "exit Some(1)"). A unique converted name keeps in != out even
+        // across repeated converts.
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        format!("voice-{base}-conv-{ts}.wav")
+    } else {
+        format!("voice-{base}.wav")
+    };
     let out_path = out_dir.join(&fname);
 
     // ── Pluggable engine seam ─────────────────────────────────────────
@@ -487,7 +511,7 @@ pub async fn save_voice_recording(
         return Err("save_voice_recording: empty recording".into());
     }
 
-    let out_dir = voice_out_dir(&session_root);
+    let out_dir = voice_out_dir(&session_root)?;
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())

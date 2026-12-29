@@ -273,6 +273,15 @@ fn synth_cmd(cfg: &BlockConfig, in_: &SynthIn, out: &Path) -> Result<(), String>
         return Err("backend:cmd needs a \"command\"".into());
     }
     let text_file = out.with_extension("txt");
+    // The block owns the "write the wav to outPath" contract: guarantee the
+    // destination directory exists before spawning the tool or writing the
+    // text sibling. Without this a missing <session>/voice dir makes the cmd
+    // tool (powershell SAPI / python piper) fail with DirectoryNotFound ->
+    // the stand reports a bare "exit Some(1)" with no useful detail.
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create output dir {} : {e}", out.display()))?;
+    }
     let _ = std::fs::write(&text_file, &in_.text);
     let block = block_dir();
     let mut cmd = Command::new(&cfg.command);

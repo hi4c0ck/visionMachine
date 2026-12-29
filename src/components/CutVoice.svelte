@@ -184,7 +184,7 @@
 			ttsPreviewUrl = ((await toMediaUrl(res.assetPath)) ?? '') + '?v=' + Date.now();
 			voiceNote = res.isRealAudio ? '' : res.note;
 		} catch (e) {
-			voiceNote = String(e).replace(/^Error:/, '').slice(0, 160);
+			voiceNote = String(e).replace(/^Error:/, '').slice(0, 400);
 		} finally {
 			busy = false;
 		}
@@ -219,7 +219,7 @@
 			ttsPreviewUrl = ((await toMediaUrl(res.assetPath)) ?? ttsPreviewUrl) + '?v=' + Date.now();
 			voiceNote = res.isRealAudio ? '' : res.note;
 		} catch (e) {
-			voiceNote = String(e).replace(/^Error:/, '').slice(0, 160);
+			voiceNote = String(e).replace(/^Error:/, '').slice(0, 400);
 		} finally {
 			busy = false;
 		}
@@ -424,7 +424,7 @@
 						}
 						voiceNote = '';
 					} catch (e) {
-						voiceNote = 'Запись не сохранилась: ' + String(e).replace(/^Error:/, '').slice(0, 120);
+						voiceNote = 'Запись не сохранилась: ' + String(e).replace(/^Error:/, '').slice(0, 200);
 					}
 				}
 			};
@@ -436,7 +436,7 @@
 		} catch (e) {
 			stopRecTimer();
 			recording = false;
-			voiceNote = 'Микрофон недоступен: ' + String((e as Error)?.message ?? e).replace(/^Error:/, '').slice(0, 120);
+			voiceNote = 'Микрофон недоступен: ' + String((e as Error)?.message ?? e).replace(/^Error:/, '').slice(0, 200);
 		}
 	}
 
@@ -476,7 +476,7 @@
 			recPreviewUrl = ((await toMediaUrl(res.assetPath)) ?? recPreviewUrl) + '?v=' + Date.now();
 			voiceNote = res.isRealAudio ? '' : res.note;
 		} catch (e) {
-			voiceNote = String(e).replace(/^Error:/, '').slice(0, 160);
+			voiceNote = String(e).replace(/^Error:/, '').slice(0, 400);
 		} finally {
 			busy = false;
 		}
