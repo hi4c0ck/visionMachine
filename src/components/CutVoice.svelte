@@ -332,141 +332,317 @@
 
 {#if open && modalReady}
 <div class="voice-modal" role="dialog" aria-modal="true" aria-label="Голос">
-	<div class="vm-head">
-		<span class="vm-title">🎤 Голос — 4 шага</span>
-		<button class="vm-x" onclick={() => onOpenChange(false)} aria-label="Закрыть">✕</button>
-	</div>
-	<div class="vm-steps">
-		<div class={voiceModalTab === 'text' ? 'on' : ''}>1 · Текст / Голос</div>
-		<div class="on">2 · Прослушать</div>
-		<div>3 · Тюнинг</div>
-		<div>4 · В ленту</div>
-	</div>
-
-	<div class="vm-tabs">
-		<button class:on={voiceModalTab === 'text'} onclick={() => (voiceModalTab = 'text')}>✍ Текст → TTS</button>
-		<button class:on={voiceModalTab === 'rec'} onclick={() => (voiceModalTab = 'rec')}>🎙 Записать</button>
-	</div>
-
-	{#if voiceModalTab === 'text'}
-	<textarea
-		class="vm-text"
-		placeholder="Введи текст для озвучки… напр.: «В глубине леса стояла тёмная башня…»"
-		value={voiceText}
-		aria-label="Текст для TTS"
-		oninput={(e) => (voiceText = (e.currentTarget as HTMLTextAreaElement).value)}
-	></textarea>
-	{/if}
-	{#if voiceModalTab === 'rec'}
-	<div class="vm-rec">
-		<button class="vm-recbtn" class:recording onclick={recToggle}>
-				{recording ? '⏹ Стоп · ' + fmtRec(recSeconds) : '⏺ Записать'}
-			</button>
-		{#if recording}
-			<span class="vm-level" role="status" aria-label="Запись идёт — уровень с микрофона">
-				<i style="width:{Math.round(recLevel * 100)}%"></i>
-			</span>
-		{/if}
-		<span class="muted">Голос с микрофона ({recMime.replace('audio/', '')}) — конвертируем в выбранный профиль.</span>
-	</div>
-	{#if recPreviewUrl}
-	<!-- 2 · Прослушать: the saved recording, played back before it joins the
-	     timeline. The lane is already added on save (step 4), so this is
-	     the owner's listen-and-judge moment, not a dead hint. -->
-	<div class="vm-preview">
-		<span class="vm-lbl">2 · Прослушать (запись сохранена в сессию)</span>
-		<audio controls src={recPreviewUrl} style="width:100%"></audio>
-	</div>
-	{/if}
-	{#if recAssetPath}
-	<!-- RVC route: the recording (audio in) is reshaped into the selected
-	     profile (audio out) by the external engine block, not re-synthesized.
-	     Until the owner drops a real RVC tool into the block's cmd backend, the
-	     block's dev pass-through carries the source clip through. -->
-	<div class="vm-convert">
-		<button class="go" onclick={convertVoice}>⇄ Конвертировать запись в профиль →</button>
-		<span class="muted" title="Conversion runs through the external vision-voice-engine block">RVC: аудио → аудио</span>
-	</div>
-	{/if}
-	{/if}
-
-	<div class="vm-profiles">
-		<span class="vm-lbl">Голос (профиль из банка)</span>
-		<div class="vm-picks">
-			{#each (voiceProfiles.length ? voiceProfiles : [{ id: 'rasskazhatel-ru', name: 'Rasskazhatel RU' }]) as p (p.id)}
-			<button class:active={voiceProfile === p.id} onclick={() => (voiceProfile = p.id)}>{p.name}</button>
-			{/each}
+	<div class="vm">
+		<div class="vm-head">
+			<span class="vm-title">🎤 Голос</span>
+			<span class="vm-sub muted">записать · прослушать · в ленту</span>
+			<button class="vm-x" onclick={() => onOpenChange(false)} aria-label="Закрыть">✕</button>
 		</div>
-	</div>
 
-	<div class="vm-tune">
-		<span>Скорость
-			<CutFader label="" min={0.5} max={2} step={0.1}
-				value={voiceSpeed} unit="×" width={100}
-				onValue={(v) => (voiceSpeed = v)} />
-		</span>
-		<span>Тон (полутона)
-			<CutFader label="" min={-12} max={12} step={1}
-				value={voicePitch} unit="st" width={100}
-				onValue={(v) => (voicePitch = v)} />
-		</span>
-		<span class="muted" title="Предпрослушивание появляется, когда TTS-рантайм подключён">Прослушать — скоро (TTS)</span>
-	</div>
+		<div class="vm-body">
+			<div class="vm-tabs" role="tablist">
+				<button role="tab" class:on={voiceModalTab === 'text'} onclick={() => (voiceModalTab = 'text')}>✍ Текст → TTS</button>
+				<button role="tab" class:on={voiceModalTab === 'rec'} onclick={() => (voiceModalTab = 'rec')}>🎙 Записать</button>
+			</div>
 
-	{#if voiceNote}
-	<div class="vm-note">{voiceNote}</div>
-	{/if}
+			{#if voiceModalTab === 'text'}
+			<textarea
+				class="vm-text"
+				placeholder="Введи текст для озвучки… напр.: «В глубине леса стояла тёмная башня…»"
+				value={voiceText}
+				aria-label="Текст для TTS"
+				oninput={(e) => (voiceText = (e.currentTarget as HTMLTextAreaElement).value)}
+			></textarea>
+			<span class="vm-cap muted">Пока TTS-рантайм не подключён (voice-block), в ленту пойдёт тихая заглушка — дорожка уже режется и миксуется.</span>
+			{/if}
 
-	<div class="vm-foot">
-		<button class="ghost" onclick={() => onOpenChange(false)}>Отмена</button>
-		<button class="go" onclick={generateVoice} disabled={!voiceText.trim()}>Добавить в ленту →</button>
+			{#if voiceModalTab === 'rec'}
+			<!-- 1 · запись: кнопка + живой уровень + таймер -->
+			<div class="vm-rec">
+				<button class="vm-recbtn" class:recording onclick={recToggle}>
+					{recording ? '⏹ Стоп · ' + fmtRec(recSeconds) : recAssetPath ? '⏺ Записать заново' : '⏺ Записать'}
+				</button>
+				{#if recording}
+					<span class="vm-level" role="status" aria-label="Идёт запись — уровень с микрофона">
+						<i style="width:{Math.round(recLevel * 100)}%"></i>
+					</span>
+				{/if}
+				<span class="vm-cap muted">Голос с микрофона · {recMime.replace('audio/', '')}</span>
+			</div>
+
+			<!-- 2 · прослушать: базовый use case — плеер сразу после остановки записи -->
+			{#if recPreviewUrl}
+				<div class="vm-preview">
+					<span class="vm-lbl">Прослушать запись</span>
+					<audio controls src={recPreviewUrl} style="width:100%"></audio>
+					<span class="vm-cap ok">✓ добавлена в ленту как «Запись · {recMime.replace('audio/', '')}»</span>
+				</div>
+			{/if}
+
+			<!-- 3 · опционально: RVC-конвертация в выбранный профиль -->
+			{#if recAssetPath}
+				<div class="vm-convert">
+					<button onclick={convertVoice}>⇄ Конвертировать в профиль «{voiceProfile}»</button>
+					<span class="vm-cap muted">RVC: аудио → аудио · внешний vision-voice-engine</span>
+				</div>
+			{/if}
+			{/if}
+
+			<!-- общие: профиль + тюнинг -->
+			<div class="vm-section">
+				<span class="vm-lbl">Голос (профиль из банка)</span>
+				<div class="vm-picks">
+					{#each (voiceProfiles.length ? voiceProfiles : [{ id: 'rasskazhatel-ru', name: 'Rasskazhatel RU' }]) as p (p.id)}
+					<button class:active={voiceProfile === p.id} onclick={() => (voiceProfile = p.id)}>{p.name}</button>
+					{/each}
+				</div>
+			</div>
+
+			<div class="vm-section">
+				<span class="vm-lbl">Тюнинг</span>
+				<div class="vm-tune">
+					<div class="vm-tune-row">
+						<span class="vm-tune-lbl">Скорость</span>
+						<CutFader label="" min={0.5} max={2} step={0.1}
+							value={voiceSpeed} unit="×" width={140}
+							onValue={(v) => (voiceSpeed = v)} />
+					</div>
+					<div class="vm-tune-row">
+						<span class="vm-tune-lbl">Тон</span>
+						<CutFader label="" min={-12} max={12} step={1}
+							value={voicePitch} unit="ст" width={140}
+							onValue={(v) => (voicePitch = v)} />
+					</div>
+				</div>
+			</div>
+
+			{#if voiceNote}
+				<div class="vm-note">{voiceNote}</div>
+			{/if}
+		</div>
+
+		<div class="vm-foot">
+			{#if voiceModalTab === 'text'}
+				<button class="go" onclick={generateVoice} disabled={!voiceText.trim()}>Добавить в ленту →</button>
+			{/if}
+			<button class="ghost" onclick={() => onOpenChange(false)}>
+				{recAssetPath ? 'Готово — запись в ленте' : 'Отмена'}
+			</button>
+		</div>
 	</div>
 </div>
 {/if}
 
 <style>
-	/* ── Voice modal (carried verbatim from CutPanel; scoped here) ── */
-	.vm-head { display: flex; align-items: center; justify-content: space-between; }
-	.vm-title { font-weight: 700; font-size: 13px; }
-	.vm-x { background: none; border: 0; color: var(--text-secondary); cursor: pointer; font-size: 14px; }
-	.vm-steps { display: flex; gap: 6px; font-size: 10.5px; color: var(--text-tertiary); }
-	.vm-steps div { flex: 1; text-align: center; padding: 6px 4px; border-radius: 6px; background: var(--bg-tertiary); border: 1px solid var(--border); }
-	.vm-steps div.on { background: var(--accent-color); color: var(--bg-primary); font-weight: 700; border-color: var(--accent-color); }
-	.vm-tabs { display: flex; gap: 8px; }
-	.vm-tabs button { flex: 1; font: 600 12px var(--font-family); color: var(--text-secondary); background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 9px; cursor: pointer; }
-	.vm-tabs button.on { background: var(--accent-soft, rgba(89, 181, 255, 0.16)); border-color: var(--accent-color); color: var(--text-primary); }
-	.vm-text { width: 100%; min-height: 84px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; color: var(--text-primary); font: 14px var(--font-family); padding: 10px; resize: vertical; }
-	.vm-rec { background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 14px; text-align: center; display: grid; gap: 8px; justify-items: center; }
-	.vm-level { display: block; width: 100%; height: 8px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
-	.vm-level i { display: block; height: 100%; background: var(--accent-color, #59b5ff); opacity: .9; transition: width .08s linear; }
-	.vm-recbtn { font: 600 13px var(--font-family); background: #ef4444; color: #fff; border: 0; border-radius: 8px; padding: 9px 18px; cursor: pointer; }
+	/* ── Voice modal overlay ── */
+	.voice-modal {
+		position: fixed;
+		inset: 0;
+		z-index: 60;
+		display: grid;
+		place-items: center;
+		background: rgba(0, 0, 0, 0.6);
+		padding: 20px;
+	}
+	/* The card: fixed head + scrollable body + sticky foot — the buttons can
+	   never run off-screen no matter how much content the tabs carry. */
+	.vm {
+		background: var(--bg-secondary);
+		border: 1px solid var(--border-light);
+		border-radius: 12px;
+		width: 100%;
+		max-width: 520px;
+		max-height: 84vh;
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+	}
+	.vm-head {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 12px 16px;
+		border-bottom: 1px solid var(--border);
+		flex: none;
+	}
+	.vm-title { font-weight: 700; font-size: 14px; }
+	.vm-sub { font-size: 10.5px; letter-spacing: .04em; }
+	.vm-x {
+		margin-left: auto;
+		background: none;
+		border: 0;
+		color: var(--text-secondary);
+		cursor: pointer;
+		font-size: 14px;
+		padding: 4px;
+		border-radius: 6px;
+	}
+	.vm-x:hover { color: var(--text-primary); background: var(--bg-tertiary); }
+	.vm-body {
+		padding: 14px 16px;
+		display: grid;
+		gap: 12px;
+		overflow-y: auto;
+		flex: 1;
+		min-height: 0;
+	}
+	.vm-tabs {
+		display: flex;
+		gap: 8px;
+		flex: none;
+	}
+	.vm-tabs button {
+		flex: 1;
+		font: 600 12px var(--font-family);
+		color: var(--text-secondary);
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 9px;
+		cursor: pointer;
+	}
+	.vm-tabs button.on {
+		background: var(--accent-soft, rgba(89, 181, 255, 0.16));
+		border-color: var(--accent-color);
+		color: var(--text-primary);
+	}
+	/* ── text tab ── */
+	.vm-text {
+		width: 100%;
+		min-height: 84px;
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		color: var(--text-primary);
+		font: 14px var(--font-family);
+		padding: 10px;
+		resize: vertical;
+		box-sizing: border-box;
+	}
+	/* ── recording flow (record → listen → optional RVC) ── */
+	.vm-rec {
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 14px;
+		display: grid;
+		gap: 8px;
+		justify-items: center;
+		text-align: center;
+	}
+	.vm-recbtn {
+		font: 600 13px var(--font-family);
+		background: #ef4444;
+		color: #fff;
+		border: 0;
+		border-radius: 8px;
+		padding: 9px 22px;
+		cursor: pointer;
+	}
 	.vm-recbtn.recording { background: var(--accent-color); color: var(--bg-primary); }
-	.vm-preview { display: grid; gap: 6px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+	.vm-level {
+		display: block;
+		width: 100%;
+		height: 8px;
+		background: var(--bg-elevated);
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		overflow: hidden;
+	}
+	.vm-level i {
+		display: block;
+		height: 100%;
+		width: 0;
+		background: var(--accent-color, #59b5ff);
+		opacity: .9;
+		transition: width .08s linear;
+	}
+	.vm-preview {
+		display: grid;
+		gap: 6px;
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 10px;
+	}
 	.vm-preview audio { width: 100%; }
-	.vm-convert { display: grid; gap: 4px; grid-template-columns: auto 1fr; align-items: center; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
-	.vm-convert .go { background: var(--accent-color); color: var(--bg-primary); border: 0; font: 600 13px var(--font-family); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
-	.vm-profiles { display: grid; gap: 6px; }
-	.vm-lbl { font-size: 11px; color: var(--text-secondary); }
+	.vm-convert {
+		display: grid;
+		gap: 4px;
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 10px;
+	}
+	.vm-convert > button {
+		font: 600 12px var(--font-family);
+		color: var(--text-primary);
+		background: transparent;
+		border: 1px solid var(--border-light);
+		border-radius: 8px;
+		padding: 8px 12px;
+		cursor: pointer;
+	}
+	.vm-convert > button:hover { border-color: var(--accent-color); color: var(--accent-color); }
+	/* ── shared sections ── */
+	.vm-section { display: grid; gap: 6px; }
+	.vm-lbl { font-size: 11px; color: var(--text-secondary); font-weight: 600; }
+	.vm-cap { font-size: 10px; color: var(--text-muted); display: block; }
+	.vm-cap.ok { color: var(--success-color, #4ade80); font-weight: 600; }
 	.vm-picks { display: flex; flex-wrap: wrap; gap: 6px; }
-	.vm-picks button { font: 12px var(--font-family); color: var(--text-primary); background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 16px; padding: 6px 12px; cursor: pointer; }
-	.vm-picks button.active { border-color: var(--accent-color); color: var(--accent-color); background: var(--accent-soft, rgba(89, 181, 255, 0.12)); }
-	.vm-tune { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; font-size: 11px; color: var(--text-secondary); align-items: center; }
-	.vm-tune span { display: grid; gap: 4px; grid-auto-flow: column; align-items: center; }
-	.vm-note { font-size: 11px; color: #f59e0b; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 6px; padding: 8px; }
-	.vm-foot { display: flex; justify-content: flex-end; gap: 10px; }
-	.vm-foot button { font: 600 13px var(--font-family); border-radius: 8px; padding: 9px 16px; cursor: pointer; border: 1px solid var(--border); }
+	.vm-picks button {
+		font: 12px var(--font-family);
+		color: var(--text-primary);
+		background: var(--bg-tertiary);
+		border: 1px solid var(--border);
+		border-radius: 16px;
+		padding: 6px 12px;
+		cursor: pointer;
+	}
+	.vm-picks button.active {
+		border-color: var(--accent-color);
+		color: var(--accent-color);
+		background: var(--accent-soft, rgba(89, 181, 255, 0.12));
+	}
+	/* The tune row: a clean 2-column grid — label + fader per row, no
+	   off-screen overflow even at narrow modal widths. */
+	.vm-tune { display: grid; grid-template-columns: 1fr; gap: 8px; }
+	.vm-tune-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		font-size: 11px;
+		color: var(--text-secondary);
+	}
+	.vm-tune-lbl { min-width: 52px; }
+	.vm-note {
+		font-size: 11px;
+		color: #f59e0b;
+		background: rgba(245, 158, 11, 0.1);
+		border: 1px solid rgba(245, 158, 11, 0.3);
+		border-radius: 6px;
+		padding: 8px;
+	}
+	/* ── sticky footer: never runs off the screen ── */
+	.vm-foot {
+		display: flex;
+		justify-content: flex-end;
+		gap: 10px;
+		padding: 12px 16px;
+		border-top: 1px solid var(--border);
+		background: var(--bg-secondary);
+		flex: none;
+	}
+	.vm-foot button {
+		font: 600 13px var(--font-family);
+		border-radius: 8px;
+		padding: 9px 16px;
+		cursor: pointer;
+		border: 1px solid var(--border);
+	}
 	.vm-foot .ghost { background: none; color: var(--text-secondary); }
 	.vm-foot .go { background: var(--accent-color); color: var(--bg-primary); border-color: var(--accent-color); font-weight: 700; }
 	.vm-foot .go:disabled { opacity: 0.4; cursor: not-allowed; }
-
-	/* ── Voice lane modal overlay (carried verbatim from CutPanel) ── */
-	.voice-modal {
-		position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
-		background: rgba(0, 0, 0, 0.6); padding: 20px;
-	}
-	.voice-modal > div { background: var(--bg-secondary); border: 1px solid var(--border-light); border-radius: 12px; padding: 18px; width: 100%; max-width: 520px; display: grid; gap: 14px; }
-
-	/* Shared utility this section consumes (.mono removed — the modal only uses
-	   .muted; the tune inputs are styled via .vm-tune input). */
 	.muted { color: var(--text-muted); }
 </style>
