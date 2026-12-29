@@ -1,0 +1,7 @@
+{
+  "backend": "cmd",
+  "command": "python",
+  "args": [
+    "{block}\\piper-tts.py"
+  ]
+}

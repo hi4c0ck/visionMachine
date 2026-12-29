@@ -135,6 +135,11 @@ src-tauri/binaries/vision-voice-engine-*
 # tar/zip extraction scratch trees dropped under binaries/ during staging
 src-tauri/binaries/.extract-*
 
+# Piper model cache (downloaded via voice-block/fetch-piper.ps1, ~315 MB total):
+# local-only, never committed or staged into the build — the tiny variant
+# stays model-free and the super build ships the sidecar + config only.
+voice-block/voices/
+
 # Batch scripts in repo root (use build.bat instead)
 build-now.bat
 build_app.bat
