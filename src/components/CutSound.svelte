@@ -99,7 +99,10 @@
 		}
 		playingId = t.id;
 		if (audioRef) {
-			audioRef.src = url;
+			// Cache-bust: a conversion rewrites the SAME wav path on disk, and
+			// the WebView may keep the previous response; force a fresh load so
+			// the owner hears what the lane actually points at now.
+			audioRef.src = url + '?v=' + Date.now();
 			void audioRef.play().catch(() => {});
 		}
 	}
