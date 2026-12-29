@@ -244,11 +244,15 @@ fn synth_sine(in_: &SynthIn, out: &Path, pitch_table: &std::collections::BTreeMa
     let mut samples = Vec::with_capacity(frames);
     for n in 0..frames {
         let t = n as f64 / RATE as f64;
-        let env = t.min((frames as f64 - n as f64) / (RATE as f64 * 0.01)).max(0.0);
         // 10 ms fade in/out so the sine never clicks into the mix.
         // A real sine at `freq` Hz: phase = 2*pi*freq*t. The old expression
         // `freq * t * TAU.sin() * 0.25` evaluated sin(2*pi) ~ 0, so every sample
         // was 0 - the tone was literally silent (the "no sound" report).
+        // The env fade-in was also unbounded (raw seconds), which made the
+        // tone grow in amplitude across the clip - the "rising rumble".
+        let fade_in = (t / 0.01).min(1.0); // 0..1 across the first 10 ms
+        let fade_out = ((frames as f64 - n as f64) / (RATE as f64 * 0.01)).max(0.0);
+        let env = fade_in.min(fade_out);
         let phase = std::f64::consts::TAU * freq * t;
         let s = phase.sin() * 0.35 * env;
         samples.push((s * 32_767.0).round().clamp(-32_767.0, 32_767.0) as i16);
