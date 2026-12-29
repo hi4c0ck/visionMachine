@@ -195,6 +195,9 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	// Set by the ✎ button on a voice row in the sound section; the modal
 	// pre-fills from it and every action patches that same lane (no dupes).
 	let voiceEditTrack = $state<FinalCutTrack | null>(null);
+	// NEW-LANE draft (text + profile + tuning) kept across modal open/close so
+	// closing the modal without "Добавить в ленту" never wipes the typed text.
+	let voiceDraft = $state<{ text: string; profile: string; speed: number; pitch: number } | null>(null);
 	// ── Voice lane (source:'voice') handlers. The S3 modal flow (text → TTS, record →
 	//    save, RVC convert) now lives in CutVoice (slice C3); the parent keeps the
 	//    tracks array + commit and receives finished tracks back through the props.
@@ -457,10 +460,12 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 					if (!o) voiceEditTrack = null;
 				}}
 				totalFrames={totalFramesUse}
-				onAddTrack={addVoiceTrack}
+				onAddTrack={(t) => { addVoiceTrack(t); voiceDraft = null; }}
 				onRepointTrack={reparentVoiceTrack}
 				editTrack={voiceEditTrack}
-				onEditTrack={editVoiceTrack} />
+				onEditTrack={editVoiceTrack}
+				draft={voiceEditTrack ? null : voiceDraft}
+				onDraft={(d) => (voiceEditTrack ? undefined : (voiceDraft = d))} />
 
 
 		<CutMastering preset={preset} onPatch={patchPreset} />

@@ -21,6 +21,8 @@
 		onRepointTrack,
 		editTrack = null,
 		onEditTrack = () => {},
+		draft = null,
+		onDraft = () => {},
 	} = $props<{
 		session: SessionData | null;
 		open: boolean;
@@ -37,6 +39,12 @@
 		/// EDIT mode: apply a patch to the existing lane (the parent does
 		/// patchTrack + commit; no new lane is ever created).
 		onEditTrack?: (id: string, patch: Partial<FinalCutTrack>) => void;
+		/// NEW-LANE draft (text + tuning) persisted by the parent across modal
+		/// open/close, so closing the modal never wipes the typed text.
+		draft?: { text: string; profile: string; speed: number; pitch: number } | null;
+		/// NEW-LANE: called on close with the current values so the parent can
+		/// keep them for the next open. Edit mode never writes the draft.
+		onDraft?: (d: { text: string; profile: string; speed: number; pitch: number }) => void;
 	}>();
 
 	// ── Voice lane (source:'voice'): the "ввести / записать / прослушать / тунить" flow.
@@ -79,16 +87,19 @@
 			// Which engine is live right now (the stand's --version line, or
 			// '' when no block is registered). A pure read; the whole honest
 			// caption scheme in the modal hangs off this one string.
+			lastMode = editTrack ? 'edit' : 'new';
 			try {
 				const st = await invoke<{ source: string; versionLine: string }>('probe_voice_stand');
 				engineLine = st.source && st.source !== 'none' ? st.versionLine : '';
 			} catch {
 				engineLine = '';
 			}
-			voiceText = '';
-			voiceProfile = voiceProfiles[0]?.id ?? 'rasskazhatel-ru';
-			voiceSpeed = 1.0;
-			voicePitch = 0;
+			// NEW-LANE: pre-fill from the persisted draft (blank slate when
+			// there is none) — closing the modal must not wipe typed text.
+			voiceText = draft?.text ?? '';
+			voiceProfile = draft?.profile || voiceProfiles[0]?.id || 'rasskazhatel-ru';
+			voiceSpeed = draft?.speed ?? 1.0;
+			voicePitch = draft?.pitch ?? 0;
 			voiceModalTab = 'text';
 			recording = false;
 			stopRecTimer();
@@ -121,6 +132,22 @@
 	});
 
 	let voiceNote = $state('');
+
+	// Which mode the modal was opened in (the parent nulls editTrack the moment
+	// the modal closes, so the prop can't be read reliably on close). Set in
+	// the open handler; drives whether a closing snapshot is taken.
+	let lastMode: 'edit' | 'new' = 'new';
+
+	// NEW-LANE: keep the typed text + tuning across close/reopen so closing
+	// the modal without "Добавить в ленту" never wipes the draft. Called from
+	// the two close buttons; a successful commit (commitTts) closes directly
+	// and skips this, so the next open starts clean.
+	function requestClose() {
+		if (lastMode === 'new') {
+			onDraft({ text: voiceText, profile: voiceProfile, speed: voiceSpeed, pitch: voicePitch });
+		}
+		onOpenChange(false);
+	}
 
 	// ── TTS in-modal flow (Q2): generate a clip, PREVIEW it in the modal,
 	//    optionally RVC-convert it, THEN commit. The lane is not created until
@@ -455,7 +482,7 @@
 			{:else}
 				<span class="vm-engine off" title="Никакой voice-блок не зарегистрирован — TTS будет тихой заглушкой">движок: нет (тихая заглушка)</span>
 			{/if}
-			<button class="vm-x" onclick={() => onOpenChange(false)} aria-label="Закрыть">✕</button>
+			<button class="vm-x" onclick={requestClose} aria-label="Закрыть">✕</button>
 		</div>
 
 		<div class="vm-body">
@@ -562,7 +589,7 @@
 			{#if voiceModalTab === 'text'}
 				<button class="go" onclick={commitTts} disabled={!ttsAssetPath}>{ttsConverted ? 'Добавить в ленту (RVC) →' : 'Добавить в ленту →'}</button>
 			{/if}
-			<button class="ghost" onclick={() => onOpenChange(false)}>
+			<button class="ghost" onclick={requestClose}>
 				{recAssetPath ? 'Готово — запись в ленте' : 'Отмена'}
 			</button>
 		</div>
