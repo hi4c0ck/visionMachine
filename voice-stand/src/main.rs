@@ -75,6 +75,13 @@ struct BlockConfig {
     /// `{profile}`/`{engine}` substitution.
     #[serde(default)]
     args: Vec<String>,
+    /// Per-profile pitch factor (the quick DSP "voice preset", std-only).
+    /// When the backend is `sine` and a conversion `inPath` is present, the
+    /// clip is resampled by `pitch_table[profile]` (1.30 = higher/faster,
+    /// 0.72 = deeper/slower) — a real, audible, model-free voice variation.
+    /// Unknown fields / missing profile = factor 1.0 (pass-through).
+    #[serde(default)]
+    pitch_table: std::collections::BTreeMap<String, f64>,
 }
 
 impl Default for BlockConfig {
@@ -83,12 +90,61 @@ impl Default for BlockConfig {
             backend: default_backend(),
             command: String::new(),
             args: Vec::new(),
+            pitch_table: std::collections::BTreeMap::new(),
         }
     }
 }
 
 fn default_backend() -> String {
     "sine".into()
+}
+
+/// Built-in voice presets (model-free DSP). Each profile maps to a playback
+/// speed factor applied to the conversion source clip: >1 = higher + shorter
+/// (chipmunk), <1 = deeper + longer. Shipped INSIDE the block so the super
+/// build has audible variation out of the box; a `pitchTable` in config.json
+/// overrides these for the same profile. This is the quick "test the
+/// variation" path — real neural RVC/TTS models drop in later via the `cmd`
+/// backend without touching this code.
+const BUILTIN_PITCH: &[(&str, f64)] = &[
+    ("female-01", 1.38),
+    ("male-01", 0.60),
+    ("rasskazhatel-ru", 0.92),
+    ("skuf-ru", 0.78),
+];
+
+/// The pitch factor for a profile: the config `pitch_table` wins, then the
+/// built-in preset, else 1.0 (pass-through). Pure.
+fn pitch_for(profile: &str, table: &std::collections::BTreeMap<String, f64>) -> f64 {
+    if let Some(v) = table.get(profile) {
+        return *v;
+    }
+    BUILTIN_PITCH
+        .iter()
+        .find(|(k, _)| *k == profile)
+        .map(|(_, v)| *v)
+        .unwrap_or(1.0)
+}
+
+/// Resample a 16-bit mono clip on the time axis by `speed`: >1 = shorter +
+/// higher pitch, <1 = longer + deeper pitch (the classic chipmunk/deep DSP
+/// trick, std-only). Linear interpolation, keeps the nominal sample rate.
+fn resample_by_speed(samples: &[i16], rate: u32, speed: f64) -> Vec<i16> {
+    let s = if speed > 0.1 { speed } else { 1.0 };
+    let n = samples.len();
+    let out_len = (n as f64 / s).max(1.0) as usize;
+    let mut out = Vec::with_capacity(out_len);
+    let last = n.saturating_sub(1).max(1);
+    for i in 0..out_len {
+        let pos = i as f64 * s;
+        let i0 = pos as usize;
+        let i1 = (i0 + 1).min(last);
+        let frac = (pos - i0 as f64).clamp(0.0, 1.0) as f32;
+        let v = samples[i0] as f32 * (1.0 - frac) + samples[i1] as f32 * frac;
+        out.push(v.round().clamp(-32767.0, 32767.0) as i16);
+    }
+    let _ = rate; // sample rate is preserved; only the time axis is resampled
+    out
 }
 
 /// Resolve the block directory: `VM_VOICE_BLOCK_DIR` → `./voice-block`.
@@ -157,12 +213,17 @@ fn substitute(tok: &str, in_: &SynthIn, out: &Path) -> String {
 /// of beeping — proving audio-in → audio-out without a model. The real RVC
 /// tool (cmd backend, placed by the installer) replaces this with a real
 /// conversion; the stand and the app never change.
-fn synth_sine(in_: &SynthIn, out: &Path) -> Result<(), String> {
+fn synth_sine(in_: &SynthIn, out: &Path, pitch_table: &std::collections::BTreeMap<String, f64>) -> Result<(), String> {
     if let Some(src) = in_.in_path.as_deref() {
         if !src.trim().is_empty() {
             let (rate, mono) = read_wav_16_mono(Path::new(src))?;
-            write_wav_16_mono(out, rate, &mono)
-                .map_err(|e| format!("sine passthrough write: {e}"))?;
+            // The voice preset: resample the source clip into the selected
+            // profile (a real, audible pitch/timbre variation, not a
+            // pass-through). factor 1.0 = unchanged.
+            let speed = pitch_for(&in_.profile, pitch_table);
+            let shaped = resample_by_speed(&mono, rate, speed);
+            write_wav_16_mono(out, rate, &shaped)
+                .map_err(|e| format!("sine preset write: {e}"))?;
             return Ok(());
         }
     }
@@ -363,7 +424,7 @@ fn main() {
         }
     };
     let result = match cfg.backend.as_str() {
-        "sine" => synth_sine(&in_, out),
+        "sine" => synth_sine(&in_, out, &cfg.pitch_table),
         "cmd" => synth_cmd(&cfg, &in_, out),
         other => Err(format!("unknown backend {other:?} (config: block-dir/config.json)")),
     };
