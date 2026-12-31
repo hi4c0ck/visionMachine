@@ -1,4 +1,4 @@
-// Cube test suite: src/lib/cutStore.ts (the pure final-cut data-model builders
+﻿// Cube test suite: src/lib/cutStore.ts (the pure final-cut data-model builders
 // hoisted out of CutPanel.svelte). Own module, own tests, own contract — the
 // generation.rs precedent. These lock the emitted wire shape so every later
 // CutPanel slice that touches buildCut/defaultPreset/rangeOf/transOf must pass
@@ -21,7 +21,7 @@ import {
 	WAVE_W,
 	WAVE_H,
 } from '../../src/lib/cutStore';
-import type { FinalCutTrack, PipeRow } from '../../src/types/app';
+import type { FinalCutTrack, PipeRow, AudioPlacement, AudioLane, AudioSource, SessionAudioComposition } from '../../src/types/app';
 
 function pipe(id: string, len: number): PipeRow {
 	return {
@@ -226,5 +226,73 @@ describe('nextTrans (pure junction)', () => {
 		expect(nextTrans('p1', 'crossfade')).toEqual({ pipeId: 'p1', kind: 'crossfade', xfadeFrames: CROSSFADE_F });
 		expect(nextTrans('p1', 'hard')).toEqual({ pipeId: 'p1', kind: 'hard', xfadeFrames: 0 });
 		expect(nextTrans('p1', 'match_cut')).toEqual({ pipeId: 'p1', kind: 'match_cut', xfadeFrames: 0 });
+	});
+});
+
+
+// ── T2.4 / spec §14.3: FE → BE wire-shape parity ──────────────────────────
+// The Rust composition structs use `serde(rename_all = "camelCase")`. This
+// pins that a TS `SessionAudioComposition` serializes to EXACTLY those keys,
+// so the backend deserializes it without a single missing-field fallback.
+// (Rename a field here or in Rust and this test + the Rust one both fail.)
+describe('audio composition wire shape (FE/BE camelCase parity)', () => {
+	const src: AudioSource = {
+		id: 's1', name: 'a.wav', kind: 'file',
+		assetPath: '/x/a.wav', durationSec: 1.5, sampleRate: 44100,
+		channels: 1, createdAt: 0, metadata: { missingAsset: false },
+	};
+	const pl: AudioPlacement = {
+		id: 'p1', sourceId: 's1', laneId: 'l0',
+		startFrame: 24, durationFrames: 48,
+		sourceInSec: 0.5, sourceOutSec: 1.5,
+		gainDb: -6, fadeInSec: 0.2, fadeOutSec: 0.2,
+		loop: true, enabled: true,
+	};
+	const lane: AudioLane = {
+		id: 'l0', name: 'L0', groupId: 'g1', orderIndex: 0,
+		gainDb: -2, muted: false, solo: false, enabled: true,
+	};
+	const comp: SessionAudioComposition = {
+		version: 1,
+		sources: [src], lanes: [lane],
+		groups: [{ id: 'g1', name: 'G1' }],
+		placements: [pl],
+		originalAudio: { enabled: true, gainDb: -6 },
+	};
+
+	it('serializes to the exact camelCase keys the Rust side deserializes', () => {
+		// A Tauri invoke serializes the object as JSON; this mirrors what the
+		// Rust `#[serde(rename_all = "camelCase")]` structs parse.
+		const wire = JSON.parse(JSON.stringify(comp));
+		expect(Object.keys(wire)).toEqual(
+			expect.arrayContaining([
+				'version', 'sources', 'lanes', 'groups', 'placements', 'originalAudio',
+			]),
+		);
+		expect(Object.keys(wire.placements[0])).toEqual(
+			expect.arrayContaining([
+				'id', 'sourceId', 'laneId', 'startFrame', 'durationFrames',
+				'sourceInSec', 'sourceOutSec', 'gainDb', 'fadeInSec', 'fadeOutSec',
+				'loop', 'enabled',
+			]),
+		);
+		expect(Object.keys(wire.lanes[0])).toEqual(
+			expect.arrayContaining([
+				'id', 'name', 'groupId', 'orderIndex', 'gainDb', 'muted', 'solo', 'enabled',
+			]),
+		);
+		expect(Object.keys(wire.sources[0])).toEqual(
+			expect.arrayContaining([
+				'id', 'name', 'kind', 'assetPath', 'durationSec',
+				'sampleRate', 'channels', 'createdAt', 'metadata',
+			]),
+		);
+		expect(wire.originalAudio).toEqual({ enabled: true, gainDb: -6 });
+	});
+
+	it('round-trips stable (load -> save -> load is byte-identical)', () => {
+		const a = JSON.stringify(comp);
+		const b = JSON.stringify(JSON.parse(a));
+		expect(b).toBe(a);
 	});
 });

@@ -1,4 +1,4 @@
-// Core data types for VisionMachine app
+﻿// Core data types for VisionMachine app
 // Single source of truth - all types defined here
 
 /**
@@ -609,6 +609,83 @@ export interface VoiceLane {
   /** Pitch shift in semitones (0 = neutral). */
   pitchSemitones: number;
 }
+// ── T2.1/T2.4: Cut audio composition model (spec §4), mirroring the Rust wire. ──
+// The composition is the version ≥1 successor to `tracks[]`: one source can have
+// N placements, lanes are mix buses, groups are organization-only. Persisted as
+// the `audioComposition` sub-document of `final_cut_json` (T0.8: mastering stays
+// in its own `composition_preset_json` column). All optional at the edges so
+// legacy sidecars round-trip unchanged.
+export interface AudioSource {
+  id: string;
+  name: string;
+  /** 'file' | 'voice' | 'original' | 'generated'. Metadata only — no behavior gate. */
+  kind: string;
+  /** Path to the audio file. `kind === 'original'` uses the backbone's embedded
+   *  audio and this is absent/empty. */
+  assetPath?: string;
+  /** Probe-derived total duration (seconds). 0 = unknown / whole file. */
+  durationSec?: number;
+  sampleRate?: number;
+  channels?: number;
+  createdAt?: number;
+  /** Free-form metadata (voice text/profile/tuning, missing-asset flag, …). */
+  metadata?: Record<string, unknown> | null;
+  /** Present when `kind === 'voice'`. */
+  voice?: VoiceLane;
+}
+
+export interface AudioPlacement {
+  id: string;
+  sourceId: string;
+  laneId: string;
+  /** Absolute master start (frames at session fps). 0 = film start. */
+  startFrame: number;
+  /** Duration on the master (frames). 0 = source natural length. */
+  durationFrames: number;
+  /** Trim window into the source file (seconds). 0..0 = whole file. */
+  sourceInSec?: number;
+  sourceOutSec?: number;
+  /** Per-placement gain offset in dB. */
+  gainDb?: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  /** Loop the source range to fill `durationFrames`. */
+  loop?: boolean;
+  enabled?: boolean;
+}
+
+export interface AudioLane {
+  id: string;
+  name: string;
+  /** Owning group id. Empty = no group (a lane without a group is valid). */
+  groupId?: string;
+  orderIndex?: number;
+  gainDb?: number;
+  muted?: boolean;
+  solo?: boolean;
+  enabled?: boolean;
+}
+
+export interface AudioGroup {
+  id: string;
+  name: string;
+}
+
+export interface OriginalAudioSettings {
+  enabled?: boolean;
+  gainDb?: number;
+}
+
+/** The versioned audio composition document (spec §4.6). `version: 0` / absent
+ *  = legacy `tracks[]` sidecar (the migrator handles it). */
+export interface SessionAudioComposition {
+  version: number;
+  sources: AudioSource[];
+  lanes: AudioLane[];
+  groups: AudioGroup[];
+  placements: AudioPlacement[];
+  originalAudio: OriginalAudioSettings;
+}
 
 /** Verify + archive outcome of a "Compose final" run. After the master is
  *  reassembled it becomes the session main and all prior session-video
@@ -639,6 +716,11 @@ export interface SessionFinalCut {
   includeOriginalAudio?: boolean;
   /** Sound lanes (original lane + added source-range tracks). */
   tracks?: FinalCutTrack[];
+  /** The versioned audio composition document (spec §4). `version >= 1` when
+   *  present; absent or `version: 0` = legacy `tracks[]` (the migrator
+   *  handles it). Mastering stays in its own `composition_preset_json`.
+   *  Round-trips as an opaque object; the backend owns the graph. */
+  audioComposition?: SessionAudioComposition | null;
   /** The uncommitted voice-modal draft (text + profile + tuning + active tab).
    *  Lives in this session slice so the typed TTS text survives an app
    *  restart, not just a modal close; cleared when the TTS lane commits. */
