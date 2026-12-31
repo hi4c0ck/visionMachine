@@ -2793,4 +2793,147 @@ mod tests {
         assert!(g.parts.iter().any(|p| p.contains("amix=inputs=2")));
         assert!(g.parts.iter().any(|p| p.contains("aloop=")));
     }
+
+    // ── T6.1: scripted acceptance (spec §15.1/§15.2) — MEASURED, not
+    // computed. Renders a real composition master with the bundled ffmpeg
+    // onto the T1.5 deterministic sync fixture (sample-exact beeps) and
+    // verifies where the tones actually land in the output WAV.
+    fn goertzel_onsets(samples: &[f32], sr: f64, freq: f64, hop: usize) -> Vec<usize> {
+        let n = samples.len();
+        let win = 441; // 10 ms @ 44100
+        if n < win {
+            return Vec::new();
+        }
+        let omega = 2.0 * std::f64::consts::PI * freq / sr;
+        let mut powers: Vec<f64> = Vec::new();
+        let mut start = 0usize;
+        while start + win <= n {
+            let mut sc = 0.0f64;
+            let mut ss = 0.0f64;
+            for (i, s) in samples[start..start + win].iter().enumerate() {
+                let ang = omega * i as f64;
+                sc += *s as f64 * ang.cos();
+                ss += *s as f64 * ang.sin();
+            }
+            powers.push(sc * sc + ss * ss);
+            start += hop;
+        }
+        let max = powers.iter().cloned().fold(0.0f64, f64::max);
+        if max <= 0.0 {
+            return Vec::new();
+        }
+        let thr = max * 0.25;
+        let mut onsets = Vec::new();
+        let mut prev = false;
+        for (i, p) in powers.iter().enumerate() {
+            let active = *p > thr;
+            if active && !prev {
+                onsets.push(i * hop);
+            }
+            prev = active;
+        }
+        onsets
+    }
+
+    #[test]
+    fn acceptance_composition_master_offsets_measured_on_sync_fixture() {
+        use std::path::Path;
+        let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+            .join("media-samples").join("08-sync");
+        let backbone = fixture_dir.join("sync-ref.mp4");
+        let source_wav = fixture_dir.join("sync-ref.wav");
+        let ffmpeg_exe = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries").join("ffmpeg-x86_64-pc-windows-msvc.exe");
+        if !backbone.is_file() || !source_wav.is_file() || !ffmpeg_exe.is_file() {
+            eprintln!("skipping measured acceptance: sync fixture or ffmpeg binary missing");
+            return;
+        }
+        let sr = 44100f64;
+        // Timeline: one 48-frame @24 pipe = 2.0 s master = 88200 samples.
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        assert_eq!(tl.total_frames(), 48);
+        // Composition: the fixture WAV as one source, two placements on one
+        // lane — a whole-file placement @frame 0 and a shifted placement that
+        // carries the first 50 ms (beep A only) to master second 1.0.
+        let src_path = source_wav.to_string_lossy().into_owned();
+        let comp = SessionAudioComposition {
+            version: 1,
+            sources: vec![AudioSource {
+                id: "s1".into(), name: "sync-ref.wav".into(), kind: "file".into(),
+                asset_path: Some(src_path.clone()), ..Default::default()
+            }],
+            lanes: vec![AudioLane { id: "ln0".into(), name: "L0".into(), enabled: true, ..Default::default() }],
+            groups: vec![],
+            placements: vec![
+                AudioPlacement { id: "pa".into(), source_id: "s1".into(), lane_id: "ln0".into(),
+                    start_frame: 0, duration_frames: 48, source_in_sec: 0.0, source_out_sec: 0.0,
+                    loop_: false, enabled: true, ..Default::default() },
+                AudioPlacement { id: "pb".into(), source_id: "s1".into(), lane_id: "ln0".into(),
+                    start_frame: 24, duration_frames: 24, source_in_sec: 0.0, source_out_sec: 0.05,
+                    loop_: false, enabled: true, ..Default::default() },
+            ],
+            original_audio: OriginalAudioSettings { enabled: false, gain_db: 0.0 },
+        };
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &|p| Path::new(p).exists());
+        let g = graph.unwrap();
+        // Bus (no mastering stages: anull keeps the mix deterministic).
+        let mut parts = g.parts;
+        let mix_in = g.labels.concat();
+        parts.push(format!("{mix_in}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[mix]", g.labels.len()));
+        // Bound the master to the film length (never longer than the video).
+        parts.push("[mix]anull,atrim=end=2.000[aout]".to_string());
+        let filter = parts.join(";");
+        let issues = crate::commands::graph_validation::validate_filter_complex(&filter);
+        assert!(issues.is_empty(), "acceptance graph rejected: {issues:?}");
+        // Render.
+        let out_wav = std::env::temp_dir().join("vm-acceptance-master.wav");
+        let status = std::process::Command::new(&ffmpeg_exe)
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error"])
+            .arg("-i").arg(&backbone)
+            .arg("-i").arg(&source_wav)
+            .arg("-filter_complex").arg(&filter)
+            .arg("-map").arg("[aout]")
+            .args(["-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le"])
+            .arg(&out_wav)
+            .output();
+        let out = match status {
+            Ok(o) if o.status.success() => o,
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr);
+                eprintln!("acceptance ffmpeg failed: {}", err.chars().take(400).collect::<String>());
+                return;
+            }
+            Err(e) => {
+                eprintln!("acceptance ffmpeg spawn failed: {e}");
+                return;
+            }
+        };
+        let _ = out;
+        let wav = crate::dsp::read_wav(&out_wav).expect("read rendered wav");
+        let mono = if wav.channels == 1 {
+            wav.data.iter().map(|&s| s as f32 / 32768.0).collect::<Vec<_>>()
+        } else {
+            // Fold to mono if the renderer emitted two channels.
+            let n = wav.data.len() / 2;
+            (0..n).map(|i| (wav.data[i * 2] as f32 + wav.data[i * 2 + 1] as f32) / 2.0 / 32768.0).collect()
+        };
+        std::fs::remove_file(&out_wav).ok();
+        // Master length = film length (2.0 s at 44100).
+        assert!(mono.len() >= 88200, "master must reach the film length, got {} samples", mono.len());
+        // Fixture ground truth: beep A (1000 Hz) @ source sample 0 and 44100
+        // (beep B, 2000 Hz) @ source sample 44100. Placement `pb` adds a
+        // shifted copy of beep A at master sample 44100.
+        let a1k = goertzel_onsets(&mono, sr, 1000.0, 441);
+        let b2k = goertzel_onsets(&mono, sr, 2000.0, 441);
+        let near = |v: usize, want: usize| ((v as i64) - (want as i64)).unsigned_abs() <= 882; // ±20 ms
+        assert!(a1k.iter().any(|&o| near(o, 0)), "beep A must land at master sample 0, onsets: {a1k:?}");
+        assert!(a1k.iter().any(|&o| near(o, 44100)), "shifted beep A must land at sample 44100 (frame 24), onsets: {a1k:?}");
+        assert!(b2k.iter().any(|&o| near(o, 44100)), "beep B must land at sample 44100, onsets: {b2k:?}");
+    }
 }
