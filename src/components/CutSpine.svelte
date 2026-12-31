@@ -10,6 +10,9 @@
 	import type { PipeRow, FinalCutTransition } from '$types';
 	import type { CutRow } from '$lib/cutStore';
 	import { CROSSFADE_F } from '$lib/cutStore';
+	import { APP_CONSTANTS } from '$constants';
+	// Edge-grip aria labels come from the shared strings layer (localizable).
+	const S = APP_CONSTANTS.strings;
 
 	let {
 		rows,
@@ -137,7 +140,7 @@
 						class="cut-grip"
 						role="slider"
 						tabindex="0"
-						aria-label={`Край IN — ${r.pipe.name}`}
+						aria-label={S.spineInEdge + ' — ' + r.pipe.name}
 						aria-valuemin={0}
 						aria-valuemax={len}
 						aria-valuenow={rg.in}
@@ -150,7 +153,7 @@
 						class="cut-grip"
 						role="slider"
 						tabindex="0"
-						aria-label={`Край OUT — ${r.pipe.name}`}
+						aria-label={S.spineOutEdge + ' — ' + r.pipe.name}
 						aria-valuemin={0}
 						aria-valuemax={len}
 						aria-valuenow={rg.out}

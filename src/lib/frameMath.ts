@@ -421,8 +421,8 @@ export function snapSegmentEnd(end: number, maxSegmentEnd: number): number {
  * Re-anchor a zone's tags after the zone's range moved (left / right / body
  * drag). ONE source of truth, shared by the live drag preview and the
  * commit (segments.resize):
- *  - a tag FLUSH with the edge that moved follows that edge ("прикреплён к
- *    грани" — shrinking the zone shrinks the attached tag with it);
+ *  - a tag FLUSH with the edge that moved follows that edge ("attached to the
+ *    edge" — shrinking the zone shrinks the attached tag with it);
  *  - body drags shift every tag by the zone's delta;
  *  - every result is clamped into the new range, so the invariant
  *    `frameStart <= frameEnd` can never break (the old clamp-only code could

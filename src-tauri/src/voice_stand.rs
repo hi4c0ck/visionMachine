@@ -1,4 +1,4 @@
-//! Modular voice stand (R7 voice, owner-requested: "не build-in, а модульно").
+//! Modular voice stand (R7 voice, owner-requested: "modular, not built-in").
 //!
 //! This cube registers the pluggable `VoiceEngine` seam (`commands/voice.rs`)
 //! with an **external sidecar** that owns the heavy TTS / conversion runtime.
@@ -28,7 +28,7 @@
 //!
 //! Request (stdin, one JSON object):
 //! ```json
-//! {"text":"привет","speed":1.0,"pitchSemitones":0,"outPath":"C:\\…\\v-1.wav",
+//! {"text":"hello","speed":1.0,"pitchSemitones":0,"outPath":"C:\\…\\v-1.wav",
 //!  "inPath":null,"profile":"rasskazhatel-ru","engine":"piper"}
 //! ```
 //! `inPath` is `null` for pure TTS; a source wav path for a CONVERSION
@@ -370,14 +370,14 @@ mod tests {
             engine: Some("piper".into()),
         };
         let req = SynthRequest {
-            text: "привет",
+            text: "hello",
             speed: 1.25,
             pitch_semitones: 2.0,
             out_path: Path::new("/tmp/v-1.wav"),
             in_path: None,
         };
         let v = build_engine_request(&profile, &req);
-        assert_eq!(v["text"], "привет");
+        assert_eq!(v["text"], "hello");
         assert_eq!(v["speed"], 1.25);
         assert_eq!(v["pitchSemitones"], 2.0);
         assert_eq!(v["outPath"], "/tmp/v-1.wav");

@@ -301,7 +301,7 @@ fn thumb_sibling_original(path: &Path) -> Option<PathBuf> {
 ///
 /// Audio types matter: a saved voice recording (webm/m4a/ogg/wav) served as
 /// `application/octet-stream` cannot be decoded by the webview's cross-origin
-/// `<audio>`, which is why the "прослушать" preview looked dead even though
+/// `<audio>`, which is why the "listen" preview looked dead even though
 /// the file was on disk.
 fn content_type_for(path: &Path) -> &'static str {
     match path

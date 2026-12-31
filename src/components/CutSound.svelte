@@ -20,6 +20,9 @@
 	} from '$lib/cutStore';
 	import { toMediaUrl } from '$lib/mediaUrl';
 	import CutFader from './CutFader.svelte';
+	import { APP_CONSTANTS } from '$constants';
+	// Row hints/titles come from the shared strings layer (localizable).
+	const S = APP_CONSTANTS.strings;
 
 	let {
 		rows,
@@ -79,14 +82,14 @@
 	let audioRef: HTMLAudioElement | null = null;
 	function voiceKind(t: FinalCutTrack): { code: string; hint: string } | null {
 		if (t.source !== 'voice') return null;
-		const rvc = /RVC|конв/i.test(t.label ?? '');
+		const rvc = /RVC/i.test(t.label ?? '');
 		if (t.voice?.mode === 'recorded')
 			return rvc
-				? { code: 'REC·RVC', hint: 'запись с микрофона + RVC-конвертация' }
-				: { code: 'REC', hint: 'запись с микрофона' };
+				? { code: 'REC·RVC', hint: S.soundRecRvcHint }
+				: { code: 'REC', hint: S.soundRecHint };
 		return rvc
-			? { code: 'TTS·RVC', hint: 'текст → TTS + RVC-конвертация' }
-			: { code: 'TTS', hint: 'текст → TTS' };
+			? { code: 'TTS·RVC', hint: S.soundTtsRvcHint }
+			: { code: 'TTS', hint: S.soundTtsHint };
 	}
 	async function playTrack(t: FinalCutTrack) {
 		if (!t.assetPath) return;
@@ -188,7 +191,7 @@
 			</button>
 			{#if t.source === 'voice'}
 				<button
-					class="tk-import tk-edit" title="Редактировать голосовую дорожку (текст / запись / RVC)"
+					class="tk-import tk-edit" title={S.soundHintEdit}
 					onclick={() => onEditVoice(t)}>
 					✎
 				</button>
@@ -198,7 +201,7 @@
 				{/if}
 				<button
 					class="tk-play" class:playing={playingId === t.id}
-					title="Прослушать дорожку (общий плеер)"
+					title={S.soundHintPlay}
 					onclick={() => playTrack(t)}>
 					{playingId === t.id ? '⏸' : '▶'}
 				</button>
@@ -220,9 +223,9 @@
 			{#if importErr[t.id]}
 				<span class="tk-err mono" title={importErr[t.id]}>{importErr[t.id].length > 60 ? importErr[t.id].slice(0, 60) + '…' : importErr[t.id]}</span>
 			{/if}
-			<span class="tk-span tk-spanchips" title="Маппинг дорожки: весь фильм ИЛИ фрагмент на каждом выбранном пайпе">
-				<span class="tk-span-word">мап</span>
-				<button class="tk-chip" class:active={spansOf(t).includes('whole')} onclick={() => onToggleSpan(t.id, 'whole')}>весь фильм</button>
+			<span class="tk-span tk-spanchips" title={S.soundHintMap}>
+				<span class="tk-span-word">{S.soundMapWord}</span>
+				<button class="tk-chip" class:active={spansOf(t).includes('whole')} onclick={() => onToggleSpan(t.id, 'whole')}>{S.soundMapWhole}</button>
 				{#each rows as r, i (r.pipe.id)}
 				<button class="tk-chip" class:active={spansOf(t).includes(r.pipe.id)} onclick={() => onToggleSpan(t.id, r.pipe.id)}>P{i + 1}</button>
 				{/each}
@@ -300,7 +303,7 @@
 	<audio bind:this={audioRef} style="display:none" aria-hidden="true"></audio>
 	<div class="tk-addrow">
 		<button class="tk-add" onclick={onAddTrack}>+ add source track</button>
-		<button class="tk-add tk-add-voice" onclick={onOpenVoice} title="Добавить голосовую дорожку (текст → TTS или запись с микрофона)">＋ Голос</button>
+		<button class="tk-add tk-add-voice" onclick={onOpenVoice} title={S.soundAddVoiceTitle}>{S.soundAddVoice}</button>
 		<span class="muted">an added track places a SELECTED range of an audio file onto the master — one file can back many rows. Waveform + fades render with the S3/S4 mix graph.</span>
 	</div>
 </section>

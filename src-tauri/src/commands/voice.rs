@@ -36,8 +36,8 @@ use std::sync::Arc;
 ///
 /// Implementations register into `VOICE_ENGINES`. The command layer never
 /// names a concrete engine: it looks up one by `VoiceProfile` and calls
-/// `synthesize`. This is the architectural seam the owner asked for — "свободно
-/// подключать блоки" — so any future block (Piper, RVC, ONNX, an HTTP service
+/// `synthesize`. This is the architectural seam the owner asked for —
+/// "freely connect blocks" — so any future block (Piper, RVC, ONNX, an HTTP service
 /// bridge) plugs in without touching the lane / graph / UI.
 pub trait VoiceEngine: Send + Sync {
     /// Stable engine id (e.g. "piper", "rvc", "placeholder").
@@ -479,8 +479,8 @@ fn ext_for_mime(mime: &str) -> &'static str {
 /// Persist a mic recording (from the Cut panel's voice modal) into
 /// `<session>/voice/` so a `source:"voice"` lane has a STABLE, in-session
 /// `asset_path` — the same rule as imported tracks (a restart finds the file
-/// inside the session). This is what makes the "записать → прослушать → в
-/// ленту" flow real instead of dropping the blob bytes.
+/// inside the session). This is what makes the "record → listen →
+/// timeline" flow real instead of dropping the blob bytes.
 #[tauri::command]
 pub async fn save_voice_recording(
     input: SaveVoiceRecordingInput,

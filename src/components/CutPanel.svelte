@@ -459,7 +459,7 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 			onEditVoice={(t) => { voiceEditTrack = t; voiceModalOpen = true; }} />
 
 
-		<!-- Voice lane modal: 4-step «ввести / записать / прослушать / тунить» -->
+		<!-- Voice lane modal: 4-step "enter / record / listen / tune" -->
 			<CutVoice
 				session={session}
 				open={voiceModalOpen}

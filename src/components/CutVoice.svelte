@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Voice-lane modal slice (S3: "ввести / записать / прослушать / тунить" +
+	// Voice-lane modal slice (S3: "enter / record / listen / tune" +
 	// the RVC-convert hook, slice C4 of the voice work). Slice C3 of the
 	// CutPanel decompose: all voice state (tab, text, profile bank, speed/pitch,
 	// recording, notes, recording asset/track ids, preview) moves here; the
@@ -8,9 +8,13 @@
 	// verbatim, and the modal still renders only after the voice bank resolves
 	// (modalReady) — the old openVoiceModal showed it only after the fetch.
 	import type { FinalCutTrack, SessionData } from '$types';
+	import { APP_CONSTANTS } from '$constants';
 	import { invoke } from '@tauri-apps/api/core';
 	import { toMediaUrl } from '$lib/mediaUrl';
 	import CutFader from './CutFader.svelte';
+	// UI copy for this modal lives in the shared strings layer (localizable);
+	// the component itself carries no language literals.
+	const S = APP_CONSTANTS.strings;
 
 	let {
 		session,
@@ -48,7 +52,7 @@
 		onDraft?: (d: { mode: 'text' | 'rec'; text: string; profile: string; speed: number; pitch: number }) => void;
 	}>();
 
-	// ── Voice lane (source:'voice'): the "ввести / записать / прослушать / тунить" flow.
+	// ── Voice lane (source:'voice'): the "enter / record / listen / tune" flow.
 	//    A voice track is a FinalCutTrack with source:'voice' + a voice payload.
 	//    Its assetPath is the synthesized/recorded wav under <session>/voice/.
 	let modalReady = $state(false);
@@ -67,7 +71,7 @@
 	// silent placeholder), '[backend:sine]' = the dev tone/preset stand,
 	// '[backend:cmd/…]' = a real tool. The UI's honest captions key off this —
 	// the sine stand reports "real audio" by its own contract, but a tone is
-	// NOT speech, so the modal must not claim "реальная озвучка" for it.
+	// NOT speech, so the modal must not claim "real dubbing" for it.
 	let engineLine = $state('');
 	const engineTag = $derived(engineLine ? engineLine.slice(engineLine.indexOf('[')) : '');
 
@@ -147,7 +151,7 @@
 	let lastMode: 'edit' | 'new' = 'new';
 
 	// NEW-LANE: keep the typed text + active tab (mode) + tuning across
-	// close/reopen so closing the modal without "Добавить в ленту" never
+	// close/reopen so closing the modal without "Add to timeline" never
 	// wipes the draft. Called from the two close buttons; a successful commit
 	// (commitTts) closes directly and skips this, so the next open starts clean.
 	function requestClose() {
@@ -159,7 +163,7 @@
 
 	// ── TTS in-modal flow (Q2): generate a clip, PREVIEW it in the modal,
 	//    optionally RVC-convert it, THEN commit. The lane is not created until
-	//    “Добавить в ленту”, so the owner hears + converts before committing.
+	//    “Add to timeline”, so the owner hears + converts before committing.
 	async function generateTtsPreview() {
 		const sid = session?.id;
 		if (!sid || !voiceText.trim() || busy) return;
@@ -239,13 +243,13 @@
 			onEditTrack(editTrack.id, {
 				assetPath: ttsAssetPath,
 				voice: { mode: 'text', text: voiceText, profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
-				label: `Голос · ${voiceProfile}${ttsConverted ? ' · RVC' : ''}${ttsRealAudio ? '' : ' (тихо)'}`,
+				label: `${S.voiceLabelPrefix} · ${voiceProfile}${ttsConverted ? ' · RVC' : ''}${ttsRealAudio ? '' : ` ${S.voiceQuiet}`}`,
 			});
 		} else {
 			onAddTrack({
 				id: `trk-${Date.now()}`,
 				source: 'voice',
-				label: `Голос · ${voiceProfile}${ttsConverted ? ' · RVC' : ''}${ttsRealAudio ? '' : ' (тихо)'}`,
+				label: `${S.voiceLabelPrefix} · ${voiceProfile}${ttsConverted ? ' · RVC' : ''}${ttsRealAudio ? '' : ` ${S.voiceQuiet}`}`,
 				assetPath: ttsAssetPath,
 				srcInSec: 0,
 				srcOutSec: 0,
@@ -282,7 +286,7 @@
 
 	// TTS preview state (Q2): generate a clip in-modal, preview it, optionally
 	// RVC-convert it, THEN commit to the timeline. No lane is created until
-	// “Добавить в ленту” — the owner can listen + convert before committing.
+	// “Add to timeline” — the owner can listen + convert before committing.
 	let ttsAssetPath = $state('');
 	let ttsPreviewUrl = $state('');
 	let ttsRealAudio = $state(false);
@@ -291,7 +295,7 @@
 	// Chunked base64. The old `btoa(String.fromCharCode(...wholeBuf))` spreads the
 	// ENTIRE byte buffer into a single call-argument list: on any real recording
 	// (multi-MB) that exceeds V8's argument-stack limit and the whole save throws
-	// (“запись не сохранилась”). 32k-char chunks stay under the limit and are
+	// 32k-char chunks stay under the limit and are
 	// safe for arbitrarily large recordings. Pure — no state.
 	function bufToB64(bytes: Uint8Array): string {
 		let bin = '';
@@ -400,7 +404,7 @@
 							// place — the same lane id is patched, no duplicate row.
 							onEditTrack(recTrackId, {
 								assetPath: res.assetPath,
-								label: `Запись · ${recMime.replace('audio/', '')} (${(res.bytes / 1024).toFixed(0)} KB)`,
+								label: `${S.voiceRecordingPrefix} · ${recMime.replace('audio/', '')} (${(res.bytes / 1024).toFixed(0)} KB)`,
 								voice: { mode: 'recorded', text: '', profile: voiceProfile, speed: voiceSpeed, pitchSemitones: voicePitch },
 							});
 						} else {
@@ -409,7 +413,7 @@
 							const track: FinalCutTrack = {
 								id: `trk-${Date.now()}`,
 								source: 'voice',
-								label: `Запись · ${recMime.replace('audio/', '')} (${(res.bytes / 1024).toFixed(0)} KB)`,
+								label: `${S.voiceRecordingPrefix} · ${recMime.replace('audio/', '')} (${(res.bytes / 1024).toFixed(0)} KB)`,
 								assetPath: res.assetPath,
 								srcInSec: 0,
 								srcOutSec: 0,
@@ -428,7 +432,7 @@
 						}
 						voiceNote = '';
 					} catch (e) {
-						voiceNote = 'Запись не сохранилась: ' + String(e).replace(/^Error:/, '').slice(0, 200);
+						voiceNote = S.voiceRecNotSaved + String(e).replace(/^Error:/, '').slice(0, 200);
 					}
 				}
 			};
@@ -440,7 +444,7 @@
 		} catch (e) {
 			stopRecTimer();
 			recording = false;
-			voiceNote = 'Микрофон недоступен: ' + String((e as Error)?.message ?? e).replace(/^Error:/, '').slice(0, 200);
+			voiceNote = S.voiceMicUnavailable + String((e as Error)?.message ?? e).replace(/^Error:/, '').slice(0, 200);
 		}
 	}
 
@@ -485,7 +489,7 @@
 			busy = false;
 		}
 	}
-	// Preview the just-saved recording in the modal (the "прослушать" step).
+	// Preview the just-saved recording in the modal (the "listen" step).
 	let recPreviewUrl = $state('');
 	$effect(() => {
 		if (recAssetPath && !recPreviewUrl) {
@@ -495,17 +499,17 @@
 </script>
 
 {#if open && modalReady}
-<div class="voice-modal" role="dialog" aria-modal="true" aria-label="Голос">
+<div class="voice-modal" role="dialog" aria-modal="true" aria-label={S.voiceTitle}>
 	<div class="vm">
 		<div class="vm-head">
-			<span class="vm-title">🎤 {editTrack ? 'Голос · ' + (editTrack.label || 'дорожка') : 'Голос'}</span>
-			<span class="vm-sub muted">{editTrack ? 'редактирование дорожки — изменения применяются на ней' : 'записать · прослушать · в ленту'}</span>
+			<span class="vm-title">🎤 {editTrack ? S.voiceTitle + ' · ' + (editTrack.label || S.voiceTrackWord) : S.voiceTitle}</span>
+			<span class="vm-sub muted">{editTrack ? S.voiceEditSub : S.voiceAddSub}</span>
 			{#if engineLine}
-				<span class="vm-engine" title={engineLine}>движок: {engineLine.includes('cmd') ? 'внешняя тулза' : engineLine.includes('sine') ? 'sine (DSP-тон)' : 'станд'}</span>
+				<span class="vm-engine" title={engineLine}>{S.voiceEngine} {engineLine.includes('cmd') ? S.voiceEngineExternal : engineLine.includes('sine') ? S.voiceEngineSine : S.voiceEngineStand}</span>
 			{:else}
-				<span class="vm-engine off" title="Никакой voice-блок не зарегистрирован — TTS будет тихой заглушкой">движок: нет (тихая заглушка)</span>
+				<span class="vm-engine off" title={S.voiceEngineNoneTitle}>{S.voiceEngine} {S.voiceEngineNone}</span>
 			{/if}
-			<button class="vm-x" onclick={requestClose} aria-label="Закрыть">✕</button>
+			<button class="vm-x" onclick={requestClose} aria-label={S.voiceClose}>✕</button>
 		</div>
 
 		<div class="vm-body">
@@ -513,80 +517,80 @@
 			     An indeterminate bar + a disabled tab set keep the owner from
 			     double-firing the 120 s window. -->
 			{#if busy}
-				<div class="vm-busy" role="status" aria-label="Идёт обработка голосом">
-					<span class="vm-busy-lbl">Обрабатываю…</span>
+				<div class="vm-busy" role="status" aria-label={S.voiceBusyAria}>
+					<span class="vm-busy-lbl">{S.voiceBusyLabel}</span>
 					<span class="vm-bar"><i></i></span>
 				</div>
 			{/if}
 			<div class="vm-tabs" role="tablist">
-				<button role="tab" class:on={voiceModalTab === 'text'} onclick={() => (voiceModalTab = 'text')} disabled={busy}>✍ Текст → TTS</button>
-				<button role="tab" class:on={voiceModalTab === 'rec'} onclick={() => (voiceModalTab = 'rec')} disabled={busy}>🎙 Записать</button>
+				<button role="tab" class:on={voiceModalTab === 'text'} onclick={() => (voiceModalTab = 'text')} disabled={busy}>✍ {S.voiceTabText}</button>
+				<button role="tab" class:on={voiceModalTab === 'rec'} onclick={() => (voiceModalTab = 'rec')} disabled={busy}>🎙 {S.voiceTabRec}</button>
 			</div>
 
 			{#if voiceModalTab === 'text'}
 			<textarea
 				class="vm-text"
-				placeholder="Введи текст для озвучки… напр.: «В глубине леса стояла тёмная башня…»"
+				placeholder={S.voiceTextPlaceholder}
 				value={voiceText}
-				aria-label="Текст для TTS"
+				aria-label={S.voiceTextAria}
 				oninput={(e) => (voiceText = (e.currentTarget as HTMLTextAreaElement).value)}
 			></textarea>
 			<div class="vm-tts-actions">
-				<button class="go" onclick={generateTtsPreview} disabled={!voiceText.trim() || busy}>{busy ? '…' : '▶ Сгенерировать и прослушать'}</button>
+				<button class="go" onclick={generateTtsPreview} disabled={!voiceText.trim() || busy}>{busy ? '…' : '▶ ' + S.voiceGenerate}</button>
 				{#if ttsAssetPath}
-					<button onclick={convertTts} disabled={busy}>{busy ? '…' : '⇄ Конвертировать в профиль «' + voiceProfile + '»'}</button>
+					<button onclick={convertTts} disabled={busy}>{busy ? '…' : '⇄ ' + S.voiceConvertTo + ' “' + voiceProfile + '”'}</button>
 				{/if}
 			</div>
 			{#if ttsPreviewUrl}
 				<div class="vm-preview">
-					<span class="vm-lbl">Прослушать TTS {ttsConverted ? '· RVC' : ''}</span>
+					<span class="vm-lbl">{S.voiceListenTts} {ttsConverted ? '· RVC' : ''}</span>
 					<audio controls src={ttsPreviewUrl} style="width:100%"></audio>
 					<span class="vm-cap" class:ok={engineLine.includes('cmd')} class:muted={!engineLine.includes('cmd')}>
 						{engineLine.includes('cmd')
-							? '✓ реальная озвучка (внешняя тулза)'
+							? S.voiceRealAudio
 							: engineLine.includes('sine')
-							? 'DSP-тон/презет (sine-станд): не речь, а калибровочный тон с пометками по высоте. Для реальной речи — внешняя RVC/TTS-тулза (voice-block, backend:cmd)'
-							: 'тихая заглушка: voice-блок не зарегистрирован'}
+							? S.voiceSineCaption
+							: S.voiceNoneCaption}
 					</span>
 				</div>
 			{/if}
 			{/if}
 
 			{#if voiceModalTab === 'rec'}
-			<!-- 1 · запись: кнопка + живой уровень + таймер -->
+			<!-- 1 · record: button + live level + timer -->
 			<div class="vm-rec">
 				<button class="vm-recbtn" class:recording onclick={recToggle}>
-					{recording ? '⏹ Стоп · ' + fmtRec(recSeconds) : recAssetPath ? '⏺ Записать заново' : '⏺ Записать'}
+					{recording ? '⏹ ' + S.voiceRecStop + ' · ' + fmtRec(recSeconds) : recAssetPath ? '⏺ ' + S.voiceRecAgain : '⏺ ' + S.voiceRec}
 				</button>
 				{#if recording}
-					<span class="vm-level" role="status" aria-label="Идёт запись — уровень с микрофона">
+					<span class="vm-level" role="status" aria-label={S.voiceRecLevelAria}>
 						<i style="width:{Math.round(recLevel * 100)}%"></i>
 					</span>
 				{/if}
-				<span class="vm-cap muted">Голос с микрофона · {recMime.replace('audio/', '')}</span>
+				<span class="vm-cap muted">{S.voiceMicCap} · {recMime.replace('audio/', '')}</span>
 			</div>
 
-			<!-- 2 · прослушать: базовый use case — плеер сразу после остановки записи -->
+			<!-- 2 · listen: the base use case — the player straight after the recording stops -->
 			{#if recPreviewUrl}
 				<div class="vm-preview">
-					<span class="vm-lbl">Прослушать запись</span>
+					<span class="vm-lbl">{S.voiceListenRec}</span>
 					<audio controls src={recPreviewUrl} style="width:100%"></audio>
-					<span class="vm-cap ok">✓ добавлена в ленту как «Запись · {recMime.replace('audio/', '')}»</span>
+					<span class="vm-cap ok">✓ {S.voiceRecAdded} “{S.voiceRecordingPrefix} · {recMime.replace('audio/', '')}”</span>
 				</div>
 			{/if}
 
-			<!-- 3 · опционально: RVC-конвертация в выбранный профиль -->
+			<!-- 3 · optional: RVC-convert into the selected profile -->
 			{#if recAssetPath}
 				<div class="vm-convert">
-					<button onclick={convertVoice} disabled={busy}>{busy ? '…' : '⇄ Конвертировать в профиль «' + voiceProfile + '»'}</button>
-					<span class="vm-cap muted">RVC: аудио → аудио · внешний vision-voice-engine</span>
+					<button onclick={convertVoice} disabled={busy}>{busy ? '…' : '⇄ ' + S.voiceConvertTo + ' “' + voiceProfile + '”'}</button>
+					<span class="vm-cap muted">{S.voiceRvcCap}</span>
 				</div>
 			{/if}
 			{/if}
 
-			<!-- общие: профиль + тюнинг -->
+			<!-- shared: profile + tuning -->
 			<div class="vm-section">
-				<span class="vm-lbl">Голос (профиль из банка)</span>
+				<span class="vm-lbl">{S.voiceProfileLbl}</span>
 				<div class="vm-picks">
 					{#each (voiceProfiles.length ? voiceProfiles : [{ id: 'rasskazhatel-ru', name: 'Rasskazhatel RU' }]) as p (p.id)}
 					<button class:active={voiceProfile === p.id} onclick={() => (voiceProfile = p.id)}>{p.name}</button>
@@ -595,18 +599,18 @@
 			</div>
 
 			<div class="vm-section">
-				<span class="vm-lbl">Тюнинг</span>
+				<span class="vm-lbl">{S.voiceTuningLbl}</span>
 				<div class="vm-tune">
 					<div class="vm-tune-row">
-						<span class="vm-tune-lbl">Скорость</span>
+						<span class="vm-tune-lbl">{S.voiceSpeedLbl}</span>
 						<CutFader label="" min={0.5} max={2} step={0.1}
 							value={voiceSpeed} unit="×" width={140}
 							onValue={(v) => (voiceSpeed = v)} />
 					</div>
 					<div class="vm-tune-row">
-						<span class="vm-tune-lbl">Тон</span>
+						<span class="vm-tune-lbl">{S.voicePitchLbl}</span>
 						<CutFader label="" min={-12} max={12} step={1}
-							value={voicePitch} unit="ст" width={140}
+							value={voicePitch} unit={S.voicePitchUnit} width={140}
 							onValue={(v) => (voicePitch = v)} />
 					</div>
 				</div>
@@ -619,10 +623,10 @@
 
 		<div class="vm-foot">
 			{#if voiceModalTab === 'text'}
-				<button class="go" onclick={commitTts} disabled={!ttsAssetPath}>{ttsConverted ? 'Добавить в ленту (RVC) →' : 'Добавить в ленту →'}</button>
+				<button class="go" onclick={commitTts} disabled={!ttsAssetPath}>{ttsConverted ? S.voiceCommitTtsRvc + ' →' : S.voiceCommitTts + ' →'}</button>
 			{/if}
 			<button class="ghost" onclick={requestClose}>
-				{recAssetPath ? 'Готово — запись в ленте' : 'Отмена'}
+				{recAssetPath ? S.voiceDoneRec : S.voiceCancel}
 			</button>
 		</div>
 	</div>
