@@ -727,6 +727,302 @@ pub fn migrate_legacy_composition(
 /// The frontend keeps its local `$derived` formula for instant display; this
 /// command is the ground truth and is the single source the persisted
 /// `placeLenFrames` for new tracks should use (mixed-fps sessions diverge).
+
+/// ── T3.1/T3.2: dynamic composition audio graph ────────────────────────────
+/// Digital silence floor (dB): a muted / solo-ducked lane is not dropped
+/// from the graph (that would shift input indices and break the
+/// deterministic labels); it is multiplied to -96 dB — inaudible.
+const SILENCE_DB: f64 = -96.0;
+
+/// Structured pre-render validation codes (spec §7). `fatal` = the render
+/// must not start; `warning` = the placement is kept, in-range portion is
+/// rendered, overflow is reported (T0.7 decision).
+#[derive(Debug, Clone)]
+pub struct AudioGraphIssue {
+    /// One of `AUDIO_SOURCE_MISSING`, `AUDIO_SOURCE_UNREADABLE`,
+    /// `AUDIO_PLACEMENT_INVALID_RANGE`, `AUDIO_PLACEMENT_INVALID_DURATION`,
+    /// `AUDIO_LANE_MISSING`, `AUDIO_PLACEMENT_OUTSIDE_FILM`,
+    /// `AUDIO_UNSUPPORTED_FORMAT`.
+    pub code: &'static str,
+    pub fatal: bool,
+    pub subject: String,
+    pub detail: String,
+}
+
+/// A source-deduplicated placement graph built from a composition.
+/// `inputs` are asset paths in the ffmpeg input-index order (index 0 is the
+/// backbone; a source occupies `source_input[source_id]`).
+#[derive(Debug, Clone)]
+pub struct CompositionAudioGraph {
+    pub inputs: Vec<String>,
+    pub source_input: Vec<(String, usize)>, // (source_id, 1-based input idx)
+    /// Filter parts: each lane is emitted as `[src][trim][delay][fades][vol]`
+    /// chain labels `[lane{id}]` (or `[sl{idx}_{k}]` + lane amix when a lane
+    /// carries several placements). The caller appends the bus section.
+    pub parts: Vec<String>,
+    /// Lane labels fed to the bus amix.
+    pub labels: Vec<String>,
+}
+
+/// The set of source file extensions the composition renderer accepts.
+/// Anything else still renders (ffmpeg is permissive) but is reported as a
+/// structured warning (spec §7: `AUDIO_UNSUPPORTED_FORMAT`).
+const KNOWN_AUDIO_EXT: &[&str] = &[
+    "wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "webm", "wma", "aiff", "aif", "alac",
+];
+
+fn ext_of(path: &str) -> String {
+    std::path::Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// Build the dynamic audio graph for a version ≥ 1 composition (spec §7).
+/// Deterministic signal order per placement:
+/// decode → atrim (source range) → aloop (loop) → atrim (placement duration)
+/// → adelay (master start) → afade (in/out) → volume (placement gain)
+/// → per-lane amix (when the lane has >1 placement) → lane gain/solo/mute
+/// → lane label. The caller mixes all lane labels + the original bed into
+/// the mastering bus. `file_exists` is injected so the core stays pure and
+/// unit-testable without disk; `timeline` supplies the master total.
+pub fn build_composition_audio_graph(
+    comp: &SessionAudioComposition,
+    timeline: &PipeTimeline,
+    fps: f64,
+    file_exists: &dyn Fn(&str) -> bool,
+) -> (Result<CompositionAudioGraph, Vec<AudioGraphIssue>>, Vec<AudioGraphIssue>) {
+    let mut issues: Vec<AudioGraphIssue> = Vec::new();
+    let mut warnings: Vec<AudioGraphIssue> = Vec::new();
+    let fatal = |code: &'static str, subject: &str, detail: &str, w: &mut Vec<AudioGraphIssue>| {
+        w.push(AudioGraphIssue {
+            code,
+            fatal: true,
+            subject: subject.to_string(),
+            detail: detail.to_string(),
+        });
+    };
+    let warn = |code: &'static str, subject: &str, detail: &str, w: &mut Vec<AudioGraphIssue>| {
+        w.push(AudioGraphIssue {
+            code,
+            fatal: false,
+            subject: subject.to_string(),
+            detail: detail.to_string(),
+        });
+    };
+
+    // ── T3.2 pre-render validation (spec §7 codes) ──────────────────────
+    let lane_ids: std::collections::HashSet<&str> =
+        comp.lanes.iter().map(|l| l.id.as_str()).collect();
+    let total_frames = timeline.total_frames();
+    let total_sec = timeline.total_secs();
+
+    for pl in &comp.placements {
+        if !lane_ids.contains(pl.lane_id.as_str()) {
+            fatal(
+                "AUDIO_LANE_MISSING",
+                &pl.id,
+                &format!("placement references unknown lane '{}'", pl.lane_id),
+                &mut issues,
+            );
+        }
+        let src = comp.sources.iter().find(|s| s.id == pl.source_id);
+        match src {
+            Some(s) => {
+                let path = s.asset_path.as_deref().unwrap_or_default();
+                if s.kind != "original" {
+                    if path.trim().is_empty() {
+                        fatal(
+                            "AUDIO_SOURCE_MISSING",
+                            &pl.id,
+                            &format!("source '{}' has no asset path", s.id),
+                            &mut issues,
+                        );
+                    } else if !file_exists(path) {
+                        fatal(
+                            "AUDIO_SOURCE_MISSING",
+                            &pl.id,
+                            &format!("source file not found: {path}"),
+                            &mut issues,
+                        );
+                    } else if !KNOWN_AUDIO_EXT.contains(&ext_of(path).as_str()) {
+                        warn(
+                            "AUDIO_UNSUPPORTED_FORMAT",
+                            &pl.id,
+                            &format!("unusual extension '{}' (may still decode)", ext_of(path)),
+                            &mut warnings,
+                        );
+                    }
+                }
+                // Range validity (T0.3: out-exclusive; 0..0 = whole file).
+                if pl.source_out_sec > 0.0 && pl.source_in_sec >= pl.source_out_sec {
+                    fatal(
+                        "AUDIO_PLACEMENT_INVALID_RANGE",
+                        &pl.id,
+                        &format!(
+                            "sourceIn {} ≥ sourceOut {}",
+                            pl.source_in_sec, pl.source_out_sec
+                        ),
+                        &mut issues,
+                    );
+                }
+                // Duration validity (T0.3: loop needs a positive duration).
+                if pl.loop_ && pl.duration_frames == 0 {
+                    fatal(
+                        "AUDIO_PLACEMENT_INVALID_DURATION",
+                        &pl.id,
+                        "loop placement with zero duration",
+                        &mut issues,
+                    );
+                }
+                // Out-of-film (T0.7: warning, not a drop).
+                let end_frame = (pl.start_frame.saturating_add(pl.duration_frames)) as u64;
+                if total_frames > 0 && end_frame > total_frames {
+                    warn(
+                        "AUDIO_PLACEMENT_OUTSIDE_FILM",
+                        &pl.id,
+                        &format!(
+                            "placement runs to frame {end_frame} but the film is {total_frames} frames; the overflow is clipped by the final atrim"
+                        ),
+                        &mut warnings,
+                    );
+                }
+            }
+            None => {
+                fatal(
+                    "AUDIO_SOURCE_MISSING",
+                    &pl.id,
+                    &format!("placement references unknown source '{}'", pl.source_id),
+                    &mut issues,
+                );
+            }
+        }
+    }
+    if !issues.is_empty() {
+        return (Err(issues), warnings);
+    }
+
+    // ── T3.1 graph construction ─────────────────────────────────────────
+    // Source-deduplicated ffmpeg inputs (index 0 = backbone).
+    let mut inputs: Vec<String> = Vec::new();
+    let mut source_input: Vec<(String, usize)> = Vec::new();
+    for s in &comp.sources {
+        let path = s.asset_path.as_deref().unwrap_or_default();
+        if s.kind == "original" || path.trim().is_empty() {
+            continue; // original audio rides [0:a]; missing sources are disabled
+        }
+        let idx = inputs.len() + 1;
+        inputs.push(path.to_string());
+        source_input.push((s.id.clone(), idx));
+    }
+
+    // Global solo (T0.5): any soloed lane silences all others; `muted`
+    // always wins. The original bed ducks under a solo set.
+    let any_solo = comp.lanes.iter().any(|l| l.solo && l.enabled);
+
+    let mut parts: Vec<String> = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+    let src_idx = |id: &str| -> usize {
+        source_input.iter().find(|(s, _)| s == id).map(|(_, i)| *i).unwrap_or(1)
+    };
+
+    for lane in &comp.lanes {
+        if !lane.enabled {
+            continue;
+        }
+        let lane_pls: Vec<&AudioPlacement> = comp
+            .placements
+            .iter()
+            .filter(|p| p.lane_id == lane.id && p.enabled)
+            .collect();
+        if lane_pls.is_empty() {
+            continue; // an empty lane contributes nothing (no phantom label)
+        }
+        // Solo / mute resolution (T0.5): `muted` always wins; a global solo
+        // ducks every non-solo lane to digital silence (-96 dB).
+        let audible = !lane.muted && (!any_solo || lane.solo);
+        let lane_gain_db = if audible { lane.gain_db } else { SILENCE_DB };
+        let lane_label = format!("[L{}]", lane.order_index);
+
+        // Per-placement chain, one label each. Input pads are reusable, so
+        // N placements from the same source each reference [idx:a] directly.
+        for (k, p) in lane_pls.iter().enumerate() {
+            let idx = src_idx(&p.source_id);
+            let plabel = format!("[p{}:{}]", lane.order_index, k);
+            let mut c = format!("[{idx}:a]");
+            // 1) source-range trim (0..0 = whole file).
+            if p.source_out_sec > 0.0 || p.source_in_sec > 0.0 {
+                let end = if p.source_out_sec > 0.0 {
+                    format!(":end={:.4}", p.source_out_sec)
+                } else {
+                    String::new()
+                };
+                c.push_str(&format!("atrim=start={:.4}{end},", p.source_in_sec));
+            }
+            // 2) loop fill (before the duration atrim so repeats clip at the
+            //    placement end — T0.3 truncation rule).
+            if p.loop_ {
+                c.push_str("aloop=loop=-1:");
+            }
+            // 3) authoritative placement duration (never the file's).
+            if p.duration_frames > 0 {
+                let dsec = p.duration_frames as f64 / fps;
+                c.push_str(&format!("atrim=end={dsec:.4},"));
+            }
+            // 4) master offset (single-value adelay = mono source assumption;
+            //    the app's voice/original sources are 22050 Hz mono).
+            let start_sec = p.start_frame as f64 / fps;
+            if start_sec > 0.0 {
+                let ms = (start_sec * 1000.0) as u32;
+                c.push_str(&format!("adelay={ms},"));
+            }
+            // 5) fades (measured from the clip start, legacy parity).
+            if p.fade_in_sec > 0.0 {
+                c.push_str(&format!("afade=t=in:st=0:d={:.4},", p.fade_in_sec));
+            }
+            if p.fade_out_sec > 0.0 && p.duration_frames > 0 {
+                let st = (p.duration_frames as f64 / fps - p.fade_out_sec).max(0.0);
+                c.push_str(&format!("afade=t=out:st={st:.4}:d={:.4},", p.fade_out_sec));
+            }
+            // 6) placement + lane gain (dB → LINEAR; volume= is linear).
+            let lin = 10f64.powf((p.gain_db + lane_gain_db) / 20.0);
+            c.push_str(&format!("volume={lin:.4}"));
+            c.push_str(&plabel);
+            parts.push(c);
+        }
+
+        // Lane bus: fold this lane's placements into its label. A single
+        // placement re-points its label (anull keeps the part valid); many
+        // placements amix with normalize=0 (plain sum, not divide-by-N).
+        let plabels: Vec<String> = (0..lane_pls.len())
+            .map(|k| format!("[p{}:{}]", lane.order_index, k))
+            .collect();
+        if plabels.len() == 1 {
+            parts.push(format!("{}anull{lane_label}", plabels[0]));
+        } else {
+            let joined = plabels.concat();
+            parts.push(format!(
+                "{joined}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0{lane_label}",
+                plabels.len()
+            ));
+        }
+        labels.push(lane_label);
+    }
+
+    let _ = total_sec; // master total already used in the out-of-film check
+    (Ok(CompositionAudioGraph {
+        inputs,
+        source_input,
+        parts,
+        labels,
+    }), warnings)
+}
+
+/// T1.3: Return the canonical master-timeline windows so the frontend can
+/// display the authoritative total (instead of the local second approximation).
+/// The frontend keeps its local `$derived` formula for instant display; this
+/// command is the ground truth and is the single source the persisted
+/// `placeLenFrames` for new tracks should use (mixed-fps sessions diverge).
 #[tauri::command]
 pub fn get_pipe_timeline(
     ranges: Vec<FinalCutRange>,
@@ -890,8 +1186,19 @@ pub async fn compose_final_cut(
         cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"])
             .arg("-i")
             .arg(&backbone_owned);
-        for t in &active {
-            cmd.arg("-i").arg(t.asset_path.clone().unwrap_or_default());
+        // Composition path (version ≥ 1 audio_composition) builds its OWN
+        // deduped input set below (append_comp_inputs); the legacy
+        // per-track input loop must be skipped for it, otherwise inputs are
+        // appended twice and every [i:a] index is wrong.
+        let comp_active = input_cut
+            .audio_composition
+            .as_ref()
+            .map(|c| c.version >= 1)
+            .unwrap_or(false);
+        if !comp_active {
+            for t in &active {
+                cmd.arg("-i").arg(t.asset_path.clone().unwrap_or_default());
+            }
         }
 
         // ── Mastering / composition preset (0015) ─────────────────────────
@@ -935,6 +1242,50 @@ pub async fn compose_final_cut(
             ));
         }
         let lane_tone = lane_tone.trim_end_matches(',');
+
+        // ── T3.1/T3.2: composition path ─────────────────────────────────
+        // When a version ≥ 1 `audio_composition` sub-document is present in
+        // the sidecar, the legacy `tracks[]` loop is BYPASSED; the graph is
+        // built from the composition model instead. Inputs are re-appended
+        // (the legacy loop would have added the same assets by track id,
+        // but the composition dedupes by source, so the count may differ).
+        let comp = input_cut.audio_composition.as_ref().filter(|c| c.version >= 1);
+        let mut comp_parts: Option<(Vec<String>, Vec<String>, Vec<String>)> =
+            match comp {
+                Some(c) => {
+                    let tl = timeline.as_ref().ok_or_else(|| {
+                        "audio composition requires ranges (no timeline to place on)".to_string()
+                    })?;
+                    let (graph, warnings) = build_composition_audio_graph(
+                        c,
+                        tl,
+                        composer_fps,
+                        &|p: &str| std::path::Path::new(p).exists(),
+                    );
+                    let g = graph.map_err(|issues| {
+                        format!(
+                            "audio composition validation failed:\n{}",
+                            issues
+                                .iter()
+                                .map(|i| format!(
+                                    "  [{}] {} — {}",
+                                    i.code, i.subject, i.detail
+                                ))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        )
+                    })?;
+                    for w in &warnings {
+                        log::warn!("[FinalCut] {} {} — {}", w.code, w.subject, w.detail);
+                    }
+                    // Append the composition's source inputs (already deduped).
+                    for inp in &g.inputs {
+                        cmd.arg("-i").arg(inp);
+                    }
+                    Some((g.parts, g.labels, g.inputs))
+                }
+                None => None,
+            };
 
         // Build the filter graph. Each active track is input index (i+1).
         // The backbone's own audio ([a0]) is included only when the owner
@@ -992,6 +1343,19 @@ pub async fn compose_final_cut(
             labels.push("[a0]".to_string());
             log::info!("[FinalCut] virtual silent bed (no original audio)");
         }
+        if comp_parts.is_some() {
+            // ── Composition path (T3.1): lane parts already built ────────
+            let (parts_c, labels_c, _inputs_c) = comp_parts.take().unwrap();
+            parts.extend(parts_c);
+            labels.extend(labels_c);
+            log::info!(
+                "[FinalCut] composition graph: {} parts, {} lane labels, {} source inputs",
+                parts.len(),
+                labels.len(),
+                _inputs_c.len(),
+            );
+        } else {
+        // ── Legacy path (tracks[]) ─────────────────────────────────────
         for (i, t) in active.iter().enumerate() {
             let idx = i + 1; // ffmpeg input index (0 = backbone)
             let src_in = t.src_in_sec.unwrap_or(0.0);
@@ -1206,6 +1570,8 @@ pub async fn compose_final_cut(
                 }
             }
         }
+        } // ← close legacy else { (T3.1 composition path)
+
         if active.is_empty() && !bed_enabled && labels.is_empty() {
             // No audio at all: copy the backbone video, DROPPING its audio
             // stream (`-an`). Copying the backbone audio here (`-c:a copy`)
@@ -1581,7 +1947,7 @@ pub async fn compose_final_cut(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::pipeline_timeline::{segments_from_ranges, PipeTimeline};
+    use crate::commands::pipeline_timeline::{PipeSegment, PipeTimeline, segments_from_ranges};
 
     fn cut_with(tracks: Vec<FinalCutTrack>) -> SessionFinalCut {
         SessionFinalCut {
@@ -1721,5 +2087,201 @@ mod tests {
         let comp = migrate_legacy_composition(&cut, &tl);
         assert_eq!(comp.sources[0].kind, "voice");
         assert_eq!(comp.sources[0].voice.as_ref().unwrap().text, "hello world");
+    }
+
+    // ── T3.1/T3.2: composition graph builder tests ─────────────────────────
+
+    fn always_exists(_p: &str) -> bool { true }
+
+    fn comp_with(placements: Vec<AudioPlacement>) -> SessionAudioComposition {
+        SessionAudioComposition {
+            version: 1,
+            sources: vec![AudioSource {
+                id: "s1".into(),
+                name: "a.wav".into(),
+                kind: "file".into(),
+                asset_path: Some("/tmp/a.wav".into()),
+                ..Default::default()
+            }],
+            lanes: vec![AudioLane {
+                id: "ln1".into(),
+                name: "Lane 1".into(),
+                enabled: true, // Default is disabled; the builder skips it
+                ..Default::default()
+            }],
+            groups: Vec::new(),
+            placements,
+            original_audio: OriginalAudioSettings::default(),
+        }
+    }
+
+    fn pl(id: &str, start: u32, dur: u32, loop_: bool, gain: f64) -> AudioPlacement {
+        AudioPlacement {
+            id: id.into(),
+            source_id: "s1".into(),
+            lane_id: "ln1".into(),
+            start_frame: start,
+            duration_frames: dur,
+            source_in_sec: 0.0,
+            source_out_sec: 0.0,
+            gain_db: gain,
+            fade_in_sec: 0.0,
+            fade_out_sec: 0.0,
+            loop_,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn graph_single_placement_emits_chain() {
+        let comp = comp_with(vec![pl("p1", 24, 24, false, -6.0)]);
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let (graph, warnings) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let g = graph.unwrap();
+        // start=24 dur=24 → end=48 = film end, so no out-of-film warning.
+        assert!(warnings.is_empty());
+        assert_eq!(g.inputs.len(), 1); // one deduped source
+        assert_eq!(g.labels.len(), 1);
+        // The chain must reference the source input index [1:a].
+        assert!(g.parts.iter().any(|p| p.contains("[1:a]")));
+        // adelay for start_frame=24 at 24fps = 1000 ms.
+        assert!(g.parts.iter().any(|p| p.contains("adelay=1000")));
+        // gain −6 dB → linear 0.5012.
+        assert!(g.parts.iter().any(|p| p.contains("volume=0.5012")));
+    }
+
+    #[test]
+    fn graph_loop_placement_has_aloop_and_duration() {
+        let comp = comp_with(vec![pl("p1", 0, 96, true, 0.0)]);
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let g = graph.unwrap();
+        // aloop before the duration atrim (T0.3 truncation rule).
+        let part = g.parts.iter().find(|p| p.contains("aloop")).unwrap();
+        let aloop_pos = part.find("aloop").unwrap();
+        let atrim_pos = part.find("atrim=end=").unwrap();
+        assert!(aloop_pos < atrim_pos, "aloop must precede the duration atrim");
+    }
+
+    #[test]
+    fn graph_two_placements_same_lane_uses_amix() {
+        let comp = comp_with(vec![pl("p1", 0, 24, false, 0.0), pl("p2", 24, 24, false, 0.0)]);
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let g = graph.unwrap();
+        // Two placement labels + one amix part + the lane label.
+        assert_eq!(g.labels.len(), 1);
+        let amix = g.parts.iter().find(|p| p.contains("amix")).unwrap();
+        assert!(amix.contains("inputs=2"));
+        assert!(amix.contains("normalize=0"));
+    }
+
+    #[test]
+    fn validation_missing_lane_is_fatal() {
+        let mut comp = comp_with(vec![pl("p1", 0, 24, false, 0.0)]);
+        comp.placements[0].lane_id = "no-such-lane".into();
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let errs = graph.unwrap_err();
+        assert!(errs.iter().any(|e| e.code == "AUDIO_LANE_MISSING"));
+        assert!(errs.iter().all(|e| e.fatal));
+    }
+
+    #[test]
+    fn validation_invalid_range_is_fatal() {
+        let mut p = pl("p1", 0, 24, false, 0.0);
+        p.source_in_sec = 5.0;
+        p.source_out_sec = 3.0; // in ≥ out
+        let comp = comp_with(vec![p]);
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let errs = graph.unwrap_err();
+        assert!(errs.iter().any(|e| e.code == "AUDIO_PLACEMENT_INVALID_RANGE"));
+    }
+
+    #[test]
+    fn validation_out_of_film_is_warning_not_fatal() {
+        let p = pl("p1", 0, 999, false, 0.0); // far past the 48-frame film
+        let comp = comp_with(vec![p]);
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let (graph, warnings) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        assert!(graph.is_ok(), "out-of-film is a warning, not a fatal error");
+        assert!(warnings.iter().any(|w| w.code == "AUDIO_PLACEMENT_OUTSIDE_FILM"));
+        assert!(warnings.iter().all(|w| !w.fatal));
+    }
+
+    #[test]
+    fn validation_missing_source_is_fatal() {
+        let p = pl("p1", 0, 24, false, 0.0);
+        let mut comp = comp_with(vec![p]);
+        comp.sources[0].asset_path = None;
+        comp.sources[0].kind = "file".into();
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let errs = graph.unwrap_err();
+        assert!(errs.iter().any(|e| e.code == "AUDIO_SOURCE_MISSING"));
+    }
+
+    #[test]
+    fn muted_lane_is_silenced_not_dropped() {
+        let mut comp = comp_with(vec![pl("p1", 0, 24, false, 0.0)]);
+        comp.lanes[0].muted = true;
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let g = graph.unwrap();
+        // The lane is still present (its label is in the bus input list) but
+        // multiplied to digital silence (−96 dB → linear 0.0050).
+        assert_eq!(g.labels.len(), 1);
+        let part = g.parts.iter().find(|p| p.contains("volume=")).unwrap();
+        // −96 dB muted lane → linear 10^(-96/20) ≈ 1.6e-5 → formats to 0.0000.
+        assert!(part.contains("volume=0.0000"), "expected silenced lane, got: {part}");
     }
 }
