@@ -26,6 +26,34 @@ note + test vector, not code.
 
 ---
 
+## Status (2026-12-31, `fix/upload-media-mode`)
+
+Completed & pushed (16 commits `4777254..471f645`):
+
+- **Phase 0** — all 8 decision notes in `docs/cut-audio/decisions/` (`T0.1-video-timing.md`, `T0.2-0.8-decisions.md`).
+- **T1.1/T1.2** — `pipeline_timeline.rs` canonical service (exact rational math); `final_cut.rs` audio graph routed through it; legacy float `pipe_windows` deleted.
+- **T1.3** — `buildPipeTimeline` TS mirror + `get_pipe_timeline` command; `CutPanel` no longer second-approximates (`usedFrames`/`overlapFrames` sum replaced).
+- **T1.4/T1.5** — 13 timeline tests (N-crossfades, fractional-fps, boundary, samples) + deterministic sync fixtures (`media-samples/08-sync/`, sample-exact beeps + 48f testsrc, regenerable).
+- **T2.1/T2.2** — composition model (`AudioSource/Placement/Lane/Group/OriginalAudioSettings/SessionAudioComposition v1`) persisted inside `final_cut_json`.
+- **T2.3** — `migrate_legacy_composition` (spans/voice/missing-asset rules) + 8 tests.
+- **T2.4** — TS data contract (`src/types/app.ts`) + camelCase wire-shape parity test.
+- **T3.1/T3.2** — `build_composition_audio_graph` (dynamic, source-deduped) + structured `AUDIO_*` validation; comp path wired into `compose_final_cut`.
+- **T3.3** — full `filter_complex` integration test through the real `graph_validation` gate.
+- **T3.4/T0.6** — DSP sidechain control-signal audit + all-DSP-off post-pass made a byte-identical no-op (early return).
+- **T4.2** — viewport-aware waveform (`read_audio_peaks` `-ss/-t` slice decode).
+- **T5.1** — `validate_final_cut_audio` command + pure `validate_audio_composition`.
+- **T6.2** — migration parity tests (legacy spans resolution == migrated placement offsets).
+
+Open (UI-last per spec §13, deliberately NOT started): **T4.1** synchronized
+composition preview engine, **T5.2** minimal functional interface, **T6.1**
+scripted §15 acceptance pass. Backend + persistence + model + graph +
+validation + tests are in place for the UI to consume.
+
+Guardrails green at `471f645`: `cargo test` 600/0, `svelte-check` 0/0,
+cutStore cube 26/26.
+
+---
+
 ## Phase 0 — Inspections & decisions (spec §16). Each task ends with a
 ## short decision note committed under `docs/cut-audio/decisions/` + a test
 ## vector where one is possible. Nothing in Phase 1+ may start until the
