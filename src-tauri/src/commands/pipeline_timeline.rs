@@ -338,6 +338,55 @@ impl PipeTimeline {
         let up = 2 * r >= den;
         i64::try_from(q + i128::from(up as i128)).unwrap_or(i64::MAX)
     }
+
+    /// `(pipe_id, start_sec, len_sec)` windows in the shape the legacy
+    /// `final_cut::pipe_windows` produced — this is the module's single
+    /// f64 boundary. Starts are the exact cumulative rational total, not a
+    /// float accumulation, so they stay drift-free on long films and on
+    /// non-binary-rational fps (30, 25).
+    pub fn pipe_windows_secs(&self) -> Vec<(String, f64, f64)> {
+        self.windows()
+            .iter()
+            .map(|w| {
+                (
+                    w.pipe_id.clone(),
+                    w.start.to_f64(),
+                    w.end.sub(w.start).to_f64(),
+                )
+            })
+            .collect()
+    }
+
+    /// Total master duration in seconds: the exact rational total rounded ONCE
+    /// (a float sum of per-window lengths drifts by ulps on long films).
+    pub fn total_secs(&self) -> f64 {
+        self.total.to_f64()
+    }
+}
+
+/// Segments for a cut-sidecar range list (`pipe_id`, in_frame, out_frame)
+/// timed at the session fps. Per-clip ffprobe fps is intentionally NOT used
+/// here: the Cut compose graph today times every window with the composer
+/// fps (T1.2 keeps byte-identical parity); per-clip fps arrives with the
+/// session-metadata integration in a later phase.
+pub fn segments_from_ranges(
+    ranges: &[(String, u32, u32)],
+    fps_num: u32,
+    fps_den: u32,
+) -> Vec<PipeSegment> {
+    let fden = if fps_den == 0 { 1 } else { fps_den };
+    ranges
+        .iter()
+        .map(|(id, in_f, out_f)| PipeSegment {
+            pipe_id: id.clone(),
+            source_in: u64::from(*in_f),
+            source_out: u64::from(*out_f),
+            head_trim: 0,
+            tail_trim: 0,
+            fps_num,
+            fps_den: fden,
+        })
+        .collect()
 }
 
 #[cfg(test)]

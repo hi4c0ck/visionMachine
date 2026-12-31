@@ -14,6 +14,7 @@
 
 use std::path::Path;
 
+use crate::commands::pipeline_timeline::{segments_from_ranges, PipeTimeline};
 use crate::AppState;
 use crate::generation::ffmpeg::{resolve_ffmpeg, FfmpegAvailability};
 use crate::generation::resolve_ffprobe;
@@ -200,25 +201,6 @@ pub struct SessionFinalCut {
 }
 
 fn default_true() -> bool { true }
-
-/// Master-timeline windows of the cut's pipes: for each `ranges` entry in
-/// timeline order, its cumulative start (sum of the previous source
-/// lengths) and its own length. This mirrors the frontend's `pipeStartFrame`/
-/// `usedFrames` math (same fps-independent frames, overlap-approximate). Used
-/// to place a span-mapped lane ONE SEGMENT PER SELECTED PIPE WINDOW.
-fn pipe_windows(
-    ranges: &[FinalCutRange],
-    fps: f64,
-) -> Vec<(String, f64, f64)> {
-    let mut out = Vec::with_capacity(ranges.len());
-    let mut start_sec = 0.0;
-    for r in ranges {
-        let len = ((r.out_frame as f64) - (r.in_frame as f64)).max(0.0);
-        out.push((r.pipe_id.clone(), start_sec, len / fps));
-        start_sec += len / fps;
-    }
-    out
-}
 
 /// Fallback session root when the session/project has no explicit media root:
 /// the default media tree under the app-data dir. Used by voice + other
@@ -459,7 +441,7 @@ pub async fn compose_final_cut(
     // released before ffmpeg). The composer's fps (default 24 on legacy blobs)
     // drives every frame↔second conversion below — hardcoding 24 here is the
     // "lane placements drift on a 30fps project" bug the owner flagged.
-    let (session_name, media_root, composer_fps) = {
+    let (session_name, media_root, composer_fps, composer_fps_u32) = {
         let db = &state.db.lock().await;
         let composer = db
             .get_composer(&input.session_id)
@@ -468,7 +450,8 @@ pub async fn compose_final_cut(
         let root = crate::commands::generation::resolve_media_root(db, &input.session_id)
             .await
             .filter(|r| !r.trim().is_empty());
-        (composer.name, root, composer.fps.max(1) as f64)
+        let f = composer.fps.max(1);
+        (composer.name, root, f as f64, f)
     };
     let session_root = match media_root {
         Some(r) => Path::new(&r).join(&session_name),
@@ -518,12 +501,29 @@ pub async fn compose_final_cut(
             .filter(|t| (t.source == "added" || t.source == "voice")
                 && t.asset_path.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false))
             .collect();
-        // Pipe master windows (cumulative start + source length, timeline
-        // order) — used by span-mapped lanes (one segment per selected pipe).
-        let pipe_wins = match input_cut.ranges.as_ref() {
-            Some(r) if !r.is_empty() => pipe_windows(r, fps),
-            _ => Vec::new(),
+        // T1.2: canonical master-timeline windows from the shared service
+        // (`pipeline_timeline`), replacing the legacy float-accumulated
+        // `pipe_windows` — one exact rational structure for the Cut audio
+        // graph AND the frontend (spec §5.1: no second approximation).
+        // Legacy parity: per-window starts/lengths are the exact cumulative
+        // total, converted to f64 only at this boundary; crossfade cuts are
+        // intentionally NOT applied (T0.1: the video graph never rendered
+        // them, so Cut windows keep the untrimmed source lengths).
+        let cut_ranges: Vec<(String, u32, u32)> = input_cut
+            .ranges
+            .as_ref()
+            .map(|r| r.iter().map(|x| (x.pipe_id.clone(), x.in_frame, x.out_frame)).collect())
+            .unwrap_or_default();
+        let timeline = if cut_ranges.is_empty() {
+            None
+        } else {
+            let segs = segments_from_ranges(&cut_ranges, composer_fps_u32, 1);
+            Some(PipeTimeline::build(&segs, composer_fps_u32, 1))
         };
+        let pipe_wins: Vec<(String, f64, f64)> = timeline
+            .as_ref()
+            .map(|t| t.pipe_windows_secs())
+            .unwrap_or_default();
         log::info!(
             "[FinalCut] active added-tracks: {} (of {} total) → out_dir={:?}",
             active.len(),
@@ -671,10 +671,11 @@ pub async fn compose_final_cut(
                         // "on the whole video": ONE segment, from 0 over the
                         // full master (the sum of all pipe windows). Never
                         // split into per-pipe segments.
-                        let total: f64 = pipe_wins.iter().map(|(_, _, l)| *l).sum();
-                        let total = if total > 0.0 { total } else {
-                            t.place_len_frames as f64 / fps
-                        };
+                        let total: f64 = timeline
+                            .as_ref()
+                            .map(|t| t.total_secs())
+                            .filter(|v| *v > 0.0)
+                            .unwrap_or(t.place_len_frames as f64 / fps);
                         vec![(0.0, total.max(1.0 / fps))]
                     } else {
                         // "mapping onto selected pieces": ONE SEGMENT PER
