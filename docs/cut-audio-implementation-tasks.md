@@ -44,12 +44,14 @@ Completed & pushed (16 commits `4777254..471f645`):
 - **T5.1** — `validate_final_cut_audio` command + pure `validate_audio_composition`.
 - **T6.2** — migration parity tests (legacy spans resolution == migrated placement offsets).
 
-Open (UI-last per spec §13, deliberately NOT started): **T4.1** synchronized
-composition preview engine, **T5.2** minimal functional interface, **T6.1**
-scripted §15 acceptance pass. Backend + persistence + model + graph +
-validation + tests are in place for the UI to consume.
+Open (UI-last per spec §13, deliberately NOT started): **T5.2** minimal
+functional interface. Backend + persistence + model + graph + validation +
+preview engine (T4.1) + **measured acceptance pass (T6.1, renders through the
+real ffmpeg onto the T1.5 sync fixture and verifies where the beeps actually
+land)** are all in place and pushed; the UI has a clean API to consume
+(`get_pipe_timeline`, `validate_final_cut_audio`, `preview_composition_audio`).
 
-Guardrails green at `471f645`: `cargo test` 600/0, `svelte-check` 0/0,
+Guardrails green at `5a30afa`: `cargo test` 602/0, `svelte-check` 0/0,
 cutStore cube 26/26.
 
 ---
