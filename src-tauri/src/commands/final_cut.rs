@@ -742,6 +742,23 @@ pub fn migrate_legacy_composition(
 /// command is the ground truth and is the single source the persisted
 /// `placeLenFrames` for new tracks should use (mixed-fps sessions diverge).
 
+/// P5: resolve the composition a `compose_final_cut` render should build from,
+/// given the stored sidecar. A v1 doc passes through unchanged; a legacy
+/// sidecar (no v1 doc) is AUTO-MIGRATED from `tracks[]` onto `timeline` so the
+/// render goes through the SAME composition graph as a v1 session (the legacy
+/// inline loop is now only the no-ranges last resort). `None` only when there
+/// is neither a v1 doc nor a timeline to migrate against (nothing to place).
+/// Pure + testable; the compose closure calls this instead of the legacy loop.
+pub fn resolve_compose_composition(
+    cut: &SessionFinalCut,
+    timeline: Option<&PipeTimeline>,
+) -> Option<SessionAudioComposition> {
+    match cut.audio_composition.as_ref().filter(|c| c.version >= 1) {
+        Some(c) => Some(c.clone()),
+        None => timeline.map(|tl| migrate_legacy_composition(cut, tl)),
+    }
+}
+
 /// ── T3.1/T3.2: dynamic composition audio graph ────────────────────────────
 /// Digital silence floor (dB): a muted / solo-ducked lane is not dropped
 /// from the graph (that would shift input indices and break the
@@ -1566,7 +1583,7 @@ pub async fn compose_final_cut(
     let backbone_owned = backbone.clone();
     let out_dir_clone = out_dir.clone();
     let input_cut = input.cut.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<String, String> {
+    let result = tokio::task::spawn_blocking(move || -> Result<(String, Option<SessionAudioComposition>), String> {
         // First pass: figure out which tracks actually add an ffmpeg input.
         let active: Vec<&FinalCutTrack> = tracks_owned
             .iter()
@@ -1670,7 +1687,14 @@ pub async fn compose_final_cut(
         // built from the composition model instead. Inputs are re-appended
         // (the legacy loop would have added the same assets by track id,
         // but the composition dedupes by source, so the count may differ).
-        let comp = input_cut.audio_composition.as_ref().filter(|c| c.version >= 1);
+        // P5: the render composition. A v1 sidecar uses its stored doc; a
+        // legacy sidecar (no v1 doc) is AUTO-MIGRATED from tracks[] onto the
+        // timeline so the render goes through the single composition graph
+        // (the legacy inline loop below is now only the no-ranges last
+        // resort). The migrated/v1 doc is returned so the async section can
+        // persist it as the primary slice state when the session was upgraded.
+        let migrated_comp = resolve_compose_composition(&input_cut, timeline.as_ref());
+        let comp = migrated_comp.as_ref();
         // P4: the sidechain stem lane is routed OUT of the bus amix and into a
         // separate `[stemout]` ONLY when the owner enabled sidechain AND named
         // a stem lane. When either is off, the lane stays in the bus as normal
@@ -2383,7 +2407,7 @@ pub async fn compose_final_cut(
         } else {
             out_path.to_string_lossy().into_owned()
         };
-        Ok(result_path)
+        Ok((result_path, migrated_comp))
     })
     .await
     .map_err(|e| {
@@ -2391,8 +2415,8 @@ pub async fn compose_final_cut(
         e.to_string()
     })?;
     // Propagate the inner result with logging on failure.
-    let result = match result {
-        Ok(r) => r,
+    let (result, upgraded_comp) = match result {
+        Ok((r, c)) => (r, c),
         Err(e) => return Err(e),
     };
 
@@ -2414,6 +2438,66 @@ pub async fn compose_final_cut(
                 log::error!("[FinalCut] {msg}");
                 msg
             })?;
+    }
+    // P5: when a LEGACY sidecar was auto-migrated for the render, make that
+    // composition the PRIMARY persisted audio state by merging it into the
+    // stored final-cut slice. A raw-JSON merge preserves every frontend-owned
+    // key (ranges, tracks, gains …) and only injects/updates `audioComposition`,
+    // so a re-opened session is now a v1 sidecar (deterministic; the legacy
+    // loop is retired). A fresh/minimal slice is NEVER written: with no stored
+    // slice there are no `ranges` to render against next time, so creating one
+    // would be lossy and break the next compose. The v1 path skips this (no
+    // redundant write).
+    let upgraded_from_legacy =
+        input.cut.audio_composition.as_ref().map(|c| c.version).unwrap_or(0) < 1;
+    if upgraded_from_legacy {
+        if let Some(comp) = &upgraded_comp {
+            let db = &state.db.lock().await;
+            match db
+                .get_final_cut(&input.session_id)
+                .await
+                .map_err(|e| {
+                    log::error!("[FinalCut] persist-migrate get_final_cut failed: {e}");
+                    e.to_string()
+                })?
+            {
+                Some(raw) => {
+                    let mut doc: serde_json::Value =
+                        serde_json::from_str(&raw).map_err(|e| {
+                            format!(
+                                "[FinalCut] persist-migrate: stored slice is not valid JSON: {e}"
+                            )
+                        })?;
+                    let comp_json = serde_json::to_value(comp).map_err(|e| {
+                        log::error!("[FinalCut] persist-migrate serialize failed: {e}");
+                        e.to_string()
+                    })?;
+                    if let Some(obj) = doc.as_object_mut() {
+                        obj.insert("audioComposition".into(), comp_json);
+                    }
+                    let out = serde_json::to_string(&doc).map_err(|e| {
+                        log::error!("[FinalCut] persist-migrate to_string failed: {e}");
+                        e.to_string()
+                    })?;
+                    db.save_final_cut(&input.session_id, Some(&out))
+                        .await
+                        .map_err(|e| {
+                            log::error!("[FinalCut] persist-migrate save_final_cut failed: {e}");
+                            e.to_string()
+                        })?;
+                    log::info!(
+                        "[FinalCut] persisted migrated audioComposition as primary slice state (session={})",
+                        input.session_id
+                    );
+                }
+                None => {
+                    log::warn!(
+                        "[FinalCut] legacy sidecar migrated for render but no stored final-cut slice to upgrade (session={}); the composition lands on the FE's next save",
+                        input.session_id
+                    );
+                }
+            }
+        }
     }
     log::info!("[FinalCut] done session={} final={}", input.session_id, result);
 
@@ -2567,6 +2651,77 @@ mod tests {
         let comp = migrate_legacy_composition(&cut, &tl);
         assert_eq!(comp.sources[0].kind, "voice");
         assert_eq!(comp.sources[0].voice.as_ref().unwrap().text, "hello world");
+    }
+
+    // ── P5: the legacy→composition transition is a real render fallback +
+    //    persisted primary state, not just "the migrator exists" ────────────
+
+    #[test]
+    fn p5_legacy_cut_migrates_and_reopens_as_v1_passthrough() {
+        use serde_json::json;
+        // A faithful frontend legacy slice: ranges + a track, NO
+        // audioComposition sub-document. This is what a pre-migration session
+        // actually stores.
+        let stored: serde_json::Value = json!({
+            "ranges": [
+                { "pipeId": "p1", "in": 0, "out": 24 },
+                { "pipeId": "p2", "in": 0, "out": 24 }
+            ],
+            "originalGainDb": -6.0,
+            "includeOriginalAudio": true,
+            "tracks": [
+                { "id": "t1", "source": "added", "label": "music", "assetPath": "/tmp/m.wav", "spans": ["whole"] }
+            ]
+        });
+        let cut: SessionFinalCut = serde_json::from_value(stored.clone()).unwrap();
+        // Legacy: no v1 composition document.
+        assert!(cut.audio_composition.is_none());
+        let tl = timeline(&cut);
+        // (1) The render fallback AUTO-MIGRATES: a legacy cut still yields a
+        //     v1 composition on the timeline, so it renders through the same
+        //     graph as a v1 session.
+        let migrated = resolve_compose_composition(&cut, Some(&tl)).expect("legacy + timeline must migrate");
+        assert_eq!(migrated.version, 1);
+        assert!(!migrated.placements.is_empty());
+        let n_placed = migrated.placements.len();
+        // (2) Persist: the compose path JSON-merges the migrated doc into the
+        //     stored slice (the raw-merge preserves every FE key).
+        let mut doc = stored.clone();
+        if let Some(obj) = doc.as_object_mut() {
+            obj.insert("audioComposition".into(), serde_json::to_value(&migrated).unwrap());
+        }
+        // FE keys must survive the merge untouched (no lossy minimal slice).
+        assert!(doc.get("ranges").is_some(), "ranges key must be preserved");
+        assert!(doc.get("tracks").is_some(), "tracks key must be preserved");
+        // (3) Re-open: the merged slice now deserializes to a v1 sidecar, and
+        //     resolving it PASSES THROUGH (no re-migration) with the SAME
+        //     placement count — the transition is complete and idempotent.
+        let reopened: SessionFinalCut = serde_json::from_value(doc).unwrap();
+        let v1 = reopened.audio_composition.clone().expect("re-opened slice must carry a v1 composition");
+        assert_eq!(v1.version, 1);
+        let passthrough = resolve_compose_composition(&reopened, Some(&tl)).expect("v1 passes through");
+        assert_eq!(passthrough.placements.len(), n_placed, "re-migration must not change the composition");
+    }
+
+    #[test]
+    fn p5_no_timeline_is_the_legacy_last_resort() {
+        // With no ranges there is no timeline to migrate onto: resolve must
+        // return None so compose falls into the legacy tracks[] loop (which is
+        // only meaningful when there ARE ranges; a no-ranges cut renders no
+        // audio placements). This is the documented last-resort, not a bug.
+        let cut: SessionFinalCut = serde_json::from_value(serde_json::json!({
+            "tracks": [ { "id": "t1", "source": "added", "assetPath": "/tmp/m.wav", "spans": ["whole"] } ]
+        })).unwrap();
+        assert!(cut.ranges.is_none());
+        assert!(resolve_compose_composition(&cut, None).is_none(), "no timeline -> no migration");
+        // A v1 doc resolves even without a timeline (the builder bails later
+        // with a concrete error, which is the correct, specific failure).
+        let mut with_v1 = cut.clone();
+        with_v1.audio_composition = Some(SessionAudioComposition {
+            version: 1,
+            ..Default::default()
+        });
+        assert!(resolve_compose_composition(&with_v1, None).is_some(), "v1 doc is returned regardless of timeline");
     }
 
     // ── T6.2: migration parity (spec §14.3) ────────────────────────────────
