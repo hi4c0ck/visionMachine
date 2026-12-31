@@ -152,7 +152,7 @@ pub struct FinalCutTrack {
 /// `text` is the TTS source (when mode is text); `profile` names the voice
 /// bank entry; `speed`/`pitch` are the tuning knobs the owner adjusts after
 /// previewing. `asset_path` (on the parent track) holds the resulting wav.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct VoiceLane {
     /// "text" (TTS) or "recorded" (mic capture, optionally converted).
@@ -192,6 +192,13 @@ pub struct SessionFinalCut {
     pub include_original_audio: bool,
     #[serde(default)]
     pub tracks: Option<Vec<FinalCutTrack>>,
+    /// T2.2: the versioned audio composition (spec §4). Absent/`version: 0`
+    /// = legacy `tracks[]` document (the migrator in T2.3 handles it).
+    /// When present, the compose graph (T3.1) reads this instead of
+    /// `tracks[]`. Mastering stays in its own `composition_preset_json`
+    /// column (T0.8 decision).
+    #[serde(default)]
+    pub audio_composition: Option<SessionAudioComposition>,
     /// The voice modal's uncommitted draft (text + profile + tuning + active
     /// tab), persisted with the session slice so it survives an app restart.
     /// UI-only: it is never read by the compose graph, so it round-trips as an
@@ -201,6 +208,108 @@ pub struct SessionFinalCut {
 }
 
 fn default_true() -> bool { true }
+
+// ── T2.1: Audio Composition Model ─────────────────────────────────────────
+// Spec §4. One source can have N placements; a lane is a mix bus; groups
+// are organization-only (no signal effect). Placements use absolute master
+// frames (start + duration), not relative offsets — the source range
+// (sourceInSec/sourceOutSec) is the trim window inside the source file.
+
+/// A sound material on the composition (one file or a generated voice clip).
+/// `kind` is metadata only — no behavior restriction beyond naming.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AudioSource {
+    pub id: String,
+    pub name: String,
+    /// "file" | "voice" | "original" | "generated".
+    pub kind: String,
+    /// Path to the audio file. `kind == "original"` uses the backbone's
+    /// embedded audio and this field is absent/empty.
+    pub asset_path: Option<String>,
+    /// Probe-derived total duration (seconds). 0 = unknown / whole file.
+    pub duration_sec: f64,
+    pub sample_rate: u32,
+    pub channels: u32,
+    /// Unix ms timestamp of when the source was added (display only).
+    pub created_at: Option<u64>,
+    /// Free-form metadata (voice text/profile/tuning, generation params…).
+    pub metadata: Option<serde_json::Value>,
+    /// Voice-specific payload. Present when `kind == "voice"`.
+    pub voice: Option<VoiceLane>,
+}
+
+/// One concrete use of a source at a specific position on the master.
+/// Multiple placements may reference the same source.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AudioPlacement {
+    pub id: String,
+    pub source_id: String,
+    pub lane_id: String,
+    /// Absolute master start (frames at session fps). 0 = film start.
+    pub start_frame: u32,
+    /// Duration on the master (frames). 0 = use source natural length.
+    pub duration_frames: u32,
+    /// Trim window into the source file (seconds). 0..0 = whole file.
+    pub source_in_sec: f64,
+    pub source_out_sec: f64,
+    /// Per-placement gain offset in dB (−30..0, 0 = unity).
+    pub gain_db: f64,
+    pub fade_in_sec: f64,
+    pub fade_out_sec: f64,
+    /// Loop the source range to fill `duration_frames`.
+    pub loop_: bool,
+    pub enabled: bool,
+}
+
+/// A mix bus. Many placements share a lane. Groups are organization-only.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AudioLane {
+    pub id: String,
+    pub name: String,
+    /// Owning group id. Empty = no group (a lane without a group is valid).
+    pub group_id: String,
+    /// Visual order in the lane stack.
+    pub order_index: u32,
+    pub gain_db: f64,
+    pub muted: bool,
+    pub solo: bool,
+    pub enabled: bool,
+}
+
+/// Organization-only grouping of lanes. No signal or timing effect.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AudioGroup {
+    pub id: String,
+    pub name: String,
+}
+
+/// Settings for the original video audio (the backbone's `[0:a]`).
+/// Treated as a system source, not an ordinary imported file.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OriginalAudioSettings {
+    pub enabled: bool,
+    pub gain_db: f64,
+}
+
+/// The versioned audio composition document. Persisted inside
+/// `final_cut_json` as a sub-document (T0.8 decision: mastering stays in
+/// its own column; this struct references it by presence only).
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionAudioComposition {
+    /// Schema version. 0/absent = legacy `tracks[]` (migration path).
+    pub version: u32,
+    pub sources: Vec<AudioSource>,
+    pub lanes: Vec<AudioLane>,
+    pub groups: Vec<AudioGroup>,
+    pub placements: Vec<AudioPlacement>,
+    pub original_audio: OriginalAudioSettings,
+}
 
 /// Fallback session root when the session/project has no explicit media root:
 /// the default media tree under the app-data dir. Used by voice + other
