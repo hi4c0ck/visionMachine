@@ -639,8 +639,26 @@ export interface SessionFinalCut {
   includeOriginalAudio?: boolean;
   /** Sound lanes (original lane + added source-range tracks). */
   tracks?: FinalCutTrack[];
+  /** The uncommitted voice-modal draft (text + profile + tuning + active tab).
+   *  Lives in this session slice so the typed TTS text survives an app
+   *  restart, not just a modal close; cleared when the TTS lane commits. */
+  voiceDraft?: VoiceDraft | null;
   /** Verify + archive state for the last Compose final. */
   verify?: FinalCutVerifyState;
+}
+
+/** The voice modal's uncommitted draft, persisted per session so closing the
+ *  app (not just the modal) never wipes the typed TTS text or the active tab. */
+export interface VoiceDraft {
+  /** The tab the modal was sitting on (text → TTS vs record). */
+  mode: 'text' | 'rec';
+  /** The typed TTS text (empty when the owner was on the record tab). */
+  text: string;
+  /** The voice-bank profile id. */
+  profile: string;
+  speed: number;
+  /** Pitch offset in semitones. */
+  pitch: number;
 }
 
 /**

@@ -2,7 +2,7 @@
 	// Cut page (final-presets R7 rev2): interactable compose list over the
 	// existing compose engine. Ranges/transitions/gains/tracks are local
 	// editor state; rendering/persistence lands with the audio rework (C6).
-	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, SessionFinalCut, CompositionPreset } from '$types';
+	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, SessionFinalCut, CompositionPreset, VoiceDraft } from '$types';
 import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, transOf as transOfModel, nextRange, nextTrans, spansOf, nextSpans, nextSrcEdge, trackDuration, fmtTime, type WaveRec, CROSSFADE_F } from '$lib/cutStore';
 	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { invoke } from '@tauri-apps/api/core';
@@ -195,10 +195,11 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	// Set by the ✎ button on a voice row in the sound section; the modal
 	// pre-fills from it and every action patches that same lane (no dupes).
 	let voiceEditTrack = $state<FinalCutTrack | null>(null);
-	// NEW-LANE draft (mode + text + profile + tuning) kept across modal open/close so
-	// closing the modal without "Добавить в ленту" never wipes the typed text
-	// or the active tab (text → TTS vs record).
-	let voiceDraft = $state<{ mode: 'text' | 'rec'; text: string; profile: string; speed: number; pitch: number } | null>(null);
+	// NEW-LANE draft (mode + text + profile + tuning), persisted IN THE SESSION
+	// SLICE (final_cut_json, via commit()) so the typed TTS text and the active
+	// tab survive not just a modal close but an app restart. Kept in memory for
+	// the modal's instant pre-fill; the debounced commit() is the durable copy.
+	let voiceDraft = $state<VoiceDraft | null>(null);
 	// ── Voice lane (source:'voice') handlers. The S3 modal flow (text → TTS, record →
 	//    save, RVC convert) now lives in CutVoice (slice C3); the parent keeps the
 	//    tracks array + commit and receives finished tracks back through the props.
@@ -317,7 +318,10 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	// effects). Shared by commit() (persist) and "Compose final" (send to the
 	// backend cut-graph).
 	function buildCut(): SessionFinalCut {
-		return buildCutModel({ rows, ranges, transitions, origGain, includeOrigAudio, tracks, rangeOf, transOf });
+		const sidecar = buildCutModel({ rows, ranges, transitions, origGain, includeOrigAudio, tracks, rangeOf, transOf });
+		// The uncommitted voice draft rides along so it persists with the
+		// session slice (survives an app restart, not just a modal close).
+		return { ...sidecar, voiceDraft: voiceDraft ? { ...voiceDraft } : null };
 	}
 	function commit() {
 		const sid = session?.id;
@@ -347,6 +351,9 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		tracks = [];
 		origGain = 0;
 		includeOrigAudio = fc?.includeOriginalAudio ?? true;
+		// A session switch (or an app restart) loads THIS session's own draft —
+		// the previous session's typed text must not leak into the new one.
+		voiceDraft = fc?.voiceDraft ?? null;
 		if (fc) {
 			for (const r of fc.ranges ?? []) ranges[r.pipeId] = { in: r.in, out: r.out };
 			for (const t of fc.transitions ?? []) transitions[t.pipeId] = t;
@@ -464,15 +471,23 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 				onAddTrack={(t) => {
 					addVoiceTrack(t);
 					// Only a committed TTS lane consumes the draft (its text went
-					// onto the timeline). The recorded lane auto-commits on mic
-					// stop and must NOT wipe the owner's typed TTS text.
-					if (t.voice?.mode === 'text') voiceDraft = null;
+					// onto the timeline) — clear it AND persist the clear, else a
+					// restart re-loads the stale draft from the session slice.
+					// The recorded lane auto-commits on mic stop and must NOT
+					// wipe the owner's typed TTS text.
+					if (t.voice?.mode === 'text') { voiceDraft = null; commit(); }
 				}}
 				onRepointTrack={reparentVoiceTrack}
 				editTrack={voiceEditTrack}
 				onEditTrack={editVoiceTrack}
 				draft={voiceEditTrack ? null : voiceDraft}
-				onDraft={(d) => (voiceEditTrack ? undefined : (voiceDraft = d))} />
+				onDraft={(d) => {
+					if (voiceEditTrack) return;
+					voiceDraft = d;
+					// Persist into the session slice (debounced one DB write)
+					// so the draft survives an app restart, not just a close.
+					commit();
+				}} />
 
 
 		<CutMastering preset={preset} onPatch={patchPreset} />

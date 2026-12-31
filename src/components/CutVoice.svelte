@@ -100,13 +100,15 @@
 				engineLine = '';
 			}
 			// NEW-LANE: pre-fill from the persisted draft (blank slate when
-			// there is none) — closing the modal must not wipe typed text or
-			// the active tab (text → TTS vs record).
+			// there is none). The text now persists with the session slice, so it
+			// survives an app restart. Tab rule: typed text always wins -> open
+			// on "text → TTS" (never hide the owner's unsaved text behind the
+			// record tab); with no text, restore the tab they last sat on.
 			voiceText = draft?.text ?? '';
 			voiceProfile = draft?.profile || voiceProfiles[0]?.id || 'rasskazhatel-ru';
 			voiceSpeed = draft?.speed ?? 1.0;
 			voicePitch = draft?.pitch ?? 0;
-			voiceModalTab = draft?.mode ?? 'text';
+			voiceModalTab = draft?.text?.trim() ? 'text' : (draft?.mode ?? 'text');
 			recording = false;
 			stopRecTimer();
 			stopLevelMeter();

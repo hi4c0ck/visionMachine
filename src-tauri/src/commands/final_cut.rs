@@ -191,6 +191,12 @@ pub struct SessionFinalCut {
     pub include_original_audio: bool,
     #[serde(default)]
     pub tracks: Option<Vec<FinalCutTrack>>,
+    /// The voice modal's uncommitted draft (text + profile + tuning + active
+    /// tab), persisted with the session slice so it survives an app restart.
+    /// UI-only: it is never read by the compose graph, so it round-trips as an
+    /// opaque JSON value (legacy sidecars lack it -> None).
+    #[serde(default)]
+    pub voice_draft: Option<serde_json::Value>,
 }
 
 fn default_true() -> bool { true }
