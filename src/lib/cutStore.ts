@@ -318,46 +318,32 @@ export interface CutPipeTimeline {
 export function buildPipeTimeline(
 	pipes: ReadonlyArray<{ id: string; inFrame: number; outFrame: number; fps?: number }>,
 	sessionFps: number,
-	transitions?: ReadonlyArray<{ pipeId: string; kind: string; xfadeFrames?: number }>,
+	// P2: `transitions` is accepted for call-site compatibility but
+	// intentionally ignored. The audio master timeline is the SEQUENTIAL
+	// CONCAT of the per-pipe source windows at their own fps — it follows
+	// the actual video backbone, which is a sequential concat with signed
+	// trims and does NOT render xfade blends (T0.1). Applying xfade cuts
+	// to audio would desync every placement from the picture. When a real
+	// xfade-blend renderer is added to the video graph, all five paths
+	// (get_pipe_timeline / compose / validate / preview / this mirror) must
+	// be updated together via one shared helper.
+	_transitions?: ReadonlyArray<{ pipeId: string; kind: string; xfadeFrames?: number }>,
 ): CutPipeTimeline {
 	const fps0 = Math.max(1, sessionFps || 24);
-	// Crossfade cuts: tail = floor(n/2) on the PREVIOUS clip, head = n - tail
-	// on the next — total n frames off the master (the video graph's
-	// sequential-concat semantics, T0.1).
-	const cuts = new Map<string, { head: number; tail: number }>();
-	if (transitions) {
-		for (const t of transitions) {
-			if (t.kind !== 'crossfade' || !(t.xfadeFrames ?? 0)) continue;
-			const n = t.xfadeFrames ?? 0;
-			const tail = Math.floor(n / 2);
-			const head = n - tail;
-			const c = cuts.get(t.pipeId) ?? { head: 0, tail: 0 };
-			c.tail += tail;
-			cuts.set(t.pipeId, c);
-			const next = (cuts.get(`__next__${t.pipeId}`) ?? { head: 0, tail: 0 });
-			// head cut applies to the NEXT pipe; resolve by timeline order
-			cuts.set(`__next__${t.pipeId}`, next);
-		}
-	}
 	let cursor = 0;
 	const windows: CutPipeWindow[] = [];
-	for (let i = 0; i < pipes.length; i++) {
-		const p = pipes[i];
+	for (const p of pipes) {
 		const fps = p.fps && p.fps > 0 ? p.fps : fps0;
 		const base = Math.max(0, p.outFrame - p.inFrame);
-		const head = i > 0 ? (cuts.get(`__next__${pipes[i - 1].id}`)?.head ?? 0) : 0;
-		const tail = cuts.get(p.id)?.tail ?? 0;
-		const eff = Math.max(0, base - head - tail);
-		windows.push({
-			pipeId: p.id,
-			startFrame: cursor,
-			lenFrames: eff,
-		});
+		// The pipe's contribution in session-fps frames: (base × session_fps)
+		// ÷ clip_fps, rounded — mirrors the Rust rational total_frames at the
+		// session-fps grid. No float accumulation across the film.
+		const eff = fps === fps0 ? base : Math.round((base * fps0) / fps);
+		windows.push({ pipeId: p.id, startFrame: cursor, lenFrames: eff });
 		cursor += eff;
 	}
 	return {
 		totalFrames: cursor,
-		// Total seconds = totalFrames / session fps (frame ruler at session fps).
 		totalSec: cursor / fps0,
 		windows,
 	};

@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use crate::commands::pipeline_timeline::{apply_crossfade_cuts, segments_from_ranges, CutTransition, PipeTimeline, Window};
+use crate::commands::pipeline_timeline::{segments_from_ranges, PipeTimeline, Window};
 use crate::AppState;
 use crate::generation::ffmpeg::{resolve_ffmpeg, FfmpegAvailability};
 use crate::generation::resolve_ffprobe;
@@ -883,6 +883,38 @@ pub fn validate_final_cut_audio(
 /// (the command is short-lived and the UI keys cancellation on `cacheKey`).
 /// Bounded: only [startSec, endSec) is rendered, so a small viewport never
 /// renders the whole film.
+
+/// P3: resolve the session's video backbone (its embedded audio is the
+/// original-audio bed the preview graph's `[0:a]` references). Returns
+/// `None` for an absent/empty session id, a missing composer, or a
+/// session without a composed `session.mp4` — the caller then falls back to
+/// a silent bed. Mirrors `compose_final_cut`'s backbone resolution so the
+/// preview always hears the same original audio as the final render.
+async fn resolve_preview_backbone(
+    session_id: &Option<String>,
+    state: &State<'_, AppState>,
+) -> Option<String> {
+    let sid = session_id.as_ref().filter(|s| !s.trim().is_empty())?;
+    let db = &state.db.lock().await;
+    let composer = match db.get_composer(sid).await {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    let root = crate::commands::generation::resolve_media_root(db, sid)
+        .await
+        .filter(|r| !r.trim().is_empty());
+    let session_root = match root {
+        Some(r) => Path::new(&r).join(&composer.name),
+        None => default_session_root(&composer.name),
+    };
+    let bb = session_root.join("session-video").join("session.mp4");
+    if bb.is_file() {
+        Some(bb.to_string_lossy().into_owned())
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 pub async fn preview_composition_audio(
     input: SessionFinalCut,
@@ -890,6 +922,12 @@ pub async fn preview_composition_audio(
     fps: u32,
     start_sec: f64,
     end_sec: f64,
+    // P3: resolve the real video backbone so input 0 is the film's own
+    // audio (the original-audio bed), exactly like `compose_final_cut`
+    // does. When absent/unresolvable, the silent anullsrc fallback keeps
+    // the preview functional (just without the bed).
+    session_id: Option<String>,
+    state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
     let ffmpeg = crate::generation::ffmpeg::resolve_ffmpeg();
     if ffmpeg.source == "none" {
@@ -944,13 +982,30 @@ pub async fn preview_composition_audio(
     let out_wav = std::env::temp_dir()
         .join(format!("vm-preview-{}.wav", &pg.cache_key[..pg.cache_key.len().min(24)]));
     let out_str = out_wav.to_string_lossy().into_owned();
+    // P3: input 0 = the real video backbone when resolvable (its embedded
+    // audio is the original-audio bed the graph's `[0:a]` references). Fall
+    // back to a silent stereo bed when there is no session or the backbone
+    // has no audio stream (a dead `[0:a]` would break the whole graph).
+    let backbone: Option<String> = resolve_preview_backbone(&session_id, &state).await;
     let ffmpeg_path = ffmpeg.path.clone();
     let len = (end_sec - start_sec).max(0.0);
     let mut cmd = std::process::Command::new(&ffmpeg_path);
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
-    // Input 0 = the backbone bed (anullsrc stereo when no video backbone is
-    // passed); the deduped composition source inputs follow at 1..N.
-    cmd.arg("-f").arg("lavfi").arg("-i").arg("anullsrc=channel_layout=stereo:sample_rate=44100");
+    match backbone {
+        Some(bb) if probe_backbone_has_audio(&ffmpeg, &bb) => {
+            // Real bed: the backbone's own audio rides [0:a] in the graph.
+            cmd.arg("-i").arg(&bb);
+            log::info!("[FinalCut] preview bed = backbone audio ({bb})");
+        }
+        _ => {
+            // No session / no backbone / video-only backbone: a silent stereo
+            // bed of the interval length (the graph's [0:a] stays valid).
+            cmd.arg("-f").arg("lavfi").arg("-i").arg("anullsrc=channel_layout=stereo:sample_rate=44100");
+            if backbone.is_some() {
+                log::warn!("[FinalCut] backbone has no audio stream; preview bed is silent");
+            }
+        }
+    }
     for inp in &pg.ffmpeg_inputs {
         cmd.arg("-i").arg(inp);
     }
@@ -1333,14 +1388,24 @@ pub fn build_composition_preview_graph(
 }
 
 /// T1.3: Return the canonical master-timeline windows so the frontend can
-/// display the authoritative total (instead of the local second approximation).
-/// The frontend keeps its local `$derived` formula for instant display; this
-/// command is the ground truth and is the single source the persisted
-/// `placeLenFrames` for new tracks should use (mixed-fps sessions diverge).
+/// display the authoritative total.
+///
+/// P2: the `transitions` parameter is accepted for call-site compatibility
+/// but intentionally NOT applied to the audio timeline. The video backbone
+/// is a sequential concat with signed trims (T0.1) — xfade_frames do not
+/// render a blend region in the video graph, so they cannot shorten the
+/// master. All five paths (this command, compose_final_cut,
+/// validate_final_cut_audio, preview_composition_audio, and the frontend
+/// `buildPipeTimeline` mirror) use the same sequential-concat timeline
+/// without crossfade cuts. When a real xfade-blend renderer is added to
+/// the video graph, all paths must be updated together via one shared
+/// helper.
 #[tauri::command]
 pub fn get_pipe_timeline(
     ranges: Vec<FinalCutRange>,
-    transitions: Vec<FinalCutTransition>,
+    // P2: transitions are NOT applied to the audio timeline (see above).
+    // Kept in the signature so the frontend call-site doesn't break.
+    _transitions: Vec<FinalCutTransition>,
     fps: u32,
 ) -> serde_json::Value {
     let fps_n = fps.max(1);
@@ -1349,18 +1414,8 @@ pub fn get_pipe_timeline(
         fps_n,
         1,
     );
-    // Apply crossfade cuts from the transitions list (same as the video graph).
-    let mut segs = segs;
-    let xrefs: Vec<CutTransition> = transitions
-        .iter()
-        .filter(|t| t.kind == "crossfade" && t.xfade_frames > 0)
-        .map(|t| CutTransition {
-            pipe_id: t.pipe_id.clone(),
-            kind: t.kind.clone(),
-            xfade_frames: t.xfade_frames,
-        })
-        .collect();
-    apply_crossfade_cuts(&mut segs, &xrefs);
+    // No crossfade cuts: the audio master follows the actual video backbone
+    // (sequential concat), so placements stay in sync with the picture.
     let tl = PipeTimeline::build(&segs, fps_n, 1);
     let windows: Vec<serde_json::Value> = tl
         .windows()
