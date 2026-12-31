@@ -513,4 +513,125 @@ mod tests {
         assert_eq!(tl.total_duration(), Rational::new(10000, 1));
         assert_eq!(tl.total_frames(), 240000); // exactly, no float drift
     }
+
+    /// N crossfades: each junction consumes symmetric cuts (T1.4).
+    #[test]
+    fn n_crossfades_consume_frames() {
+        let mut segs = vec![
+            PipeSegment { pipe_id: "a".into(), source_in: 0, source_out: 240, head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1 },
+            PipeSegment { pipe_id: "b".into(), source_in: 0, source_out: 240, head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1 },
+            PipeSegment { pipe_id: "c".into(), source_in: 0, source_out: 240, head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1 },
+            PipeSegment { pipe_id: "d".into(), source_in: 0, source_out: 240, head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1 },
+        ];
+        apply_crossfade_cuts(
+            &mut segs,
+            &[
+                CutTransition { pipe_id: "a".into(), kind: "crossfade".into(), xfade_frames: 24 },
+                CutTransition { pipe_id: "b".into(), kind: "crossfade".into(), xfade_frames: 24 },
+                CutTransition { pipe_id: "c".into(), kind: "crossfade".into(), xfade_frames: 24 },
+            ],
+        );
+        // a: tail 12, b: head 12 + tail 12, c: head 12 + tail 12, d: head 12
+        assert_eq!(segs[0].tail_trim, 12);
+        assert_eq!(segs[1].head_trim, 12);
+        assert_eq!(segs[1].tail_trim, 12);
+        assert_eq!(segs[2].head_trim, 12);
+        assert_eq!(segs[2].tail_trim, 12);
+        assert_eq!(segs[3].head_trim, 12);
+        let tl = PipeTimeline::build(&segs, 24, 1);
+        // effective: a=228, b=216, c=216, d=228 → total 888 frames = 37.0s
+        assert_eq!(tl.total_duration(), Rational::new(37, 1));
+        assert_eq!(tl.total_frames(), 888);
+    }
+
+    /// Differing trims + durations: per-clip effective frames =
+    /// (source_out - source_in) - head - tail (T1.4).
+    #[test]
+    fn differing_trims_and_durations() {
+        let segs = vec![
+            PipeSegment { pipe_id: "a".into(), source_in: 10, source_out: 100, head_trim: 5, tail_trim: 5, fps_num: 24, fps_den: 1 },
+            PipeSegment { pipe_id: "b".into(), source_in: 0, source_out: 60, head_trim: 0, tail_trim: 10, fps_num: 30, fps_den: 1 },
+        ];
+        let tl = PipeTimeline::build(&segs, 24, 1);
+        // a eff = 100-10-5-5 = 80f @24fps = 80/24 = 10/3 s
+        // b eff = 60-0-0-10 = 50f @30fps = 50/30 = 5/3 s
+        // total = 10/3 + 5/3 = 15/3 = 5.0 s
+        assert_eq!(tl.total_duration(), Rational::new(5, 1));
+        let ws = tl.windows();
+        assert_eq!(ws[0].effective_frames, 80);
+        assert_eq!(ws[1].effective_frames, 50);
+    }
+
+    /// Fractional fps (23.976 ≈ 24000/1001): rational math must not drift (T1.4).
+    #[test]
+    fn fractional_fps_no_drift() {
+        let segs = vec![PipeSegment {
+            pipe_id: "a".into(), source_in: 0, source_out: 1000,
+            head_trim: 0, tail_trim: 0, fps_num: 24000, fps_den: 1001,
+        }];
+        let tl = PipeTimeline::build(&segs, 24000, 1001);
+        // exact: 1000 * 1001 / 24000 = 1001000/24000 = 5005/120
+        let expected = Rational::new(5005, 120);
+        assert_eq!(tl.total_duration(), expected);
+        // total_frames at 24000/1001: 5005/120 * 24000/1001 = 1000 exactly.
+        assert_eq!(tl.total_frames(), 1000);
+    }
+
+    /// Crossfade boundary maps to the next clip's window start (T1.4).
+    #[test]
+    fn crossfade_boundary_maps_to_next_clip() {
+        let mut segs = vec![
+            PipeSegment { pipe_id: "a".into(), source_in: 0, source_out: 240, head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1 },
+            PipeSegment { pipe_id: "b".into(), source_in: 0, source_out: 240, head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1 },
+        ];
+        apply_crossfade_cuts(
+            &mut segs,
+            &[CutTransition { pipe_id: "a".into(), kind: "crossfade".into(), xfade_frames: 24 }],
+        );
+        // a: tail 12 → eff 228f = 9.5s; b: head 12 → eff 228f = 9.5s
+        let tl = PipeTimeline::build(&segs, 24, 1);
+        let t = Rational::new(19, 2); // 9.5s = a's end = b's start
+        let c = tl.master_time_to_pipe_contributors(t);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].window.pipe_id, "b");
+        assert_eq!(c[0].progress, 0.0);
+    }
+
+    /// Trimmed clip: only frames within the effective region map (T1.4).
+    #[test]
+    fn trimmed_clip_source_frame_maps() {
+        let segs = vec![PipeSegment {
+            pipe_id: "a".into(), source_in: 100, source_out: 200,
+            head_trim: 10, tail_trim: 10, fps_num: 24, fps_den: 1,
+        }];
+        let tl = PipeTimeline::build(&segs, 24, 1);
+        // effective = 200-100-10-10 = 80f. Frame 0 → master 0. Frame 80 → out of range.
+        assert_eq!(tl.pipe_source_frame_to_master("a", 0), Some(Rational::ZERO));
+        assert_eq!(tl.pipe_source_frame_to_master("a", 80), None);
+        let t = tl.pipe_source_frame_to_master("a", 40).unwrap();
+        assert_eq!(t, Rational::new(40, 24)); // 40/24 s into the clip
+    }
+
+    /// master_time_to_audio_samples at a rational rate (T1.4).
+    #[test]
+    fn samples_at_rational_rate() {
+        let segs = vec![PipeSegment {
+            pipe_id: "a".into(), source_in: 0, source_out: 24, head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+        }];
+        let tl = PipeTimeline::build(&segs, 24, 1); // 1s master
+        assert_eq!(tl.master_time_to_audio_samples(Rational::new(1, 1), 44100, 1), 44100);
+        assert_eq!(tl.master_time_to_audio_samples(Rational::new(1, 1), 48000, 2), 24000);
+    }
+
+    /// Total frames: ceil of the rational total * fps (T1.4).
+    #[test]
+    fn total_frames_ceil() {
+        let segs = vec![PipeSegment {
+            pipe_id: "a".into(), source_in: 0, source_out: 240, head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+        }];
+        let tl = PipeTimeline::build(&segs, 24, 1);
+        assert_eq!(tl.total_frames(), 240);
+        let tl2 = PipeTimeline::build(&segs, 30, 1);
+        assert_eq!(tl2.total_frames(), 300);
+    }
 }
