@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use crate::commands::pipeline_timeline::{apply_crossfade_cuts, segments_from_ranges, CutTransition, PipeTimeline};
+use crate::commands::pipeline_timeline::{apply_crossfade_cuts, segments_from_ranges, CutTransition, PipeTimeline, Window};
 use crate::AppState;
 use crate::generation::ffmpeg::{resolve_ffmpeg, FfmpegAvailability};
 use crate::generation::resolve_ffprobe;
@@ -525,6 +525,201 @@ pub struct ComposeFinalCutInput {
     /// null, a sensible production default is used.
     #[serde(default)]
     pub mastering: Option<MasteringPreset>,
+}
+
+/// T2.3: migrate a legacy `tracks[]` sidecar into a version-1 composition.
+///
+/// Deterministic + idempotent: the same input always yields the same
+/// output, and running it on its own output (legacy tracks empty) yields
+/// an unchanged document. Migration rules (spec §10.1 — migrate by the
+/// ACTUAL current semantics, verified against the graph code this month):
+///
+/// * each `added`/`voice` track with a resolvable `assetPath` → one
+///   `AudioSource` (deduplicated by path: re-saves never duplicate);
+/// * one `AudioLane` per legacy track (legacy tracks already ride the mix
+///   as independent lanes, so 1:1 preserves the graph shape);
+/// * placements mirror the legacy resolution EXACTLY, in master frames:
+///     - `spans` containing `whole`      → one placement over the whole
+///       master (duration = the canonical timeline total; the legacy
+///       graph fell back to `placeLenFrames` when the film was empty);
+///     - `spans` listing pipe ids         → one placement PER selected
+///       pipe window (window start + effective length; the legacy graph
+///       clamped every segment to ≥ 1 frame, kept);
+///     - no matching span windows        → the legacy single placement
+///       (`placeAtFrame`/`placeLenFrames`), the graph's fallback path;
+///     - absent/empty `spans`            → the legacy single placement;
+/// * `srcInSec`/`srcOutSec`, fades, gain, loop carried verbatim;
+/// * voice payload moves to the source (`kind: "voice"`, `voice` field);
+/// * a track whose `assetPath` is empty/unresolved is PRESERVED (spec
+///   §10: never drop) with `metadata.missingAsset = true` and the
+///   placement disabled — the graph keeps skipping it as before (the
+///   legacy `active` filter), but the data survives for repair;
+/// * original video audio → `original_audio` settings (the system input,
+///   not an ordinary source).
+pub fn migrate_legacy_composition(
+    cut: &SessionFinalCut,
+    timeline: &PipeTimeline,
+) -> SessionAudioComposition {
+    let tracks: Vec<&FinalCutTrack> = cut
+        .tracks
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter(|t| t.source == "added" || t.source == "voice")
+        .collect();
+
+    // ── Sources: dedup by asset path; unresolved (missing) tracks keep
+    //    their own source so each stays repairable ─────────────────────────
+    let mut sources: Vec<AudioSource> = Vec::new();
+    let mut source_by_track: Vec<usize> = Vec::with_capacity(tracks.len());
+    for t in &tracks {
+        let path = t.asset_path.as_deref().filter(|p| !p.trim().is_empty());
+        let key = path.unwrap_or_default();
+        let idx = match path {
+            Some(p) => match sources.iter().position(|s| s.asset_path.as_deref() == Some(p)) {
+                Some(i) => i,
+                None => {
+                    sources.push(AudioSource {
+                        id: format!("src-{}", t.id),
+                        name: if t.label.trim().is_empty() {
+                            key.rsplit(|c: char| c == '\\' || c == '/').next().unwrap_or(key).to_string()
+                        } else {
+                            t.label.clone()
+                        },
+                        kind: if t.source == "voice" { "voice".into() } else { "file".into() },
+                        asset_path: Some(key.to_string()),
+                        duration_sec: 0.0, // probe at render (T3.2), not persisted
+                        sample_rate: 0,
+                        channels: 0,
+                        created_at: None,
+                        metadata: None,
+                        voice: t.voice.clone(),
+                    });
+                    sources.len() - 1
+                }
+            },
+            None => {
+                // Unresolved asset: a dedicated, repairable source (spec §10:
+                // preserve, never drop). Not deduped — each track keeps its own.
+                sources.push(AudioSource {
+                    id: format!("src-{}", t.id),
+                    name: if t.label.trim().is_empty() {
+                        "unresolved".to_string()
+                    } else {
+                        t.label.clone()
+                    },
+                    kind: if t.source == "voice" { "voice".into() } else { "file".into() },
+                    asset_path: None,
+                    duration_sec: 0.0,
+                    sample_rate: 0,
+                    channels: 0,
+                    created_at: None,
+                    metadata: Some(serde_json::json!({ "missingAsset": true })),
+                    voice: t.voice.clone(),
+                });
+                sources.len() - 1
+            }
+        };
+        source_by_track.push(idx);
+    }
+
+    // ── Windows: the canonical timeline (integer master frames) ──────────
+    let windows = timeline.windows();
+    let total_frames = timeline.total_frames();
+    // Integer master-frame start of each window (exact: start * fps).
+    let fps_i = i128::from(timeline.session_fps_num);
+    let start_frame_of = |w: &Window| -> u64 {
+        // start (rational sec) * fps (num/den=1) = start.num * fps / start.den
+        let n = w.start.num * fps_i;
+        let d = w.start.den;
+        u64::try_from((n + d - 1) / d).unwrap_or(0)
+    };
+
+    // Duration clamp the legacy graph applied to every placement (≥ 1 frame).
+    let min_frames = 1u64;
+
+    let mut lanes: Vec<AudioLane> = Vec::new();
+    let mut placements: Vec<AudioPlacement> = Vec::new();
+
+    for (i, t) in tracks.iter().enumerate() {
+        let src_i = source_by_track[i];
+        let lane_id = format!("lane-{}", t.id);
+        lanes.push(AudioLane {
+            id: lane_id.clone(),
+            name: if t.label.trim().is_empty() {
+                format!("Track {}", i + 1)
+            } else {
+                t.label.clone()
+            },
+            group_id: String::new(),
+            order_index: i as u32,
+            gain_db: 0.0, // legacy gain lived on the placement (kept there)
+            muted: false,
+            solo: false,
+            enabled: true,
+        });
+
+        let missing = sources[src_i].asset_path.is_none();
+        let legacy = || {
+            // The legacy single-placement fallback (exact graph math).
+            let dur = u64::max(t.place_len_frames as u64, min_frames);
+            (t.place_at_frame as u64, dur)
+        };
+
+        let resolved: Vec<(u64, u64)> = match t.spans.as_ref() {
+            Some(sel) if !sel.is_empty() => {
+                if sel.iter().any(|s| s == "whole") {
+                    let total = if total_frames > 0 {
+                        total_frames
+                    } else {
+                        u64::max(t.place_len_frames as u64, min_frames)
+                    };
+                    vec![(0, total)]
+                } else {
+                    let sel_set: std::collections::HashSet<&str> =
+                        sel.iter().map(|s| s.as_str()).collect();
+                    let wins: Vec<(u64, u64)> = windows
+                        .iter()
+                        .filter(|w| sel_set.contains(w.pipe_id.as_str()))
+                        .map(|w| (start_frame_of(w), w.effective_frames.max(min_frames)))
+                        .collect();
+                    if wins.is_empty() { vec![legacy()] } else { wins }
+                }
+            }
+            _ => vec![legacy()],
+        };
+
+        for (start, dur) in resolved {
+            placements.push(AudioPlacement {
+                id: format!("pl-{}-{}", t.id, start),
+                source_id: sources[src_i].id.clone(),
+                lane_id: lane_id.clone(),
+                start_frame: u32::try_from(start).unwrap_or(u32::MAX),
+                duration_frames: u32::try_from(dur).unwrap_or(u32::MAX),
+                source_in_sec: t.src_in_sec.unwrap_or(0.0),
+                source_out_sec: t.src_out_sec.unwrap_or(0.0),
+                gain_db: t.gain_db.unwrap_or(0.0),
+                fade_in_sec: t.fade_in_sec.unwrap_or(0.0),
+                fade_out_sec: t.fade_out_sec.unwrap_or(0.0),
+                loop_: t.loop_.unwrap_or(false),
+                enabled: !missing,
+            });
+        }
+    }
+
+    let _ = fps_i; // frame integers are fps-native; reserved for future conversion
+
+    SessionAudioComposition {
+        version: 1,
+        sources,
+        lanes,
+        groups: Vec::new(),
+        placements,
+        original_audio: OriginalAudioSettings {
+            enabled: cut.include_original_audio,
+            gain_db: cut.original_gain_db.unwrap_or(0.0),
+        },
+    }
 }
 
 /// T1.3: Return the canonical master-timeline windows so the frontend can
@@ -1381,4 +1576,150 @@ pub async fn compose_final_cut(
         "backbone": backbone,
         "tracks": tracks.len(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::pipeline_timeline::{segments_from_ranges, PipeTimeline};
+
+    fn cut_with(tracks: Vec<FinalCutTrack>) -> SessionFinalCut {
+        SessionFinalCut {
+            ranges: Some(vec![
+                FinalCutRange { pipe_id: "p1".into(), in_frame: 0, out_frame: 24 },
+                FinalCutRange { pipe_id: "p2".into(), in_frame: 0, out_frame: 24 },
+            ]),
+            transitions: None,
+            original_gain_db: Some(-6.0),
+            include_original_audio: true,
+            tracks: Some(tracks),
+            audio_composition: None,
+            voice_draft: None,
+        }
+    }
+
+    fn timeline(cut: &SessionFinalCut) -> PipeTimeline {
+        let segs = segments_from_ranges(
+            &cut.ranges
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|r| (r.pipe_id.clone(), r.in_frame, r.out_frame))
+                .collect::<Vec<_>>(),
+            24,
+            1,
+        );
+        PipeTimeline::build(&segs, 24, 1)
+    }
+
+    fn track(id: &str, asset: &str, spans: Option<Vec<&str>>) -> FinalCutTrack {
+        FinalCutTrack {
+            id: id.into(),
+            source: "added".into(),
+            label: format!("{id} label"),
+            asset_path: if asset.is_empty() { None } else { Some(asset.into()) },
+            src_in_sec: Some(1.0),
+            src_out_sec: Some(3.0),
+            place_at_frame: 10,
+            place_len_frames: 12,
+            loop_: Some(true),
+            fade_in_sec: Some(0.5),
+            fade_out_sec: Some(0.5),
+            gain_db: Some(-3.0),
+            span: None,
+            spans: spans.map(|s| s.iter().map(|x| x.to_string()).collect()),
+            voice: None,
+        }
+    }
+
+    #[test]
+    fn whole_span_is_single_placement() {
+        let cut = cut_with(vec![track("t1", "a.wav", Some(vec!["whole"]))]);
+        let tl = timeline(&cut);
+        let comp = migrate_legacy_composition(&cut, &tl);
+        assert_eq!(comp.version, 1);
+        assert_eq!(comp.placements.len(), 1);
+        assert_eq!(comp.placements[0].start_frame, 0);
+        assert_eq!(comp.placements[0].duration_frames, 48); // whole master
+        assert!(comp.placements[0].enabled);
+        assert!(comp.placements[0].loop_);
+    }
+
+    #[test]
+    fn pipe_spans_are_per_window() {
+        let cut = cut_with(vec![track("t1", "a.wav", Some(vec!["p1", "p2"]))]);
+        let tl = timeline(&cut);
+        let comp = migrate_legacy_composition(&cut, &tl);
+        assert_eq!(comp.placements.len(), 2);
+        let starts: Vec<u32> = comp.placements.iter().map(|p| p.start_frame).collect();
+        assert_eq!(starts, vec![0, 24]); // p1@0, p2@24
+    }
+
+    #[test]
+    fn no_spans_use_legacy_single() {
+        let cut = cut_with(vec![track("t1", "a.wav", None)]);
+        let tl = timeline(&cut);
+        let comp = migrate_legacy_composition(&cut, &tl);
+        assert_eq!(comp.placements.len(), 1);
+        assert_eq!(comp.placements[0].start_frame, 10);
+        assert_eq!(comp.placements[0].duration_frames, 12);
+    }
+
+    #[test]
+    fn missing_asset_preserved_disabled() {
+        let cut = cut_with(vec![track("t1", "", None)]);
+        let tl = timeline(&cut);
+        let comp = migrate_legacy_composition(&cut, &tl);
+        assert!(comp.sources[0].asset_path.is_none());
+        assert!(!comp.placements[0].enabled);
+        assert!(comp.sources[0].metadata.is_some());
+    }
+
+    #[test]
+    fn dedup_sources_by_path() {
+        let cut = cut_with(vec![track("t1", "same.wav", None), track("t2", "same.wav", None)]);
+        let tl = timeline(&cut);
+        let comp = migrate_legacy_composition(&cut, &tl);
+        assert_eq!(comp.sources.len(), 1); // deduped by asset path
+        assert_eq!(comp.placements.len(), 2);
+        assert_eq!(comp.placements[0].source_id, comp.placements[1].source_id);
+    }
+
+    #[test]
+    fn original_audio_settings_carried() {
+        let cut = cut_with(vec![track("t1", "a.wav", None)]);
+        let tl = timeline(&cut);
+        let comp = migrate_legacy_composition(&cut, &tl);
+        assert!(comp.original_audio.enabled);
+        assert_eq!(comp.original_audio.gain_db, -6.0);
+    }
+
+    #[test]
+    fn empty_tracks_idempotent() {
+        let cut = cut_with(vec![]);
+        let tl = timeline(&cut);
+        let comp = migrate_legacy_composition(&cut, &tl);
+        assert_eq!(comp.sources.len(), 0);
+        assert_eq!(comp.placements.len(), 0);
+        assert_eq!(comp.lanes.len(), 0);
+    }
+
+    #[test]
+    fn voice_track_carries_payload() {
+        let mut t = track("tv", "v.wav", None);
+        t.source = "voice".into();
+        t.voice = Some(VoiceLane {
+            mode: "text".into(),
+            text: "hello world".into(),
+            profile: "rasskazhatel-ru".into(),
+            speed: 1.0,
+            pitch_semitones: 0.0,
+            engine: Some("piper".into()),
+        });
+        let cut = cut_with(vec![t]);
+        let tl = timeline(&cut);
+        let comp = migrate_legacy_composition(&cut, &tl);
+        assert_eq!(comp.sources[0].kind, "voice");
+        assert_eq!(comp.sources[0].voice.as_ref().unwrap().text, "hello world");
+    }
 }

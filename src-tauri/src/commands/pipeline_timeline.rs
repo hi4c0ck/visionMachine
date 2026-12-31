@@ -13,7 +13,6 @@
 //! symmetric cut (T0.1 decision note).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 
 /// An exact rational value `num / den` (den > 0), reduced on construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
