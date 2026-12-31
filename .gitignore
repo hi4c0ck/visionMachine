@@ -202,3 +202,6 @@ sc-out.txt
 # local dev helpers
 start-dev.cjs
 devserver.log
+
+# Owner-supplied media clips (kept out of the repo; see media-samples/README.md)
+media-samples/incoming/
