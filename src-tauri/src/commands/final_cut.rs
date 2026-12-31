@@ -2284,4 +2284,47 @@ mod tests {
         // −96 dB muted lane → linear 10^(-96/20) ≈ 1.6e-5 → formats to 0.0000.
         assert!(part.contains("volume=0.0000"), "expected silenced lane, got: {part}");
     }
+    #[test]
+    fn full_filter_complex_passes_validation_and_offsets_match_timeline() {
+        use crate::commands::graph_validation::validate_filter_complex;
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let comp = SessionAudioComposition {
+            version: 1,
+            sources: vec![AudioSource {
+                id: "s1".into(), name: "a.wav".into(), kind: "file".into(),
+                asset_path: Some("/tmp/a.wav".into()), ..Default::default()
+            }],
+            lanes: vec![
+                AudioLane { id: "ln0".into(), order_index: 0, enabled: true, ..Default::default() },
+                AudioLane { id: "ln1".into(), order_index: 1, enabled: true, ..Default::default() },
+            ],
+            groups: vec![],
+            placements: vec![
+                AudioPlacement { id: "pa".into(), source_id: "s1".into(), lane_id: "ln0".into(), start_frame: 0,  duration_frames: 24, loop_: false, enabled: true, ..Default::default() },
+                AudioPlacement { id: "pb".into(), source_id: "s1".into(), lane_id: "ln0".into(), start_frame: 24, duration_frames: 24, loop_: false, enabled: true, ..Default::default() },
+                AudioPlacement { id: "pc".into(), source_id: "s1".into(), lane_id: "ln1".into(), start_frame: 12, duration_frames: 24, loop_: true,  enabled: true, ..Default::default() },
+            ],
+            original_audio: OriginalAudioSettings::default(),
+        };
+        let g = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists).0.unwrap();
+        let mut parts = g.parts.clone();
+        let mix_in = g.labels.concat();
+        parts.push(format!("{mix_in}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[mix]", g.labels.len()));
+        parts.push("[mix]anull[aout]".to_string());
+        let filter = parts.join(";");
+        let issues = validate_filter_complex(&filter);
+        assert!(issues.is_empty(), "graph_validation rejected the composition graph: {:?}", issues);
+        assert!(g.parts.iter().any(|p| p.contains("adelay=500")), "pc@frame12 expected adelay=500");
+        assert!(g.parts.iter().any(|p| p.contains("adelay=1000")), "pb@frame24 expected adelay=1000");
+        let pa_part = g.parts.iter().find(|p| p.contains("[p0:0]")).unwrap();
+        assert!(!pa_part.contains("adelay="), "frame-0 placement must not emit adelay: {pa_part}");
+        assert!(g.parts.iter().any(|p| p.contains("amix=inputs=2")));
+        assert!(g.parts.iter().any(|p| p.contains("aloop=")));
+    }
 }
