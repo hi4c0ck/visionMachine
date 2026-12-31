@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+﻿use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager, WindowEvent};
@@ -634,6 +634,7 @@ commands::compose_session::extract_pipe_last_frame,
             commands::media_audio::read_audio_peaks,
             commands::final_cut::compose_final_cut,
             commands::final_cut::get_pipe_timeline,
+            commands::final_cut::validate_final_cut_audio,
             commands::voice::generate_voice_sample,
             commands::voice::list_voice_profiles,
             commands::voice::save_voice_recording,

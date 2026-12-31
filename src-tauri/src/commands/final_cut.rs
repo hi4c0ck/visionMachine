@@ -737,7 +737,7 @@ const SILENCE_DB: f64 = -96.0;
 /// Structured pre-render validation codes (spec §7). `fatal` = the render
 /// must not start; `warning` = the placement is kept, in-range portion is
 /// rendered, overflow is reported (T0.7 decision).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct AudioGraphIssue {
     /// One of `AUDIO_SOURCE_MISSING`, `AUDIO_SOURCE_UNREADABLE`,
     /// `AUDIO_PLACEMENT_INVALID_RANGE`, `AUDIO_PLACEMENT_INVALID_DURATION`,
@@ -776,6 +776,105 @@ fn ext_of(path: &str) -> String {
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default()
+}
+
+/// T3.2: the structured pre-render check as a standalone pure function.
+/// Spec §7 codes; `fatal` issues block the render, warnings are reported
+/// but kept. Factored out of the builder so the UI can validate the
+/// composition WITHOUT touching ffmpeg (T5.1: `validate_final_cut_audio`).
+/// Returns all issues (fatal + warning) in order; empty = renderable.
+pub fn validate_audio_composition(
+    comp: &SessionAudioComposition,
+    timeline: &PipeTimeline,
+    file_exists: &dyn Fn(&str) -> bool,
+) -> Vec<AudioGraphIssue> {
+    let mut issues: Vec<AudioGraphIssue> = Vec::new();
+    let push = |w: &mut Vec<AudioGraphIssue>, code: &'static str, fatal: bool, subject: &str, detail: &str| {
+        w.push(AudioGraphIssue { code, fatal, subject: subject.to_string(), detail: detail.to_string() });
+    };
+
+    let lane_ids: std::collections::HashSet<&str> =
+        comp.lanes.iter().map(|l| l.id.as_str()).collect();
+    let total_frames = timeline.total_frames();
+
+    for pl in &comp.placements {
+        if !lane_ids.contains(pl.lane_id.as_str()) {
+            push(&mut issues, "AUDIO_LANE_MISSING", true, &pl.id, &format!("placement references unknown lane '{}'", pl.lane_id));
+        }
+        let src = comp.sources.iter().find(|s| s.id == pl.source_id);
+        match src {
+            Some(s) => {
+                let path = s.asset_path.as_deref().unwrap_or_default();
+                if s.kind != "original" {
+                    if path.trim().is_empty() {
+                        push(&mut issues, "AUDIO_SOURCE_MISSING", true, &pl.id, &format!("source '{}' has no asset path", s.id));
+                    } else if !file_exists(path) {
+                        push(&mut issues, "AUDIO_SOURCE_MISSING", true, &pl.id, &format!("source file not found: {path}"));
+                    } else if !KNOWN_AUDIO_EXT.contains(&ext_of(path).as_str()) {
+                        push(&mut issues, "AUDIO_UNSUPPORTED_FORMAT", false, &pl.id, &format!("unusual extension '{}' (may still decode)", ext_of(path)));
+                    }
+                }
+                // Range validity (T0.3: out-exclusive; 0..0 = whole file).
+                if pl.source_out_sec > 0.0 && pl.source_in_sec >= pl.source_out_sec {
+                    push(&mut issues, "AUDIO_PLACEMENT_INVALID_RANGE", true, &pl.id, &format!("sourceIn {} ≥ sourceOut {}", pl.source_in_sec, pl.source_out_sec));
+                }
+                // Duration validity (T0.3: loop needs a positive duration).
+                if pl.loop_ && pl.duration_frames == 0 {
+                    push(&mut issues, "AUDIO_PLACEMENT_INVALID_DURATION", true, &pl.id, "loop placement with zero duration");
+                }
+                // Out-of-film (T0.7: warning, not a drop).
+                let end_frame = (pl.start_frame.saturating_add(pl.duration_frames)) as u64;
+                if total_frames > 0 && end_frame > total_frames {
+                    push(&mut issues, "AUDIO_PLACEMENT_OUTSIDE_FILM", false, &pl.id, &format!("placement runs to frame {end_frame} but the film is {total_frames} frames; the overflow is clipped by the final atrim"));
+                }
+            }
+            None => {
+                push(&mut issues, "AUDIO_SOURCE_MISSING", true, &pl.id, &format!("placement references unknown source '{}'", pl.source_id));
+            }
+        }
+    }
+    issues
+}
+
+/// T5.1: validate a whole final-cut sidecar's audio composition without
+/// ffmpeg (spec §9 API layer): builds the canonical timeline from the
+/// sidecar's ranges/transitions and runs the structured check. The UI shows
+/// these on the Cut panel BEFORE a compose; empty = clean.
+#[tauri::command]
+pub fn validate_final_cut_audio(
+    cut: SessionFinalCut,
+    fps: u32,
+) -> Vec<AudioGraphIssue> {
+    let fps_n = fps.max(1);
+    let comp = match cut.audio_composition.as_ref().filter(|c| c.version >= 1) {
+        Some(c) => c.clone(),
+        None => {
+            // Legacy sidecar: run the check on a freshly migrated composition
+            // (the migrator is pure + idempotent — T2.3), so existing
+            // sessions get the same validation.
+            let segs = segments_from_ranges(
+                &cut.ranges
+                    .as_ref()
+                    .map(|r| r.iter().map(|x| (x.pipe_id.clone(), x.in_frame, x.out_frame)).collect::<Vec<_>>())
+                    .unwrap_or_default(),
+                fps_n,
+                1,
+            );
+            let tl = PipeTimeline::build(&segs, fps_n, 1);
+            let migrated = migrate_legacy_composition(&cut, &tl);
+            return validate_audio_composition(&migrated, &tl, &|p| std::path::Path::new(p).exists());
+        }
+    };
+    let segs = segments_from_ranges(
+        &cut.ranges
+            .as_ref()
+            .map(|r| r.iter().map(|x| (x.pipe_id.clone(), x.in_frame, x.out_frame)).collect::<Vec<_>>())
+            .unwrap_or_default(),
+        fps_n,
+        1,
+    );
+    let tl = PipeTimeline::build(&segs, fps_n, 1);
+    validate_audio_composition(&comp, &tl, &|p| std::path::Path::new(p).exists())
 }
 
 /// Build the dynamic audio graph for a version ≥ 1 composition (spec §7).
@@ -2283,6 +2382,39 @@ mod tests {
         let part = g.parts.iter().find(|p| p.contains("volume=")).unwrap();
         // −96 dB muted lane → linear 10^(-96/20) ≈ 1.6e-5 → formats to 0.0000.
         assert!(part.contains("volume=0.0000"), "expected silenced lane, got: {part}");
+    }
+
+    // ── T5.1: standalone validation (the pure half the UI calls pre-compose) ──
+
+    #[test]
+    fn validate_audio_composition_flags_and_rejects_clean() {
+        // Clean composition: no issues.
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let clean = comp_with(vec![pl("p1", 0, 24, false, 0.0)]);
+        let issues = validate_audio_composition(&clean, &tl, &always_exists);
+        assert!(issues.is_empty(), "clean composition must validate: {issues:?}");
+
+        // A broken range (in >= out) is a fatal AUDIO_PLACEMENT_INVALID_RANGE.
+        let mut bad = pl("p1", 0, 24, false, 0.0);
+        bad.source_in_sec = 4.0;
+        bad.source_out_sec = 2.0;
+        let broken = comp_with(vec![bad]);
+        let issues = validate_audio_composition(&broken, &tl, &always_exists);
+        let fatals: Vec<_> = issues.iter().filter(|i| i.fatal).collect();
+        assert!(issues.iter().any(|i| i.code == "AUDIO_PLACEMENT_INVALID_RANGE"));
+        assert!(fatals.iter().any(|i| i.code == "AUDIO_PLACEMENT_INVALID_RANGE"));
+
+        // A placement far past the film end is a NON-fatal warning (T0.7).
+        let oof = comp_with(vec![pl("p1", 0, 9999, false, 0.0)]);
+        let issues = validate_audio_composition(&oof, &tl, &always_exists);
+        let oof_issue = issues.iter().find(|i| i.code == "AUDIO_PLACEMENT_OUTSIDE_FILM").unwrap();
+        assert!(!oof_issue.fatal, "out-of-film is a warning, not fatal");
     }
     #[test]
     fn full_filter_complex_passes_validation_and_offsets_match_timeline() {
