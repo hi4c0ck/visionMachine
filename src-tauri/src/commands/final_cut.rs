@@ -2188,6 +2188,96 @@ mod tests {
         assert_eq!(comp.sources[0].voice.as_ref().unwrap().text, "hello world");
     }
 
+    // ── T6.2: migration parity (spec §14.3) ────────────────────────────────
+    // The migrated composition must place segments at EXACTLY the same
+    // master frames the legacy `pipe_windows` + `spans` resolution produced,
+    // for every span shape — this is the guardrail that migrating an
+    // existing session does not shift its audio.
+
+    /// Legacy `spans` resolution (the pre-migration graph math), for parity.
+    /// Mirrors the legacy `final_cut.rs` placement loop:
+    ///   whole  → (0, total)
+    ///   pipes  → per selected window (start, len, min 1 frame)
+    ///   none   → legacy single (placeAtFrame, placeLenFrames, min 1)
+    fn legacy_spans_placements(
+        t: &FinalCutTrack,
+        tl: &PipeTimeline,
+    ) -> Vec<(u64, u64)> {
+        use crate::commands::pipeline_timeline::Window;
+        let windows: &[Window] = tl.windows();
+        let fps = tl.session_fps_num.max(1) as u64; // den = 1 (test fps)
+        let _ = fps;
+        let total = tl.total_frames();
+        let min_frames = 1u64;
+        let legacy_single = || {
+            let dur = u64::max(t.place_len_frames as u64, min_frames);
+            (t.place_at_frame as u64, dur)
+        };
+        match t.spans.as_ref() {
+            Some(sel) if !sel.is_empty() => {
+                if sel.iter().any(|s| s == "whole") {
+                    let total = if total > 0 { total } else { u64::max(t.place_len_frames as u64, min_frames) };
+                    vec![(0, total)]
+                } else {
+                    let sel_set: std::collections::HashSet<&str> =
+                        sel.iter().map(|s| s.as_str()).collect();
+                    let wins: Vec<(u64, u64)> = windows
+                        .iter()
+                        .filter(|w| sel_set.contains(w.pipe_id.as_str()))
+                        .map(|w| {
+                            // start in frames = start_sec * fps (den=1): exact.
+                            let start = (w.start.num * i128::from(tl.session_fps_num) / w.start.den) as u64;
+                            let len = u64::max(w.effective_frames, min_frames);
+                            (start, len)
+                        })
+                        .collect();
+                    if wins.is_empty() { vec![legacy_single()] } else { wins }
+                }
+            }
+            _ => vec![legacy_single()],
+        }
+    }
+
+    #[test]
+    fn migration_parity_whole_span_matches_legacy() {
+        let cut = cut_with(vec![track("t1", "a.wav", Some(vec!["whole"]))]);
+        let tl = timeline(&cut);
+        let comp = migrate_legacy_composition(&cut, &tl);
+        let legacy = legacy_spans_placements(&cut.tracks.as_ref().unwrap()[0], &tl);
+        let migrated: Vec<(u64, u64)> = comp.placements
+            .iter()
+            .map(|p| (u64::from(p.start_frame), u64::from(p.duration_frames)))
+            .collect();
+        assert_eq!(migrated, legacy, "whole-span migrated offsets diverge from legacy");
+    }
+
+    #[test]
+    fn migration_parity_pipe_spans_match_legacy() {
+        let cut = cut_with(vec![track("t1", "a.wav", Some(vec!["p1", "p2"]))]);
+        let tl = timeline(&cut);
+        let comp = migrate_legacy_composition(&cut, &tl);
+        let legacy = legacy_spans_placements(&cut.tracks.as_ref().unwrap()[0], &tl);
+        let migrated: Vec<(u64, u64)> = comp.placements
+            .iter()
+            .map(|p| (u64::from(p.start_frame), u64::from(p.duration_frames)))
+            .collect();
+        assert_eq!(migrated, legacy, "pipe-span migrated offsets diverge from legacy");
+        assert_eq!(migrated.len(), 2, "one placement per selected pipe");
+    }
+
+    #[test]
+    fn migration_parity_single_placement_unchanged() {
+        let cut = cut_with(vec![track("t1", "a.wav", None)]);
+        let tl = timeline(&cut);
+        let comp = migrate_legacy_composition(&cut, &tl);
+        let legacy = legacy_spans_placements(&cut.tracks.as_ref().unwrap()[0], &tl);
+        let migrated: Vec<(u64, u64)> = comp.placements
+            .iter()
+            .map(|p| (u64::from(p.start_frame), u64::from(p.duration_frames)))
+            .collect();
+        assert_eq!(migrated, legacy, "single-placement offsets must survive migration verbatim");
+    }
+
     // ── T3.1/T3.2: composition graph builder tests ─────────────────────────
 
     fn always_exists(_p: &str) -> bool { true }
