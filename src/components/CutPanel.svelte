@@ -3,7 +3,7 @@
 	// existing compose engine. Ranges/transitions/gains/tracks are local
 	// editor state; rendering/persistence lands with the audio rework (C6).
 	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, SessionFinalCut, CompositionPreset, VoiceDraft } from '$types';
-import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, transOf as transOfModel, nextRange, nextTrans, spansOf, nextSpans, nextSrcEdge, trackDuration, fmtTime, type WaveRec, CROSSFADE_F } from '$lib/cutStore';
+import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, transOf as transOfModel, nextRange, nextTrans, spansOf, nextSpans, nextSrcEdge, trackDuration, fmtTime, type WaveRec, buildPipeTimeline } from '$lib/cutStore';
 	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { invoke } from '@tauri-apps/api/core';
 	import { toMediaUrl } from '$lib/mediaUrl';
@@ -145,24 +145,30 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		commit();
 	}
 
-	// Master timeline (composed) length, from the per-pipe source ranges minus
-	// the crossfade overlaps — the placement space for the added sound lanes.
-	const usedFrames = $derived(
+	// ── Master timeline (T1.3): the canonical `buildPipeTimeline` replaces the
+	//    second approximation (usedFrames + overlapFrames float accumulation)
+	//    with the same integer-frame math the Rust `PipeTimeline` service uses.
+	//    Per-clip fps is unavailable today (PipeRow carries session-level fps
+	//    only), so every window is timed at the session fps — byte-parity with
+	//    the legacy formula; per-clip ffprobe fps arrives with the later phase.
+	const cutPipes = $derived(
 		rows.map((r) => {
 			const rg = rangeOf(r.pipe);
-			return rg.out - rg.in;
+			return { id: r.pipe.id, inFrame: rg.in, outFrame: rg.out, fps };
 		})
 	);
+	const transList = $derived(Object.values(transitions));
+	const timeline = $derived(buildPipeTimeline(cutPipes, fps, transList));
+	const totalFramesUse = $derived(timeline.totalFrames);
+	const totalSec = $derived(timeline.totalSec);
+	// Frames cut at crossfade junctions, for the status-row display.
 	const overlapFrames = $derived(
-		rows.reduce((acc: number, r, i: number) => {
-			if (i === 0) return acc;
-			return acc + (transOf(rows[i - 1].pipe.id).kind === 'crossfade' ? CROSSFADE_F : 0);
-		}, 0)
+		transList.reduce(
+			(acc: number, t: FinalCutTransition) =>
+				acc + (t.kind === 'crossfade' ? (t.xfadeFrames ?? 0) : 0),
+			0,
+		)
 	);
-	const totalFramesUse = $derived(
-		Math.max(0, usedFrames.reduce((a: number, b: number) => a + b, 0) - overlapFrames)
-	);
-	const totalSec = $derived(totalFramesUse / fps);
 
 	function addTrack() {
 		const n = tracks.length + 1;

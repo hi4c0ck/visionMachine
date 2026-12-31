@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use crate::commands::pipeline_timeline::{segments_from_ranges, PipeTimeline};
+use crate::commands::pipeline_timeline::{apply_crossfade_cuts, segments_from_ranges, CutTransition, PipeTimeline};
 use crate::AppState;
 use crate::generation::ffmpeg::{resolve_ffmpeg, FfmpegAvailability};
 use crate::generation::resolve_ffprobe;
@@ -416,6 +416,57 @@ pub struct ComposeFinalCutInput {
     /// null, a sensible production default is used.
     #[serde(default)]
     pub mastering: Option<MasteringPreset>,
+}
+
+/// T1.3: Return the canonical master-timeline windows so the frontend can
+/// display the authoritative total (instead of the local second approximation).
+/// The frontend keeps its local `$derived` formula for instant display; this
+/// command is the ground truth and is the single source the persisted
+/// `placeLenFrames` for new tracks should use (mixed-fps sessions diverge).
+#[tauri::command]
+pub fn get_pipe_timeline(
+    ranges: Vec<FinalCutRange>,
+    transitions: Vec<FinalCutTransition>,
+    fps: u32,
+) -> serde_json::Value {
+    let fps_n = fps.max(1);
+    let segs = segments_from_ranges(
+        &ranges.iter().map(|r| (r.pipe_id.clone(), r.in_frame, r.out_frame)).collect::<Vec<_>>(),
+        fps_n,
+        1,
+    );
+    // Apply crossfade cuts from the transitions list (same as the video graph).
+    let mut segs = segs;
+    let xrefs: Vec<CutTransition> = transitions
+        .iter()
+        .filter(|t| t.kind == "crossfade" && t.xfade_frames > 0)
+        .map(|t| CutTransition {
+            pipe_id: t.pipe_id.clone(),
+            kind: t.kind.clone(),
+            xfade_frames: t.xfade_frames,
+        })
+        .collect();
+    apply_crossfade_cuts(&mut segs, &xrefs);
+    let tl = PipeTimeline::build(&segs, fps_n, 1);
+    let windows: Vec<serde_json::Value> = tl
+        .windows()
+        .iter()
+        .map(|w| {
+            serde_json::json!({
+                "pipeId": w.pipe_id,
+                "startFrame": (w.start.to_f64() * fps_n as f64).round() as u32,
+                "lenFrames": w.effective_frames,
+                "startSec": w.start.to_f64(),
+                "lenSec": w.end.sub(w.start).to_f64(),
+            })
+        })
+        .collect();
+    let total = tl.total_frames();
+    serde_json::json!({
+        "totalFrames": total,
+        "totalSec": tl.total_secs(),
+        "windows": windows,
+    })
 }
 
 /// Compose the final-cut master: video backbone + mixed sound lanes.
