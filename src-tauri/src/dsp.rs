@@ -302,15 +302,34 @@ pub fn process_master_wav(
     path: &std::path::Path,
     opts: &MasteringDspOptions,
 ) -> std::result::Result<(), String> {
+    // P4 legacy path: no named control stem — sidechain (when enabled) falls
+    // back to channel 0 of the mix as the control signal.
+    process_master_wav_with_stem(path, None, opts)
+}
+
+/// P4: the full post-pass with an optional NAMED control stem. When
+/// `stem_path` is a readable mono/stem WAV and the sidechain is enabled, the
+/// duck is driven by that stem's envelope (the dedicated voice lane the
+/// graph excluded from the bus amix) instead of channel 0 of the summed
+/// mix, and the stem is re-added at FULL level (final = ducked-others +
+/// full-voice). `None` / absent file = legacy channel-0 control.
+pub fn process_master_wav_with_stem(
+    path: &std::path::Path,
+    stem_path: Option<&std::path::Path>,
+    opts: &MasteringDspOptions,
+) -> std::result::Result<(), String> {
     // T3.4: a composition with every DSP stage off is a TRUE no-op — the raw
     // ffmpeg mix WAV must survive byte-for-byte (an f32 de-interleave/
     // re-interleave round-trip would lose a quantization step). Early-return
-    // when no stage runs.
+    // when no stage runs. A SUPPLIED stem is never a no-op case: the graph
+    // excluded that lane from the bus sum, so even with every switch off the
+    // pass must still re-add the voice (and in this pipeline a routed stem
+    // implies the sidechain is on anyway).
     let any_stage = opts.waveshaper_drive > 0.0
         || opts.de_esser_enabled
         || opts.limiter_enabled
         || opts.sidechain_enabled;
-    if !any_stage {
+    if !any_stage && stem_path.is_none() {
         return Ok(()); // nothing to do; leave the WAV exactly as ffmpeg wrote it.
     }
     let wav = read_wav(path)?;
@@ -348,23 +367,91 @@ pub fn process_master_wav(
             lim.process(c);
         }
     }
-    // 4) Sidechain duck: the lead lane (channel 0's level) drives a gain
-    //    reduction on ALL channels (the summed bus). This is "the lead track
-    //    ducks the rest" — the control is the loudness of lane #1, not a
-    //    separate input. No-op when disabled.
+    // 4) Named control stem (P4): when `stem_path` is supplied, the graph
+    //    EXCLUDED that lane from the bus amix — the mix WAV does not contain
+    //    the voice. An unreadable/empty stem is a HARD ERROR: silently falling
+    //    back to channel-0 control would render a final file missing the
+    //    voice entirely. When `stem_path` is None (legacy path, sidechain off
+    //    at compose), the sidechain falls back to channel 0 of the mix as
+    //    control and NO re-add is needed (the voice is still in the sum).
+    let stem_mono: Option<Vec<f32>> = match stem_path {
+        Some(sp) if sp.is_file() => {
+            let sw = read_wav(sp).map_err(|e| {
+                log::error!("[DSP] sidechain control stem unreadable: {e}");
+                format!("sidechain control stem unreadable ({sp:?}): {e}")
+            })?;
+            let per = sw.channels.max(1) as usize;
+            let sf = sw.data.len() / per;
+            let mono: Vec<f32> = (0..sf)
+                .map(|i| {
+                    let sum = (0..per).map(|c| sw.data[i * per + c] as f32).sum::<f32>();
+                    sum / per as f32 / 32768.0
+                })
+                .collect();
+            if mono.is_empty() {
+                return Err(format!(
+                    "sidechain control stem {:?} decoded to zero samples",
+                    sp
+                ));
+            }
+            Some(mono)
+        }
+        Some(sp) => {
+            // A supplied stem path that does not exist is a hard error: the
+            // caller's contract is that Some() means the lane was excluded
+            // from the bus amix, so the voice MUST come back through the
+            // stem. A missing stem file would drop the voice entirely.
+            log::error!("[DSP] sidechain control stem missing: {:?}", sp);
+            return Err(format!(
+                "sidechain control stem missing: {:?}",
+                sp
+            ));
+        }
+        None => None,
+    };
+    // 5) Sidechain duck: control = the stem envelope when supplied, else
+    //    channel 0 of the mix (legacy fallback). The duck itself only runs
+    //    when the sidechain switch is on.
     if opts.sidechain_enabled {
-        let control = chans[0].clone();
+        let legacy_control: Vec<f32> = chans[0].clone();
+        let control: &[f32] = match &stem_mono {
+            Some(s) => s.as_slice(),
+            None => legacy_control.as_slice(),
+        };
         for c in &mut chans {
-            // Use the lead-lane level as the sidechain control signal.
             sidechain_duck(
                 c,
-                &control,
+                control,
                 sr,
                 opts.sidechain_threshold_db as f32,
                 opts.sidechain_amount_db as f32,
                 10.0,  // attack ms
                 100.0, // release ms
             );
+        }
+    }
+    // 6) Re-add the (never-ducked) stem at FULL level whenever it was routed
+    //    out of the bus mix — final = ducked-others + full-voice. This is
+    //    independent of the sidechain switch: a supplied stem is, by
+    //    contract, the voice lane removed from the sum, so it must return.
+    if let Some(stem) = &stem_mono {
+        for c in &mut chans {
+            for i in 0..c.len().min(stem.len()) {
+                c[i] += stem[i];
+            }
+        }
+        // The re-add can exceed the earlier limiter ceiling — re-run the
+        // true-peak limiter on the final sum (only when it is enabled).
+        if opts.limiter_enabled {
+            let mut lim = LookaheadLimiter::new(
+                sr,
+                opts.limiter_window_ms as f32,
+                opts.limiter_ceiling_db as f32,
+                opts.limiter_gain_smoothing as f32,
+            );
+            for c in &mut chans {
+                lim.process(c);
+            }
         }
     }
     // Re-interleave to s16le.
@@ -404,6 +491,13 @@ pub struct MasteringDspOptions {
     pub sidechain_amount_db: f64,
     /// Control threshold (dB): the lead lane must exceed this to duck.
     pub sidechain_threshold_db: f64,
+    /// P4: the lane id that IS the sidechain control stem. `None` = the
+    /// legacy fallback (channel 0 of the summed mix drives the duck).
+    /// When set, the caller renders that lane into a separate mono control
+    /// WAV and passes it to `process_master_wav_with_control`; the duck is
+    /// driven by that stem's envelope and the stem is re-added to the mix.
+    #[serde(default)]
+    pub sidechain_stem_lane: Option<String>,
 }
 
 impl Default for MasteringDspOptions {
@@ -420,6 +514,7 @@ impl Default for MasteringDspOptions {
             sidechain_enabled: false,
             sidechain_amount_db: 6.0,
             sidechain_threshold_db: -6.0,
+            sidechain_stem_lane: None,
         }
     }
 }
@@ -544,7 +639,7 @@ mod tests {
         std::fs::remove_file(&tmp).ok();
         assert_eq!(before, after, "all-DSP-off post-pass must be a byte-identical no-op");
     }
-    // ── WAV I/O round-trip ─────────────────────────────────────────────────    // ── WAV I/O round-trip ─────────────────────────────────────────────────
+    // ── WAV I/O round-trip ─────────────────────────────────────────────────
 
     #[test]
     fn wav_round_trip_preserves_samples() {
@@ -586,6 +681,7 @@ mod tests {
             sidechain_enabled: false,
             sidechain_amount_db: 6.0,
             sidechain_threshold_db: -6.0,
+            sidechain_stem_lane: None,
         };
         process_master_wav(&tmp, &opts).unwrap();
         let after = read_wav(&tmp).unwrap();
@@ -599,5 +695,184 @@ mod tests {
             / n as f32;
         assert!(rms_after < rms_before, "limiter must reduce RMS: {rms_before}->{rms_after}");
         std::fs::remove_file(&tmp).ok();
+    }
+
+    // ── P4: the NAMED control stem drives the duck and is re-added ─────────
+
+    fn loud_sine_mono(n: usize) -> Vec<i16> {
+        (0..n)
+            .map(|i| {
+                let s = std::f32::consts::PI * 2.0 * ((i as f32 / 1024.0)).sin() * 30000.0;
+                s as i16
+            })
+            .collect()
+    }
+
+    fn flat_block_mono(n: usize, value: i16) -> Vec<i16> {
+        vec![value; n]
+    }
+
+    /// Energy (sum of squared samples) of a mono sample set.
+    fn energy(mono: &[i16]) -> f64 {
+        mono.iter().map(|s| (*s as f64) * (*s as f64)).sum()
+    }
+
+    #[test]
+    fn p4_named_stem_ducks_others_and_is_re_added_full() {
+        let sr = 44100u32;
+        let n = 2 * 2048; // 2048 frames x 2 ch
+        let mix_path = std::env::temp_dir().join("vm_dsp_p4_mix.wav");
+        let stem_path = std::env::temp_dir().join("vm_dsp_p4_stem.wav");
+        // The mix contains ONLY the other lane: a constant 0.5 block on both
+        // channels (the voice was excluded from the bus amix by the graph).
+        let block = 16000i16; // +4.1 dBFS-ish full-ish block, steady
+        let mix: Vec<i16> = (0..n).map(|_| block).collect();
+        write_wav(&mix_path, 2, sr, &mix).unwrap();
+        // The stem is the loud voice (full-scale sine).
+        let stem: Vec<i16> = loud_sine_mono(n / 2);
+        write_wav(&stem_path, 1, sr, &stem).unwrap();
+
+        let opts = MasteringDspOptions {
+            waveshaper_drive: 0.0,
+            de_esser_enabled: false,
+            de_esser_threshold_db: -12.0,
+            de_esser_release_ms: 80.0,
+            limiter_enabled: false, // isolate the sidechain + re-add from the limiter
+            limiter_window_ms: 5.0,
+            limiter_gain_smoothing: 0.8,
+            limiter_ceiling_db: -1.5,
+            sidechain_enabled: true,
+            sidechain_amount_db: 6.0,
+            sidechain_threshold_db: -6.0,
+            sidechain_stem_lane: Some("voice".into()),
+        };
+        process_master_wav_with_stem(&mix_path, Some(&stem_path), &opts).unwrap();
+        let after = read_wav(&mix_path).unwrap();
+        assert_eq!(after.data.len(), n, "sample count must be preserved");
+        // Split ch0/ch1 (interleaved). Before: both = 16000 (the block).
+        // After: the block is ducked up to -6 dB (x ~0.5) WHILE the stem is
+        // loud, plus the full sine stem re-added on every channel.
+        let ch0: Vec<i16> = after.data.iter().step_by(2).copied().collect();
+        let pre_ch0: Vec<i16> = vec![block; n / 2];
+        let pre_energy = energy(&pre_ch0);
+        // Re-add of a full-scale sine (~0.45 RMS) plus a ducked ~0.5*0.5
+        // block (RMS ~0.25) must EXCEED the pre-pass flat-block energy: the
+        // voice came back in. (The duck alone would only REDUCE the block;)
+        let post_energy = energy(&ch0);
+        assert!(
+            post_energy > pre_energy,
+            "re-added stem must raise energy over the ducked-only block: pre={pre_energy} post={post_energy}"
+        );
+        std::fs::remove_file(&mix_path).ok();
+        std::fs::remove_file(&stem_path).ok();
+    }
+
+    #[test]
+    fn p4_silent_stem_does_not_duck_and_still_re_adds() {
+        let sr = 44100u32;
+        let n = 2 * 2048;
+        let mix_path = std::env::temp_dir().join("vm_dsp_p4_mix2.wav");
+        let stem_path = std::env::temp_dir().join("vm_dsp_p4_stem2.wav");
+        let block = 16000i16;
+        let mix: Vec<i16> = (0..n).map(|_| block).collect();
+        write_wav(&mix_path, 2, sr, &mix).unwrap();
+        // A SILENT stem: the duck must NOT engage (control below threshold),
+        // but the stem is still re-added (nothing audible comes back).
+        let stem: Vec<i16> = flat_block_mono(n / 2, 0);
+        write_wav(&stem_path, 1, sr, &stem).unwrap();
+        let opts = MasteringDspOptions {
+            waveshaper_drive: 0.0,
+            de_esser_enabled: false,
+            de_esser_threshold_db: -12.0,
+            de_esser_release_ms: 80.0,
+            limiter_enabled: false,
+            limiter_window_ms: 5.0,
+            limiter_gain_smoothing: 0.8,
+            limiter_ceiling_db: -1.5,
+            sidechain_enabled: true,
+            sidechain_amount_db: 6.0,
+            sidechain_threshold_db: -6.0,
+            sidechain_stem_lane: Some("voice".into()),
+        };
+        process_master_wav_with_stem(&mix_path, Some(&stem_path), &opts).unwrap();
+        let after = read_wav(&mix_path).unwrap();
+        let ch0: Vec<i16> = after.data.iter().step_by(2).copied().collect();
+        // No duck + a silent re-add => the block survives essentially intact
+        // (quantization aside). Energy must NOT collapse.
+        let pre_ch0: Vec<i16> = vec![block; n / 2];
+        let pre_energy = energy(&pre_ch0);
+        let post_energy = energy(&ch0);
+        assert!(
+            (post_energy - pre_energy).abs() / pre_energy < 0.05,
+            "silent stem must leave the block un-ducked: pre={pre_energy} post={post_energy}"
+        );
+        std::fs::remove_file(&mix_path).ok();
+        std::fs::remove_file(&stem_path).ok();
+    }
+
+    #[test]
+    fn p4_missing_stem_file_is_a_hard_error() {
+        let sr = 44100u32;
+        let n = 2 * 1024;
+        let mix_path = std::env::temp_dir().join("vm_dsp_p4_mix3.wav");
+        let absent_stem = std::env::temp_dir().join("vm_dsp_p4_does_not_exist.wav");
+        std::fs::remove_file(&absent_stem).ok();
+        let mix: Vec<i16> = (0..n).map(|_| 1000i16).collect();
+        write_wav(&mix_path, 2, sr, &mix).unwrap();
+        let opts = MasteringDspOptions {
+            waveshaper_drive: 0.0,
+            de_esser_enabled: false,
+            de_esser_threshold_db: -12.0,
+            de_esser_release_ms: 80.0,
+            limiter_enabled: false,
+            limiter_window_ms: 5.0,
+            limiter_gain_smoothing: 0.8,
+            limiter_ceiling_db: -1.5,
+            sidechain_enabled: true,
+            sidechain_amount_db: 6.0,
+            sidechain_threshold_db: -6.0,
+            sidechain_stem_lane: Some("voice".into()),
+        };
+        // A Some(stem) that does not exist must FAIL (the graph excluded the
+        // voice from the bus; dropping it silently would be a missing-audio
+        // bug). The original process_master_wav (None) is unaffected.
+        let r = process_master_wav_with_stem(&mix_path, Some(&absent_stem), &opts);
+        assert!(r.is_err(), "a missing supplied stem must be a hard error: {r:?}");
+        std::fs::remove_file(&mix_path).ok();
+    }
+
+    #[test]
+    fn p4_stem_re_add_happens_even_when_sidechain_switch_is_off() {
+        let sr = 44100u32;
+        let n = 2 * 2048;
+        let mix_path = std::env::temp_dir().join("vm_dsp_p4_mix4.wav");
+        let stem_path = std::env::temp_dir().join("vm_dsp_p4_stem4.wav");
+        let mix: Vec<i16> = (0..n).map(|_| 0i16).collect(); // only the others, silent
+        write_wav(&mix_path, 2, sr, &mix).unwrap();
+        let stem: Vec<i16> = loud_sine_mono(n / 2);
+        write_wav(&stem_path, 1, sr, &stem).unwrap();
+        // Sidechain OFF but the voice was still routed out of the bus: the
+        // pass MUST re-add the voice (it is not a no-op when a stem is given).
+        let opts = MasteringDspOptions {
+            waveshaper_drive: 0.0,
+            de_esser_enabled: false,
+            de_esser_threshold_db: -12.0,
+            de_esser_release_ms: 80.0,
+            limiter_enabled: false,
+            limiter_window_ms: 5.0,
+            limiter_gain_smoothing: 0.8,
+            limiter_ceiling_db: -1.5,
+            sidechain_enabled: false,
+            sidechain_amount_db: 6.0,
+            sidechain_threshold_db: -6.0,
+            sidechain_stem_lane: Some("voice".into()),
+        };
+        process_master_wav_with_stem(&mix_path, Some(&stem_path), &opts).unwrap();
+        let after = read_wav(&mix_path).unwrap();
+        let ch0: Vec<i16> = after.data.iter().step_by(2).copied().collect();
+        // The full-scale sine came back: energy far above the silent start.
+        assert!(energy(&ch0) > 1e9, "the re-added voice must restore energy, got {}", energy(&ch0));
+        std::fs::remove_file(&mix_path).ok();
+        std::fs::remove_file(&stem_path).ok();
     }
 }

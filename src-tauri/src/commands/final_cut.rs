@@ -1,4 +1,4 @@
-﻿//! Final-Cut composition: re-assemble the session master with per-pipe source
+//! Final-Cut composition: re-assemble the session master with per-pipe source
 //! ranges, junction transitions, and session-level sound lanes (R7 S3/S4).
 //!
 //! This is a SEPARATE command from `compose_session_video` (which only does
@@ -430,6 +430,15 @@ pub struct MasteringPreset {
     pub dsp_sidechain_amount_db: f64,
     #[serde(default)]
     pub dsp_sidechain_threshold_db: f64,
+    /// P4: the lane id that serves as the sidechain CONTROL stem (a named
+    /// voice lane, not a channel of the summed mix). When set and the DSP
+    /// sidechain is active, the graph renders that lane into a separate
+    /// mono WAV (`final.raw.stem.wav`) excluded from the bus amix; the Rust
+    /// post-pass ducks the target by that stem's envelope and adds the stem
+    /// back in. Absent / empty = the legacy fallback (control = channel 0 of
+    /// the summed mix — a concrete but less clean signal).
+    #[serde(default)]
+    pub dsp_sidechain_stem_lane: Option<String>,
 }
 
 impl MasteringPreset {
@@ -450,6 +459,8 @@ impl MasteringPreset {
             sidechain_enabled: self.dsp_sidechain_enabled,
             sidechain_amount_db: self.dsp_sidechain_amount_db,
             sidechain_threshold_db: self.dsp_sidechain_threshold_db,
+            // P4: the named control stem (None = legacy channel-0 fallback).
+            sidechain_stem_lane: self.dsp_sidechain_stem_lane.clone(),
         }
     }
 
@@ -502,6 +513,9 @@ impl MasteringPreset {
             dsp_sidechain_enabled: false,
             dsp_sidechain_amount_db: 6.0,
             dsp_sidechain_threshold_db: -6.0,
+            // P4: no named stem by default; the sidechain falls back to the
+            // legacy channel-0 control when enabled without one.
+            dsp_sidechain_stem_lane: None,
         }
     }
 }
@@ -762,6 +776,11 @@ pub struct CompositionAudioGraph {
     pub parts: Vec<String>,
     /// Lane labels fed to the bus amix.
     pub labels: Vec<String>,
+    /// P4: when true, the sidechain control stem was routed to a separate
+    /// `[stemout]` (normalized mono 44100) and EXCLUDED from the bus amix.
+    /// The caller maps `[stemout]` to its own WAV and passes it to the DSP
+    /// post-pass as the duck control.
+    pub has_stem: bool,
 }
 
 /// The set of source file extensions the composition renderer accepts.
@@ -1043,6 +1062,11 @@ pub fn build_composition_audio_graph(
     timeline: &PipeTimeline,
     fps: f64,
     file_exists: &dyn Fn(&str) -> bool,
+    // P4: the lane id that is the sidechain CONTROL stem. When given, that
+    // lane is routed to a separate `[stemout]` (normalized mono 44100) and
+    // excluded from the bus amix; the caller maps it to a stem WAV and
+    // feeds the DSP post-pass. `None` = no stem routing (legacy mix path).
+    stem_lane_id: Option<&str>,
 ) -> (Result<CompositionAudioGraph, Vec<AudioGraphIssue>>, Vec<AudioGraphIssue>) {
     let mut issues: Vec<AudioGraphIssue> = Vec::new();
     let mut warnings: Vec<AudioGraphIssue> = Vec::new();
@@ -1174,6 +1198,9 @@ pub fn build_composition_audio_graph(
 
     let mut parts: Vec<String> = Vec::new();
     let mut labels: Vec<String> = Vec::new();
+    // P4: did we actually emit a `[stemout]` label? Only true when a
+    // requested stem lane was present, enabled and non-empty.
+    let mut stem_emitted = false;
     let src_idx = |id: &str| -> usize {
         source_input.iter().find(|(s, _)| s == id).map(|(_, i)| *i).unwrap_or(1)
     };
@@ -1195,6 +1222,12 @@ pub fn build_composition_audio_graph(
         let audible = !lane.muted && (!any_solo || lane.solo);
         let lane_gain_db = if audible { lane.gain_db } else { SILENCE_DB };
         let lane_label = format!("[L{}]", lane.order_index);
+
+        // P4: the sidechain CONTROL stem. It is routed to a separate
+        // normalized mono `[stemout]` label and EXCLUDED from the bus amix
+        // (the DSP post-pass ducks the other channels by its envelope and
+        // re-adds it at full level). All other lanes still feed the bus.
+        let is_stem = stem_lane_id.is_some_and(|s| s == lane.id);
 
         // Per-placement chain, one label each. Input pads are reusable, so
         // N placements from the same source each reference [idx:a] directly.
@@ -1258,15 +1291,34 @@ pub fn build_composition_audio_graph(
                 plabels.len()
             ));
         }
-        labels.push(lane_label);
+        // P4: the sidechain CONTROL stem is excluded from the bus amix. Its
+        // folded lane bus is normalized to a separate mono 44100 control stem
+        // `[stemout]`; the DSP post-pass maps that label to its own WAV, ducks
+        // the bus channels by its envelope, and re-adds the stem at full level.
+        // Every other lane feeds the bus amix as before.
+        if is_stem {
+            parts.push(format!(
+                "{lane_label}aformat=channel_layouts=mono:sample_rates=44100[stemout]"
+            ));
+            stem_emitted = true;
+        } else {
+            labels.push(lane_label);
+        }
     }
 
     let _ = total_sec; // master total already used in the out-of-film check
+    // `has_stem` reflects what was ACTUALLY emitted, not just what was
+    // requested: a requested stem lane that is missing, disabled or empty
+    // (skipped above) produces no `[stemout]` label, and mapping one would
+    // make ffmpeg fail. The caller falls back to channel-0 control in that
+    // case (legacy behavior) instead of breaking the render.
+    let has_stem = stem_emitted;
     (Ok(CompositionAudioGraph {
         inputs,
         source_input,
         parts,
         labels,
+        has_stem,
     }), warnings)
 }
 
@@ -1303,7 +1355,7 @@ pub fn build_composition_preview_graph(
     end_sec: f64,
 ) -> Result<PreviewGraph, Vec<AudioGraphIssue>> {
     let (graph_res, warnings) =
-        build_composition_audio_graph(comp, timeline, fps, file_exists);
+        build_composition_audio_graph(comp, timeline, fps, file_exists, None);
     let graph = graph_res?;
     let _ = warnings; // preview: out-of-film is a render concern, not a preview one
 
@@ -1619,6 +1671,16 @@ pub async fn compose_final_cut(
         // (the legacy loop would have added the same assets by track id,
         // but the composition dedupes by source, so the count may differ).
         let comp = input_cut.audio_composition.as_ref().filter(|c| c.version >= 1);
+        // P4: the sidechain stem lane is routed OUT of the bus amix and into a
+        // separate `[stemout]` ONLY when the owner enabled sidechain AND named
+        // a stem lane. When either is off, the lane stays in the bus as normal
+        // (legacy behavior) and the DSP falls back to channel-0 control.
+        let stem_lane: Option<&str> = if mp.dsp_sidechain_enabled {
+            mp.dsp_sidechain_stem_lane.as_deref()
+        } else {
+            None
+        };
+        let mut comp_has_stem = false;
         let mut comp_parts: Option<(Vec<String>, Vec<String>, Vec<String>)> =
             match comp {
                 Some(c) => {
@@ -1630,6 +1692,7 @@ pub async fn compose_final_cut(
                         tl,
                         composer_fps,
                         &|p: &str| std::path::Path::new(p).exists(),
+                        stem_lane,
                     );
                     let g = graph.map_err(|issues| {
                         format!(
@@ -1647,6 +1710,7 @@ pub async fn compose_final_cut(
                     for w in &warnings {
                         log::warn!("[FinalCut] {} {} — {}", w.code, w.subject, w.detail);
                     }
+                    comp_has_stem = g.has_stem;
                     // Append the composition's source inputs (already deduped).
                     for inp in &g.inputs {
                         cmd.arg("-i").arg(inp);
@@ -2044,7 +2108,19 @@ pub async fn compose_final_cut(
                 cmd.arg("-map").arg("[aout]")
                     .args(["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2"])
                     .arg(&wav_path);
-                log::info!("[FinalCut] DSP post-pass active: writing audio-only raw PCM WAV mix");
+                // P4: when a named stem lane was routed OUT of the bus amix,
+                // render the `[stemout]` control stem to its OWN mono WAV. The
+                // DSP post-pass reads it to drive the sidechain duck and re-add
+                // it at full level. (Two separate outputs, interleaved codec
+                // args — do NOT fold them into one tail.)
+                if comp_has_stem {
+                    let stem_wav_path = out_dir_clone.join("final.raw.stem.wav");
+                    cmd.arg("-map").arg("[stemout]")
+                        .args(["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "1"])
+                        .arg(&stem_wav_path);
+                }
+                log::info!("[FinalCut] DSP post-pass active: writing audio-only raw PCM WAV mix{}",
+                    if comp_has_stem { " + stemout control stem" } else { "" });
             } else {
                 cmd.arg("-map").arg("0:v")
                     .arg("-map").arg("[aout]")
@@ -2064,15 +2140,18 @@ pub async fn compose_final_cut(
         // Rebuild the output arg: the command currently ends with &out_path
         // (or &wav_path in the DSP case); we need it to end with &out_str
         // for the fast path. In the DSP case, out_str is the WAV path.
-        let out_arg = if mp.dsp_active() {
-            out_dir_clone.join("final.raw.wav").to_string_lossy().into_owned()
-        } else {
-            out_str.clone()
-        };
+        // Rebuild the output arg: the command currently ends with &out_path
+        // (fast path). The DSP path ALREADY writes its outputs to temp raw WAVs
+        // in out_dir_clone (final.raw.wav [+ final.raw.stem.wav]), so it needs
+        // no redirection — those are not locked files. Only the fast path
+        // (locked final.mp4) must be detoured to final.tmp.mp4 and renamed.
         let mut args: Vec<String> = cmd.get_args().map(|a| a.to_os_string().to_string_lossy().into_owned()).collect();
-        // The last arg is the output path; replace it with the temp/detour path.
-        args.pop();
-        args.push(out_arg);
+        if !mp.dsp_active() {
+            let out_arg = out_str.clone();
+            // The last arg is the output path; replace it with the temp path.
+            args.pop();
+            args.push(out_arg);
+        }
         drop(cmd);
         let mut cmd2 = std::process::Command::new(&ffmpeg.path);
         cmd2.args(&args);
@@ -2085,6 +2164,10 @@ pub async fn compose_final_cut(
             let msg = format!("ffmpeg final-cut compose failed: {}", err.chars().take(800).collect::<String>());
             log::error!("[FinalCut] {msg}");
             std::fs::remove_file(&tmp_path).ok();
+            if mp.dsp_active() {
+                std::fs::remove_file(out_dir_clone.join("final.raw.wav")).ok();
+                std::fs::remove_file(out_dir_clone.join("final.raw.stem.wav")).ok();
+            }
             return Err(msg);
         }
         // ── DSP post-pass (Rust sample-domain mastering) ─────────────────
@@ -2094,8 +2177,35 @@ pub async fn compose_final_cut(
         if mp.dsp_active() {
             let wav_path = out_dir_clone.join("final.raw.wav");
             let opts = mp.dsp_options();
-            log::info!("[FinalCut] running Rust DSP post-pass on {}", wav_path.display());
-            crate::dsp::process_master_wav(&wav_path, &opts).map_err(|e| {
+            // P4: when the named stem lane was routed OUT of the bus amix
+            // (`[stemout]` → final.raw.stem.wav), the duck is driven by that
+            // control stem and the voice is re-added at full level. Without a
+            // routed stem (legacy path, sidechain off, or no lane named), the
+            // DSP falls back to channel-0 control — but only when the stem was
+            // NOT excluded from the bus (otherwise the voice would be missing
+            // from the mix and must not be dropped).
+            let stem_wav = out_dir_clone.join("final.raw.stem.wav");
+            let stem_opt: Option<&std::path::Path> = if comp_has_stem {
+                Some(stem_wav.as_path())
+            } else {
+                None
+            };
+            // P4: when a stem lane was requested but NOT emitted as `[stemout]`
+            // (absent / disabled / empty in the composition), the lane stays in
+            // the bus mix and the sidechain falls back to channel-0 control.
+            // `!comp_has_stem` alone captures that: the builder set
+            // `has_stem` to true only when the lane actually produced a label.
+            if !comp_has_stem
+                && mp.dsp_sidechain_enabled
+                && mp.dsp_sidechain_stem_lane.is_some()
+            {
+                log::warn!(
+                    "[FinalCut] sidechain stem lane '{}' was not emitted as [stemout] (lane absent, disabled or empty in the composition); the mix keeps it in the bus and the sidechain uses channel-0 control",
+                    mp.dsp_sidechain_stem_lane.as_deref().unwrap_or("?")
+                );
+            }
+            log::info!("[FinalCut] running Rust DSP post-pass on {}{}", wav_path.display(), if comp_has_stem { " (with sidechain stem)" } else { "" });
+            crate::dsp::process_master_wav_with_stem(&wav_path, stem_opt, &opts).map_err(|e| {
                 log::error!("[FinalCut] DSP post-pass failed: {e}");
                 format!("DSP post-pass: {e}")
             })?;
@@ -2112,6 +2222,7 @@ pub async fn compose_final_cut(
             match remux {
                 Ok(o) if o.status.success() => {
                     std::fs::remove_file(&wav_path).ok(); // cleanup
+                    std::fs::remove_file(&stem_wav).ok();
                 }
                 Ok(o) => {
                     let err = String::from_utf8_lossy(&o.stderr);
@@ -2601,7 +2712,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, warnings) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let (graph, warnings) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
         let g = graph.unwrap();
         // start=24 dur=24 → end=48 = film end, so no out-of-film warning.
         assert!(warnings.is_empty());
@@ -2625,7 +2736,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
         let g = graph.unwrap();
         // aloop before the duration atrim (T0.3 truncation rule).
         let part = g.parts.iter().find(|p| p.contains("aloop")).unwrap();
@@ -2644,7 +2755,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
         let g = graph.unwrap();
         // Two placement labels + one amix part + the lane label.
         assert_eq!(g.labels.len(), 1);
@@ -2664,7 +2775,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
         let errs = graph.unwrap_err();
         assert!(errs.iter().any(|e| e.code == "AUDIO_LANE_MISSING"));
         assert!(errs.iter().all(|e| e.fatal));
@@ -2683,7 +2794,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
         let errs = graph.unwrap_err();
         assert!(errs.iter().any(|e| e.code == "AUDIO_PLACEMENT_INVALID_RANGE"));
     }
@@ -2699,7 +2810,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, warnings) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let (graph, warnings) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
         assert!(graph.is_ok(), "out-of-film is a warning, not a fatal error");
         assert!(warnings.iter().any(|w| w.code == "AUDIO_PLACEMENT_OUTSIDE_FILM"));
         assert!(warnings.iter().all(|w| !w.fatal));
@@ -2718,7 +2829,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
         let errs = graph.unwrap_err();
         assert!(errs.iter().any(|e| e.code == "AUDIO_SOURCE_MISSING"));
     }
@@ -2734,7 +2845,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
         let g = graph.unwrap();
         // The lane is still present (its label is in the bus input list) but
         // multiplied to digital silence (−96 dB → linear 0.0050).
@@ -2833,7 +2944,7 @@ mod tests {
             ],
             original_audio: OriginalAudioSettings::default(),
         };
-        let g = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists).0.unwrap();
+        let g = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None).0.unwrap();
         let mut parts = g.parts.clone();
         let mix_in = g.labels.concat();
         parts.push(format!("{mix_in}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[mix]", g.labels.len()));
@@ -2847,6 +2958,97 @@ mod tests {
         assert!(!pa_part.contains("adelay="), "frame-0 placement must not emit adelay: {pa_part}");
         assert!(g.parts.iter().any(|p| p.contains("amix=inputs=2")));
         assert!(g.parts.iter().any(|p| p.contains("aloop=")));
+    }
+
+    // ── P4: the sidechain control stem is routed out of the bus amix ──
+
+    fn comp_two_lanes(placements: Vec<AudioPlacement>) -> SessionAudioComposition {
+        SessionAudioComposition {
+            version: 1,
+            sources: vec![AudioSource {
+                id: "s1".into(),
+                name: "a.wav".into(),
+                kind: "file".into(),
+                asset_path: Some("/tmp/a.wav".into()),
+                ..Default::default()
+            }],
+            lanes: vec![
+                AudioLane { id: "ln0".into(), name: "Music".into(), order_index: 0, enabled: true, ..Default::default() },
+                AudioLane { id: "ln1".into(), name: "Voice".into(), order_index: 1, enabled: true, ..Default::default() },
+            ],
+            groups: vec![],
+            placements,
+            original_audio: OriginalAudioSettings::default(),
+        }
+    }
+
+    #[test]
+    fn p4_stem_lane_is_routed_to_stemout_and_excluded_from_bus() {
+        use crate::commands::graph_validation::validate_filter_complex;
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let comp = comp_two_lanes(vec![
+            AudioPlacement { id: "pm".into(), source_id: "s1".into(), lane_id: "ln0".into(), start_frame: 0, duration_frames: 48, loop_: false, enabled: true, ..Default::default() },
+            AudioPlacement { id: "pv".into(), source_id: "s1".into(), lane_id: "ln1".into(), start_frame: 24, duration_frames: 24, loop_: false, enabled: true, ..Default::default() },
+        ]);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, Some("ln1"));
+        let g = graph.unwrap();
+        // The stem WAS emitted: a normalized mono [stemout] label exists and
+        // the flag reflects it.
+        assert!(g.has_stem, "[stemout] must be emitted when the stem lane is present");
+        assert!(g.parts.iter().any(|p| p.contains("[stemout]")), "[stemout] part missing: {:?}", g.parts);
+        // The voice lane label [L1] must NOT feed the bus: only [L0] (music)
+        // is in `labels` (the caller's bus amix inputs).
+        assert!(g.labels.contains(&"[L0]".to_string()), "music lane must stay in the bus");
+        assert!(!g.labels.contains(&"[L1]".to_string()), "stem lane must be excluded from the bus");
+        // The stem chain still runs its placement offsets: pv@frame24 = 1000 ms.
+        assert!(g.parts.iter().any(|p| p.contains("adelay=1000")));
+        // The full graph (bus from the remaining labels + stem out) still
+        // passes the structural gate: a produced-but-unconsumed [stemout] is
+        // legal (it is mapped by a second -map in the DSP pass, like [aout]).
+        let mut parts = g.parts.clone();
+        let mix_in = g.labels.concat();
+        parts.push(format!("{mix_in}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[mix]", g.labels.len()));
+        parts.push("[mix]anull[aout]".to_string());
+        let issues = validate_filter_complex(&parts.join(";"));
+        assert!(issues.is_empty(), "P4 stem graph rejected: {issues:?}");
+    }
+
+    #[test]
+    fn p4_unknown_or_disabled_stem_lane_is_not_emitted() {
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let comp = comp_two_lanes(vec![
+            AudioPlacement { id: "pm".into(), source_id: "s1".into(), lane_id: "ln0".into(), start_frame: 0, duration_frames: 48, loop_: false, enabled: true, ..Default::default() },
+            AudioPlacement { id: "pv".into(), source_id: "s1".into(), lane_id: "ln1".into(), start_frame: 24, duration_frames: 24, loop_: false, enabled: true, ..Default::default() },
+        ]);
+        // (a) A stem lane id that does not exist: the builder silently keeps
+        // every lane in the bus and reports has_stem=false, so the caller
+        // never maps a [stemout] that does not exist (ffmpeg would fail).
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, Some("nope"));
+        let g = graph.unwrap();
+        assert!(!g.has_stem);
+        assert!(g.parts.iter().all(|p| !p.contains("[stemout]")));
+        assert!(g.labels.contains(&"[L1]".to_string()), "unmatched stem id: the lane stays in the bus");
+        // (b) A disabled stem lane: skipped by the lane loop, no emission.
+        let mut comp2 = comp_two_lanes(vec![
+            AudioPlacement { id: "pm".into(), source_id: "s1".into(), lane_id: "ln0".into(), start_frame: 0, duration_frames: 48, loop_: false, enabled: true, ..Default::default() },
+        ]);
+        comp2.lanes.iter_mut().find(|l| l.id == "ln1").unwrap().enabled = false;
+        let (graph2, _) = build_composition_audio_graph(&comp2, &tl, 24.0, &always_exists, Some("ln1"));
+        let g2 = graph2.unwrap();
+        assert!(!g2.has_stem, "a disabled stem lane must not emit [stemout]");
+        assert!(g2.parts.iter().all(|p| !p.contains("[stemout]")));
     }
 
     // ── T6.1: scripted acceptance (spec §15.1/§15.2) — MEASURED, not
@@ -2935,7 +3137,7 @@ mod tests {
             ],
             original_audio: OriginalAudioSettings { enabled: false, gain_db: 0.0 },
         };
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &|p| Path::new(p).exists());
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &|p| Path::new(p).exists(), None);
         let g = graph.unwrap();
         // Bus (no mastering stages: anull keeps the mix deterministic).
         let mut parts = g.parts;
