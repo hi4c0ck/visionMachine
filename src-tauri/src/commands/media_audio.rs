@@ -236,6 +236,14 @@ pub struct AudioPeaksInput {
     pub path: String,
     /// Number of amplitude buckets for the returned envelope.
     pub buckets: u32,
+    /// T4.2: optional viewport window (seconds). When both are present and
+    /// `start_sec < end_sec`, only that slice is decoded — a small visible
+    /// range on a long source never forces a full-file decode. Absent/None
+    /// = the whole file (legacy behavior, byte-identical).
+    #[serde(default)]
+    pub start_sec: Option<f32>,
+    #[serde(default)]
+    pub end_sec: Option<f32>,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -277,16 +285,28 @@ pub async fn read_audio_peaks(
         return Err(format!("audio file not found: {path}"));
     }
     let buckets = (input.buckets.clamp(24, 1000)).max(24) as usize;
+    // T4.2: viewport window (decode only the visible slice when requested).
+    let win = match (input.start_sec, input.end_sec) {
+        (Some(s), Some(e)) if e > s && s >= 0.0 => (s, e - s),
+        _ => (0.0, 0.0), // 0 = whole file (legacy)
+    };
 
     // The decode is CPU-bound; run it off the async runtime so a long file
     // never stalls the UI event loop (the same pattern the proxy/ffmpeg
     // generators in this crate use with spawn_blocking).
     let result = tokio::task::spawn_blocking(move || -> Result<AudioPeaks, String> {
         let mut cmd = crate::generation::ffmpeg::silent_command(&ffmpeg.path);
-        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"])
-            .arg("-i")
-            .arg(&path)
-            .args(["-ac", "1", "-ar", "8000", "-f", "f32le", "-"])
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
+        // T4.2: decode only the requested window (fast seek before the input
+        // is accurate enough; `-t` bounds the output to the window length).
+        if win.0 > 0.0 {
+            cmd.arg("-ss").arg(format!("{:.3}", win.0));
+        }
+        cmd.arg("-i").arg(&path);
+        if win.1 > 0.0 {
+            cmd.arg("-t").arg(format!("{:.3}", win.1));
+        }
+        cmd.args(["-ac", "1", "-ar", "8000", "-f", "f32le", "-"])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         let out = cmd
@@ -301,7 +321,11 @@ pub async fn read_audio_peaks(
         }
         let bytes = out.stdout;
         let (peaks, duration) = compute_audio_peaks(&bytes, buckets);
-        Ok(AudioPeaks { peaks, duration })
+        // When a window was requested, `duration` is the window length, not
+        // the whole file. The UI uses it to position the envelope at
+        // `start_sec` on the ruler, so report the absolute end instead.
+        let reported = if win.1 > 0.0 { win.0 + duration } else { duration };
+        Ok(AudioPeaks { peaks, duration: reported })
     })
     .await
     .map_err(|e| format!("audio peak decode task: {e}"))?;
