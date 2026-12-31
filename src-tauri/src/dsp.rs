@@ -1,4 +1,4 @@
-//! Pure-Rust audio DSP for the "real sound engineering" layer (owner goal C).
+﻿//! Pure-Rust audio DSP for the "real sound engineering" layer (owner goal C).
 //!
 //! ffmpeg (even the GPL build) only offers spectral *shaping* (EQ shelving),
 //! a limiter, loudnorm and a compressor. It **cannot** do:
@@ -302,7 +302,18 @@ pub fn process_master_wav(
     path: &std::path::Path,
     opts: &MasteringDspOptions,
 ) -> std::result::Result<(), String> {
-    let wav = read_wav(path)?;
+    // T3.4: a composition with every DSP stage off is a TRUE no-op — the raw
+    // ffmpeg mix WAV must survive byte-for-byte (an f32 de-interleave/
+    // re-interleave round-trip would lose a quantization step). Early-return
+    // when no stage runs.
+    let any_stage = opts.waveshaper_drive > 0.0
+        || opts.de_esser_enabled
+        || opts.limiter_enabled
+        || opts.sidechain_enabled;
+    if !any_stage {
+        return Ok(()); // nothing to do; leave the WAV exactly as ffmpeg wrote it.
+    }
+    let wav = read_wav(path)?;    let wav = read_wav(path)?;
     let sr = wav.sample_rate as f32;
     let ch = wav.channels as usize;
     let frames = wav.data.len() / ch.max(1);
@@ -484,7 +495,27 @@ mod tests {
     }
 
     #[test]
-    fn de_esser_tames_a_spiky_buffer() {
+    fn sidechain_control_signal_reaches_processor() {
+        let sr = 44100.0;
+        let n = 2048;
+        let target = vec![0.5f32; n];
+        // (a) loud control -> target clearly reduced.
+        let mut ducked = target.clone();
+        let loud = vec![0.9f32; n];
+        sidechain_duck(&mut ducked, &loud, sr, -6.0, 6.0, 10.0, 50.0);
+        let in_rms = target.iter().map(|s| s * s).sum::<f32>() / n as f32;
+        let out_rms = ducked.iter().map(|s| s * s).sum::<f32>() / n as f32;
+        assert!(out_rms < in_rms, "loud control must duck: {in_rms}->{out_rms}");
+        // (b) silent control -> target unchanged (proves the control is what
+        // drives the duck, not a constant offset).
+        let mut unducked = target.clone();
+        let silent = vec![0.0f32; n];
+        sidechain_duck(&mut unducked, &silent, sr, -6.0, 6.0, 10.0, 50.0);
+        for i in 0..n {
+            assert!((unducked[i] - target[i]).abs() < f32::EPSILON, "silent control must not duck at sample {i}");
+        }
+    }
+    #[test]    fn de_esser_tames_a_spiky_buffer() {
         let mut buf = vec![0.1f32; 2048];
         for i in (0..2048).step_by(64) {
             buf[i] = 0.9; // sibilant peaks
@@ -495,7 +526,25 @@ mod tests {
         assert!(r1 <= r0, "de-esser must not raise energy, {r0}->{r1}");
     }
 
-    // ── WAV I/O round-trip ─────────────────────────────────────────────────
+    #[test]
+    fn dsp_noop_is_byte_identical() {
+        // T0.6/T3.4: with every DSP stage off (the default for a composition
+        // with a single non-voice placement), the post-pass must not touch a
+        // single byte — the rendered WAV is bit-for-bit the ffmpeg mix.
+        let tmp = std::env::temp_dir().join("vm_dsp_noop_test.wav");
+        let sr = 44100u32;
+        let n = 2 * 256;
+        let data: Vec<i16> = (0..n)
+            .map(|i| ((i as f32 * 30.0).sin() * 8000.0) as i16)
+            .collect();
+        write_wav(&tmp, 2, sr, &data).unwrap();
+        let before = std::fs::read(&tmp).unwrap();
+        process_master_wav(&tmp, &MasteringDspOptions::default()).unwrap();
+        let after = std::fs::read(&tmp).unwrap();
+        std::fs::remove_file(&tmp).ok();
+        assert_eq!(before, after, "all-DSP-off post-pass must be a byte-identical no-op");
+    }
+    // ── WAV I/O round-trip ─────────────────────────────────────────────────    // ── WAV I/O round-trip ─────────────────────────────────────────────────
 
     #[test]
     fn wav_round_trip_preserves_samples() {
