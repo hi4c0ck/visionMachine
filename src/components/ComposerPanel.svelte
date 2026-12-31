@@ -113,14 +113,18 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 
 	// ── Media mode (docs/agnes-model-catalog.md, Q7) ──────────────────────────────
 	// Per-pipe row visibility is driven by the configured video model's media
-	// capabilities: unknown / dual / shared-array models keep BOTH rows;
-	// exclusive models show one row + the mode toggle.
+	// capabilities: unknown / dual / shared-array models keep BOTH rows; on
+	// exclusive models both rows stay available too (the toggle below decides
+	// which kind ships) unless the lock is 'text' (a text-mode pipe has no
+	// media at all).
 	//
 	// The stored pipe.mediaMode is a USER LOCK: it stays highlighted on the
-	// toggle even when the model would cross-fall, but row visibility follows
-	// the EFFECTIVE wire mode (effectiveMediaMode — the content-aware
-	// resolution the engine ships on deploy), so the "right tumbler" — the
-	// keyframes row vs the subject-refs row — matches what will actually send.
+	// toggle even when the model would cross-fall, and the effective wire mode
+	// (effectiveMediaMode — the content-aware resolution the engine ships on
+	// deploy) decides what actually sends. Rows are NEVER hidden on a lock
+	// switch (the old XOR hid the "other" filled row, which read as a
+	// keyframes/subjects conflict); on a single-kind model the unsupported
+	// kind's row is hidden because it has no wire slot.
 	function mediaState(pipe: PipeRow): {
 		showKf: boolean;
 		showSubjects: boolean;
@@ -130,6 +134,8 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 		locked: 'keyframes' | 'reference' | 'text';
 		/** Effective wire mode will cross-fall away from the lock (deploy runs the other kind or text). */
 		downgraded: boolean;
+		/** Exclusive model with BOTH rows filled: only the locked kind ships — surface the note. */
+		exclusiveBothFilled: boolean;
 	} {
 		const media = videoModel?.media;
 		const locked: 'keyframes' | 'reference' | 'text' =
@@ -150,25 +156,41 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 				effMode: locked,
 				locked,
 				downgraded: false,
+				exclusiveBothFilled: false,
 			};
 		}
 		const eff = effectiveMediaMode(pipe, media);
 		const effMode: 'keyframes' | 'reference' | 'text' =
 			eff === 'keyframe' ? 'keyframes' : eff;
-		// Show the LOCKED kind's row, not the effective one: an empty
-		// pipe (no keyframes AND no subjects) cross-falls to `text`
-		// in the wire, but hiding both rows then would leave the user
-		// with no way to add the very media that would un-hide them.
-		// `downgraded` below still surfaces the text-fallthrough note.
+		// Both media rows stay available (no keyframes/subjects conflict):
+		// a lock switch or the empty-pipe cross-fall never hides a filled row.
+		// Visibility follows the kinds the MODEL supports — a single-kind
+		// model has no wire slot for the other row, so only it hides.
+		const supportsKf = media.modes.includes('keyframes');
+		const supportsRefs = media.modes.includes('reference');
+		// Exclusive model + both rows filled: the engine ships only the
+		// locked kind (effectiveMediaMode cross-falls only when the locked
+		// kind is EMPTY), so the other row's media is kept locally but not
+		// sent — an honest note instead of a silent drop.
+		const exclusiveBothFilled =
+			media.modes.length > 1 &&
+			(pipe.keyframes?.length ?? 0) > 0 &&
+			(pipe.subjectReferences?.length ?? 0) > 0;
 		return {
-			showKf: locked === 'keyframes',
-			showSubjects: locked === 'reference',
+			showKf: locked !== 'text' && supportsKf,
+			showSubjects: locked !== 'text' && supportsRefs,
 			// Text-locked pipes always get the toggle (escape hatch) even on
-			// single-mode models whose modes list has one entry.
-			showToggle: media.modes.length > 1 || locked === 'text',
+			// single-mode models; so does a lock the model doesn't support
+			// (a text-only model defaulting to the 'keyframes' lock).
+			showToggle:
+				media.modes.length > 1 ||
+				locked === 'text' ||
+				(!supportsKf && locked === 'keyframes') ||
+				(!supportsRefs && locked === 'reference'),
 			effMode,
 			locked,
 			downgraded: effMode !== locked,
+			exclusiveBothFilled,
 		};
 	}
 
@@ -1096,6 +1118,12 @@ import { imageFilesFromTransfer, fileToDataUri } from '$lib/localImage';
 				<div class="media-downgrade-note" role="note"
 					title="This pipe has no media in the locked kind — deploy sends the other kind (or text) instead. Add media of the locked kind or switch the mode.">
 					<span class="media-downgrade-mark" aria-hidden="true">·</span> {mediaState(pipe).locked === 'text' ? `Text locked → ships as ${mediaState(pipe).effMode === 'keyframes' ? 'keyframes' : 'reference'} (this model has no text mode)` : `${mediaState(pipe).locked === 'keyframes' ? 'Keyframes' : 'Subjects'} locked but empty here → ships as ${mediaState(pipe).effMode === 'text' ? 'text-only' : mediaState(pipe).effMode === 'keyframes' ? 'keyframes' : 'reference'}`}
+				</div>
+			{/if}
+			{#if mediaState(pipe).exclusiveBothFilled}
+				<div class="media-downgrade-note media-exclusive-note" role="note"
+					title="Both media rows are filled, but this exclusive model ships only the locked kind. The other kind's media is kept on the pipe but not sent. Switch the mode or clear one row.">
+					<span class="media-downgrade-mark" aria-hidden="true">·</span> {mediaState(pipe).locked === 'keyframes' ? 'Keyframes' : 'Subjects'} + the other kind are both filled, but this model ships only the locked kind — the rest is kept locally, not sent
 				</div>
 			{/if}
 			{#if mediaState(pipe).showToggle}
