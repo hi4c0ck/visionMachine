@@ -313,7 +313,7 @@ pub fn process_master_wav(
     if !any_stage {
         return Ok(()); // nothing to do; leave the WAV exactly as ffmpeg wrote it.
     }
-    let wav = read_wav(path)?;    let wav = read_wav(path)?;
+    let wav = read_wav(path)?;
     let sr = wav.sample_rate as f32;
     let ch = wav.channels as usize;
     let frames = wav.data.len() / ch.max(1);

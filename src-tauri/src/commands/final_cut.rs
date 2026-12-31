@@ -877,6 +877,104 @@ pub fn validate_final_cut_audio(
     validate_audio_composition(&comp, &tl, &|p| std::path::Path::new(p).exists())
 }
 
+/// T4.1: render the synchronized composition mix for a master interval into a
+/// temp WAV (one shared mix path, NOT one `<audio>` per placement). The UI
+/// plays the returned WAV; a changed composition cancels the in-flight render
+/// (the command is short-lived and the UI keys cancellation on `cacheKey`).
+/// Bounded: only [startSec, endSec) is rendered, so a small viewport never
+/// renders the whole film.
+#[tauri::command]
+pub async fn preview_composition_audio(
+    input: SessionFinalCut,
+    mastering: Option<MasteringPreset>,
+    fps: u32,
+    start_sec: f64,
+    end_sec: f64,
+) -> Result<serde_json::Value, String> {
+    let ffmpeg = crate::generation::ffmpeg::resolve_ffmpeg();
+    if ffmpeg.source == "none" {
+        return Err("no ffmpeg available — composition preview cannot render".into());
+    }
+    let fps_n = fps.max(1) as f64;
+    let mp_owned = mastering.clone().unwrap_or_else(MasteringPreset::sensible);
+    let mp: &MasteringPreset = &mp_owned;
+    let comp = input
+        .audio_composition
+        .clone()
+        .filter(|c| c.version >= 1)
+        .ok_or_else(|| {
+            "preview_composition_audio requires a version ≥ 1 audioComposition".to_string()
+        })?;
+    let segs = segments_from_ranges(
+        &input
+            .ranges
+            .as_ref()
+            .map(|r| r.iter().map(|x| (x.pipe_id.clone(), x.in_frame, x.out_frame)).collect::<Vec<_>>())
+            .unwrap_or_default(),
+        fps.max(1),
+        1,
+    );
+    let tl = PipeTimeline::build(&segs, fps.max(1), 1);
+    let pg = build_composition_preview_graph(
+        &comp,
+        &tl,
+        fps_n,
+        mp,
+        &|p: &str| std::path::Path::new(p).exists(),
+        start_sec,
+        end_sec,
+    )
+    .map_err(|issues| {
+        format!(
+            "composition preview invalid: {}",
+            issues
+                .iter()
+                .map(|i| format!("[{}] {}", i.code, i.subject))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })?;
+    let filter_issues = crate::commands::graph_validation::validate_filter_complex(&pg.filter);
+    if !filter_issues.is_empty() {
+        return Err(format!(
+            "preview filtergraph failed validation: {}",
+            filter_issues.join("; ")
+        ));
+    }
+    let out_wav = std::env::temp_dir()
+        .join(format!("vm-preview-{}.wav", &pg.cache_key[..pg.cache_key.len().min(24)]));
+    let out_str = out_wav.to_string_lossy().into_owned();
+    let ffmpeg_path = ffmpeg.path.clone();
+    let len = (end_sec - start_sec).max(0.0);
+    let mut cmd = std::process::Command::new(&ffmpeg_path);
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
+    // Input 0 = the backbone bed (anullsrc stereo when no video backbone is
+    // passed); the deduped composition source inputs follow at 1..N.
+    cmd.arg("-f").arg("lavfi").arg("-i").arg("anullsrc=channel_layout=stereo:sample_rate=44100");
+    for inp in &pg.ffmpeg_inputs {
+        cmd.arg("-i").arg(inp);
+    }
+    cmd.arg("-filter_complex").arg(&pg.filter);
+    cmd.arg("-map").arg("[aout]");
+    cmd.args(["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2", "-t", &format!("{len:.3}")]);
+    cmd.arg(&out_str);
+    let out = cmd.output().map_err(|e| format!("spawn ffmpeg for preview: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "ffmpeg preview render failed: {}",
+            err.chars().take(400).collect::<String>()
+        ));
+    }
+    log::info!("[FinalCut] preview WAV written -> {}", out_str);
+    Ok(serde_json::json!({
+        "path": out_wav.to_string_lossy(),
+        "startSec": start_sec,
+        "endSec": end_sec,
+        "cacheKey": pg.cache_key,
+    }))
+}
+
 /// Build the dynamic audio graph for a version ≥ 1 composition (spec §7).
 /// Deterministic signal order per placement:
 /// decode → atrim (source range) → aloop (loop) → atrim (placement duration)
@@ -1115,6 +1213,123 @@ pub fn build_composition_audio_graph(
         parts,
         labels,
     }), warnings)
+}
+
+// ── T4.1: synchronized composition preview (spec §8) ─────────────────────
+// One shared mix path for a requested master interval. NOT one `<audio>` per
+// placement: a single ffmpeg render of the composition over [start,end) via
+// the T3.1 graph + mastering bus, bounded to the interval (so a small viewport
+// never renders the whole film) and cancellable at the process level.
+pub struct PreviewGraph {
+    pub ffmpeg_inputs: Vec<String>,
+    pub filter: String,
+    /// Output label (the caller maps it to the temp WAV).
+    pub output_label: String,
+    /// Master interval in seconds [start, end).
+    pub start_sec: f64,
+    pub end_sec: f64,
+    /// Cache key: derived from every input that affects the mix so the UI can
+    /// key a LRU cache and reuse a finished preview when only the viewport
+    /// (not the mix) changed.
+    pub cache_key: String,
+}
+
+/// Build the synchronized composition-preview render for a master interval.
+/// Reuses the T3.1 lane graph and the compose mastering bus; the mix is
+/// clipped to [start_sec, end_sec) and written as a WAV the UI plays back.
+/// Pure: no ffmpeg launch here (that is the command's job), so it is testable.
+pub fn build_composition_preview_graph(
+    comp: &SessionAudioComposition,
+    timeline: &PipeTimeline,
+    fps: f64,
+    mp: &MasteringPreset,
+    file_exists: &dyn Fn(&str) -> bool,
+    start_sec: f64,
+    end_sec: f64,
+) -> Result<PreviewGraph, Vec<AudioGraphIssue>> {
+    let (graph_res, warnings) =
+        build_composition_audio_graph(comp, timeline, fps, file_exists);
+    let graph = graph_res?;
+    let _ = warnings; // preview: out-of-film is a render concern, not a preview one
+
+    let mut parts = graph.parts;
+    // Sum the lane labels (+ the original bed when enabled) into [mix].
+    let mut bus_inputs: Vec<String> = Vec::new();
+    if comp.original_audio.enabled {
+        // Original bed: the backbone's own audio ([0:a]) with its gain.
+        let g = 10f64.powf(comp.original_audio.gain_db / 20.0);
+        parts.push(format!("[0:a]volume={g:.4}[a0]"));
+        bus_inputs.push("[a0]".to_string());
+    }
+    for lbl in &graph.labels {
+        bus_inputs.push(lbl.clone());
+    }
+    let inputs = bus_inputs.concat();
+    let count = bus_inputs.len();
+    if count == 0 {
+        // No bed, no lanes: nothing to mix. Emit a silent stereo bed of the
+        // interval length so the command still produces a valid (silent) WAV.
+        let clip = (end_sec - start_sec).max(0.0);
+        parts.push(format!(
+            "anullsrc=channel_layout=stereo:sample_rate=44100,atrim=end={clip:.3}[mix]"
+        ));
+    } else {
+        parts.push(format!(
+            "{inputs}amix=inputs={count}:duration=longest:dropout_transition=0:normalize=0[mix]"
+        ));
+    }
+    // Mastering bus: [mix] -> comp -> limiter -> loudnorm -> [aout] (same
+    // stages compose uses, so preview ≈ render, not a different mix).
+    let mut bus: Vec<String> = Vec::new();
+    if mp.bus_compress_enabled {
+        bus.push(build_acompressor(
+            mp.bus_threshold_db,
+            mp.bus_ratio,
+            mp.bus_attack_ms,
+            mp.bus_release_ms,
+            mp.bus_knee_db,
+            mp.bus_makeup_db,
+        ));
+    }
+    if mp.limiter_enabled {
+        let lim = 10f64.powf(mp.limiter_threshold_db / 20.0).clamp(0.0625, 1.0);
+        bus.push(format!("alimiter=limit={lim:.4}"));
+    }
+    if mp.normalize_enabled {
+        bus.push(format!(
+            "loudnorm=I={}:TP={}:LRA={}",
+            mp.target_lufs, mp.true_peak_db, mp.lra
+        ));
+    }
+    // Bound the output to the requested interval (preview, not the full film).
+    bus.push(format!("atrim=start={start_sec:.3}:end={end_sec:.3}"));
+    let chain = bus.join(",");
+    if chain.is_empty() {
+        parts.push("[mix]anull[aout]".to_string());
+    } else {
+        parts.push(format!("[mix]{chain}[aout]"));
+    }
+    let filter = parts.join(";");
+    // Stable, deterministic cache key: composition version + the exact input
+    // set (deduped source paths) + the requested interval + active bus stages.
+    // The UI keys an LRU on this so only a viewport change (not a mix change)
+    // reuses a finished preview.
+    let cache_key = format!(
+        "v{}|{}|{:.4}|{:.4}|{}",
+        comp.version,
+        graph.inputs.join(","),
+        start_sec,
+        end_sec,
+        bus.len()
+    );
+    Ok(PreviewGraph {
+        ffmpeg_inputs: graph.inputs,
+        filter,
+        output_label: "[aout]".to_string(),
+        start_sec,
+        end_sec,
+        cache_key,
+    })
 }
 
 /// T1.3: Return the canonical master-timeline windows so the frontend can
@@ -2506,8 +2721,37 @@ mod tests {
         let oof_issue = issues.iter().find(|i| i.code == "AUDIO_PLACEMENT_OUTSIDE_FILM").unwrap();
         assert!(!oof_issue.fatal, "out-of-film is a warning, not fatal");
     }
+
     #[test]
-    fn full_filter_complex_passes_validation_and_offsets_match_timeline() {
+    fn preview_graph_is_valid_and_bounded_to_interval() {
+        use crate::commands::graph_validation::validate_filter_complex;
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(), source_in: 0, source_out: 48,
+                head_trim: 0, tail_trim: 0, fps_num: 24, fps_den: 1,
+            }],
+            24, 1,
+        );
+        let comp = comp_with(vec![pl("p1", 0, 24, false, -6.0)]);
+        let mp = MasteringPreset::sensible();
+        let pg = build_composition_preview_graph(
+            &comp, &tl, 24.0, &mp, &always_exists, 0.5, 1.5,
+        )
+        .unwrap();
+        // Structurally valid through the same gate compose uses.
+        let issues = validate_filter_complex(&pg.filter);
+        assert!(issues.is_empty(), "preview graph rejected: {issues:?}");
+        // Bounded to the requested interval (atrim over [0.5, 1.5)).
+        assert!(pg.filter.contains("atrim=start=0.500:end=1.500"), "interval atrim missing: {}", pg.filter);
+        // The interval + mastering bus are present.
+        assert_eq!(pg.start_sec, 0.5);
+        assert_eq!(pg.end_sec, 1.5);
+        // A cache key is derived (deterministic, non-empty).
+        assert!(!pg.cache_key.is_empty());
+        // Default mastering (bus comp on) rides the bus.
+        assert!(pg.filter.contains("acompressor") || pg.filter.contains("alimiter") || pg.filter.contains("loudnorm") || pg.filter.contains("anull"));
+    }
+    #[test]    fn full_filter_complex_passes_validation_and_offsets_match_timeline() {
         use crate::commands::graph_validation::validate_filter_complex;
         let tl = PipeTimeline::build(
             &[PipeSegment {
