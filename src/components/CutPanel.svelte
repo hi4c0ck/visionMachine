@@ -19,8 +19,13 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		migrateLegacyToComposition,
 		importTrack,
 		laneSource,
+		partitionIssues,
+		issueLine,
+		hasBlockingIssue,
 		type CompPipe,
 	} from '$lib/cutComposition';
+	import { APP_CONSTANTS } from '$constants';
+	const S = APP_CONSTANTS.strings;
 	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { invoke } from '@tauri-apps/api/core';
 	import { toMediaUrl } from '$lib/mediaUrl';
@@ -388,6 +393,91 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 			void invoke('save_final_cut', { input: { session_id: sid, cut: sidecar } });
 		}, 250);
 	}
+
+	// ── T5.2 pre-compose validation gate (contract §7/§9) ──────────────────
+	// The authoritative `validate_final_cut_audio` command builds the canonical
+	// timeline + runs the structured graph check. We run it on the LIVE editor
+	// sidecar (debounced, after a short settle so a lane-arrange drag doesn't
+	// thrash the check) and classify the result: a FATAL issue blocks the
+	// compose button (shown with its reason); warnings are listed but never
+	// block. This catches a broken composition BEFORE the ffmpeg graph runs —
+	// the FE half of the "transition is complete" guarantee the owner asked
+	// for (not "the migrator function exists", but "the gate actually runs").
+	let audioIssues = $state<AudioGraphIssue[]>([]);
+	let validating = $state(false);
+	let validateSeq = 0;
+	let validateTimer: ReturnType<typeof setTimeout> | undefined;
+	function scheduleValidation() {
+		if (validateTimer) clearTimeout(validateTimer);
+		validateTimer = setTimeout(() => void runValidation(), 300);
+	}
+	async function runValidation() {
+		const sid = session?.id;
+		if (!sid) return;
+		const sidecar = buildCut();
+		const seq = ++validateSeq;
+		validating = true;
+		try {
+			const issues = await invoke<AudioGraphIssue[]>('validate_final_cut_audio', {
+				cut: sidecar,
+				fps,
+			});
+			// A later edit re-validated while this was in flight: drop the stale
+			// result (the sequence guard), only apply the latest.
+			if (seq === validateSeq && sid === session?.id) {
+				audioIssues = Array.isArray(issues) ? issues : [];
+			}
+		} catch (e) {
+			// A validator transport error (no backend / IPC down in browser dev)
+			// must NOT block compose with a false fatal — surface it as advisory
+			// state, never as a blocking error. The compose path re-validates.
+			if (seq === validateSeq && sid === session?.id) {
+				audioIssues = [{ code: 'VALIDATE_UNAVAILABLE', fatal: false, subject: '', detail: String(e).slice(0, 140) }];
+			}
+		} finally {
+			if (seq === validateSeq) validating = false;
+		}
+	}
+	$effect(() => {
+		// Re-validate when the composition document (its reference) or the
+		// timeline source of truth (ranges) changes.
+		const _deps = [composition, ranges, session?.id];
+		scheduleValidation();
+	});
+	const blocking = $derived(partitionIssues(audioIssues).blocking);
+	const warnings = $derived(partitionIssues(audioIssues).warnings);
+	// The compose gate: block on ANY fatal issue, allow (with a warning
+	// count) when only advisory issues remain.
+	const composeBlocked = $derived(blocking.length > 0);
+	async function onComposeFinal() {
+		if (!onComposeCut || composeBlocked) return;
+		// Re-run the authoritative check one last time on the CURRENT sidecar
+		// (the debounced background result may be a half-tick stale) so the
+		// gate decision is made against exactly what we're about to compose.
+		const sidecar = buildCut();
+		let gate: AudioGraphIssue[] = [];
+		try {
+			gate = (await invoke<AudioGraphIssue[]>('validate_final_cut_audio', { cut: sidecar, fps })) ?? [];
+		} catch (e) {
+			// Transport error on the final gate: do NOT silently proceed — surface
+			// it and let the owner decide (an unvalidated compose of a fresh
+			// composition is the silent-failure class this whole arc exists to
+			// kill). The compose is refused until the validator is reachable.
+			const msg = String(e).slice(0, 160);
+			console.error('[CutPanel] validate gate unreachable, compose refused:', msg);
+			audioIssues = [{ code: 'VALIDATE_UNAVAILABLE', fatal: true, subject: '', detail: msg }];
+			return;
+		}
+		const { blocking: bl } = partitionIssues(gate);
+		if (bl.length > 0) {
+			// Blocked: refresh the panel list so the reason is visible on the row.
+			audioIssues = gate;
+			return;
+		}
+		// Warnings only (or clean): proceed. The backend re-validates anyway.
+		void onComposeCut(sidecar, buildPreset());
+	}
+
 	async function loadCut() {
 		const id = session?.id;
 		if (!id) return;
@@ -478,11 +568,38 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		</span>
 		<span style="flex:1"></span>
 		{#if onComposeCut}
-			<button class="cut-compose" onclick={() => onComposeCut(buildCut(), buildPreset())}>Compose final</button>
+			{#if composeBlocked}
+				<button class="cut-compose" disabled title={S.cutValidateBlocking}>Compose final</button>
+			{:else}
+				<button class="cut-compose" onclick={onComposeFinal}>Compose final</button>
+			{/if}
 		{:else if onCompose}
 			<button class="cut-compose" onclick={onCompose}>Compose final</button>
 		{/if}
 	</div>
+
+	<!-- T5.2 pre-compose gate (contract §7/§9): the live validation state. A
+	     blocking fatal issue is shown in full (one line each) so the owner sees
+	     the reason to fix; warnings are a count; clean is a quiet check. This is
+	     the FE proof the migration is real — the gate actually runs. -->
+	{#if onComposeCut && (blocking.length > 0 || warnings.length > 0 || validating || !audioIssues.length)}
+		<div class="cut-validate" role="status">
+			{#if blocking.length > 0}
+				<span class="cut-validate-ico" title={S.cutValidateBlocking}>✖</span>
+				<span class="cut-validate-head">{S.cutValidateBlocking} ({blocking.length})</span>
+				<ul class="cut-validate-list">
+					{#each blocking as i} <li>{issueLine(i)}</li> {/each}
+				</ul>
+			{:else if validating}
+				<span class="cut-validate-ico">…</span><span>{S.cutValidateClean}…</span>
+			{:else if warnings.length > 0}
+				<span class="cut-validate-ico" title={S.cutValidateWarnings}>⚠</span>
+				<span>{S.cutValidateWarnings} ({warnings.length})</span>
+			{:else}
+				<span class="cut-validate-ico">✓</span><span>{S.cutValidateClean}</span>
+			{/if}
+		</div>
+	{/if}
 
 	{#if rows.length === 0}
 		<p class="cut-empty">No pipes in this session yet.</p>
@@ -594,6 +711,27 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		cursor: pointer;
 	}
 	.cut-compose:hover { background: var(--bg-tertiary); }
+	.cut-compose:disabled { opacity: .5; cursor: not-allowed; }
 	.cut-empty { color: var(--text-muted); font-size: 12px; padding: 12px 2px; }
+	/* T5.2 pre-compose gate: a quiet status row under the head. A fatal issue
+	   lists each line; warnings are a count; clean is a check. Colour comes
+	   from the theme tokens so it stays theme-correct. */
+	.cut-validate {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		padding: 8px 14px 0;
+		font-size: 10.5px;
+		color: var(--text-muted);
+	}
+	.cut-validate .cut-validate-ico { font-weight: 700; }
+	.cut-validate-head { font-weight: 600; color: var(--danger-color, #ff6b6b); }
+	.cut-validate-list {
+		margin: 2px 0 0;
+		padding-left: 20px;
+		list-style: disc;
+		color: var(--danger-color, #ff6b6b);
+	}
+	.cut-validate-list li { font-family: var(--font-mono, monospace); font-size: 10px; }
 	
 </style>

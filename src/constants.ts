@@ -260,6 +260,11 @@ const APP_CONSTANTS = {
     // CutSpine edge grips
     spineInEdge: 'IN edge',
     spineOutEdge: 'OUT edge',
+    // T5.2: pre-compose audio-composition validation gate (contract §7/§9).
+    cutValidateBlocking: 'Audio composition has blocking errors — fix before composing',
+    cutValidateWarnings: 'Audio composition has warnings',
+    cutValidateClean: 'Audio composition is renderable',
+    cutComposeBlocked: 'Compose blocked by the audio-composition validation gate',
   },
   
   themes: [

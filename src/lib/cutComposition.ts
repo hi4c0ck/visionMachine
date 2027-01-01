@@ -953,3 +953,42 @@ export function importTrack(
 	return { comp: placementsNext, laneId: lane.id };
 }
 
+// ── Pre-compose validation gate (contract §7/§9) ─────────────────────────────
+// The BE `validate_final_cut_audio` command is the authoritative check (it
+// builds the canonical timeline and runs the structured graph validation,
+// mirroring `validate_audio_composition`). These pure helpers classify the
+// returned issues so the Cut panel can gate the compose button BEFORE the
+// ffmpeg graph runs: a single fatal issue blocks compose; warnings are
+// shown but do not block. They are the FE half of the gate — no IO.
+
+import type { AudioGraphIssue } from '$types';
+
+/** Partition the validator's issues into blocking (fatal) and advisory
+ *  (non-fatal) sets. A fatal issue = the render MUST NOT start; a warning =
+ *  the placement is kept and the in-range portion renders. Empty fatal set =
+ *  the composition is renderable. */
+export function partitionIssues(
+	issues: readonly AudioGraphIssue[],
+): { blocking: AudioGraphIssue[]; warnings: AudioGraphIssue[] } {
+	const blocking: AudioGraphIssue[] = [];
+	const warnings: AudioGraphIssue[] = [];
+	for (const i of issues) {
+		(i.fatal ? blocking : warnings).push(i);
+	}
+	return { blocking, warnings };
+}
+
+/** A short, stable label for an issue so the panel can list it without
+ *  dumping the full detail string. `subject` names the offending placement/
+ *  source/lane; the `code` is the machine-readable class. */
+export function issueLine(i: AudioGraphIssue): string {
+	const where = i.subject.trim() ? `(${i.subject}) ` : '';
+	return `${i.code} ${where}${i.detail}`.trim();
+}
+
+/** True when the validator returned at least one FATAL issue — the compose
+ *  must be blocked. Warnings alone never block. */
+export function hasBlockingIssue(issues: readonly AudioGraphIssue[]): boolean {
+	return issues.some((i) => i.fatal);
+}
+

@@ -29,6 +29,9 @@ import {
 	compositionToTracks,
 	lanePlacements,
 	laneSource,
+	partitionIssues,
+	issueLine,
+	hasBlockingIssue,
 } from '../../src/lib/cutComposition';
 import type {
 	CompPipe,
@@ -598,3 +601,31 @@ describe('compositionToTracks (the read-only projection CutSound renders)', () =
 function ctx() {
 	return { pipes: P24, ranges: R24, fps: FPS, totalFrames: 84 };
 }
+
+// ── Pre-compose gate helpers (contract §7/§9) ──────────────────────────────
+
+describe('partitionIssues / issueLine / hasBlockingIssue', () => {
+	it('splits fatal from warning', () => {
+		const { blocking, warnings } = partitionIssues([
+			{ code: 'A', fatal: true, subject: 'p1', detail: 'x' },
+			{ code: 'B', fatal: false, subject: 'p2', detail: 'y' },
+			{ code: 'C', fatal: true, subject: '', detail: 'z' },
+		]);
+		expect(blocking).toHaveLength(2);
+		expect(warnings).toHaveLength(1);
+		expect(blocking.map((i) => i.code)).toEqual(['A', 'C']);
+	});
+
+	it('issueLine renders the code + subject + detail, no stray spaces', () => {
+		const l = issueLine({ code: 'AUDIO_LANE_MISSING', fatal: true, subject: 'ln-1', detail: 'dangling' });
+		expect(l).toBe('AUDIO_LANE_MISSING (ln-1) dangling');
+		// No subject → no parens.
+		expect(issueLine({ code: 'X', fatal: false, subject: '', detail: 'detail' })).toBe('X detail');
+	});
+
+	it('hasBlockingIssue is true only when a fatal is present', () => {
+		expect(hasBlockingIssue([])).toBe(false);
+		expect(hasBlockingIssue([{ code: 'w', fatal: false, subject: '', detail: '' }])).toBe(false);
+		expect(hasBlockingIssue([{ code: 'f', fatal: true, subject: '', detail: '' }])).toBe(true);
+	});
+});
