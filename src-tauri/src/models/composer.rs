@@ -592,6 +592,18 @@ pub struct ComposerConfig {
     pub pipes: Vec<Pipe>,
     #[serde(default = "default_fps")]
     pub fps: u32,
+    /// T5.4.1a §3: the CANONICAL exact project fps as a rational `fps_num /
+    /// fps_den` pair (e.g. 30000/1001 = 29.97, 24000/1001 = 23.976). This is
+    /// the authority for the CUT time math when present. Additive: absent on
+    /// legacy blobs (read as `fps/1`); `skip_serializing_if` keeps legacy
+    /// documents byte-identical on save (no destructive rewrite, no new keys
+    /// added to an unset pair). `Composer.fps` above stays the legacy integer
+    /// representation for compatibility (the generation engine + the pre-T5.2
+    /// loop) — never the source of exact time math when this pair is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps_num: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps_den: Option<u32>,
     #[serde(default = "default_resolution")]
     pub resolution: String,
     #[serde(default = "default_orientation")]
@@ -658,6 +670,20 @@ pub fn default_crop_mode() -> String {
 }
 
 impl ComposerConfig {
+    /// T5.4.1a §3: the CANONICAL exact project fps as a `(num, den)` rational
+    /// pair for the CUT time math. A valid stored pair (num > 0, den >= 1) wins;
+    /// `den == 0` is normalized to 1. Absent/legacy blobs return `fps/1` — the
+    /// documented fallback that keeps every existing session opening unchanged
+    /// and reading its integer fps exactly as before.
+    pub fn effective_fps_pair(&self) -> (u32, u32) {
+        let legacy = self.fps.max(1);
+        match (self.fps_num, self.fps_den) {
+            (Some(n), Some(d)) if n > 0 => (n, if d == 0 { 1 } else { d }),
+            (Some(n), None) if n > 0 => (n, 1),
+            _ => (legacy, 1),
+        }
+    }
+
     /// A new composer for a session. Invariant: `id` equals `session_id` —
     /// the frontend session-io treats the composer's `id` as the session
     /// identifier, so a random UUID here would orphan the session's
@@ -681,6 +707,8 @@ impl ComposerConfig {
             total_generated_frames: 0,
             session_video_path: None,
             session_video_overlap: None,
+            fps_num: None,
+            fps_den: None,
             created_at: Some(now),
             updated_at: Some(now),
         }

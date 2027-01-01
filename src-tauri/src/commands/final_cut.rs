@@ -15,6 +15,7 @@
 use std::path::Path;
 
 use crate::commands::pipeline_timeline::{segments_from_ranges, PipeTimeline, Window};
+use crate::project_timebase::ProjectTimebase;
 use crate::AppState;
 use crate::generation::ffmpeg::{resolve_ffmpeg, FfmpegAvailability};
 use crate::generation::resolve_ffprobe;
@@ -969,7 +970,6 @@ pub async fn preview_composition_audio(
     if ffmpeg.source == "none" {
         return Err("no ffmpeg available — composition preview cannot render".into());
     }
-    let fps_n = fps.max(1) as f64;
     let mp_owned = mastering.clone().unwrap_or_else(MasteringPreset::sensible);
     let mp: &MasteringPreset = &mp_owned;
     let comp = input
@@ -992,7 +992,6 @@ pub async fn preview_composition_audio(
     let pg = build_composition_preview_graph(
         &comp,
         &tl,
-        fps_n,
         mp,
         &|p: &str| std::path::Path::new(p).exists(),
         start_sec,
@@ -1077,7 +1076,6 @@ pub async fn preview_composition_audio(
 pub fn build_composition_audio_graph(
     comp: &SessionAudioComposition,
     timeline: &PipeTimeline,
-    fps: f64,
     file_exists: &dyn Fn(&str) -> bool,
     // P4: the lane id that is the sidechain CONTROL stem. When given, that
     // lane is routed to a separate `[stemout]` (normalized mono 44100) and
@@ -1085,6 +1083,13 @@ pub fn build_composition_audio_graph(
     // feeds the DSP post-pass. `None` = no stem routing (legacy mix path).
     stem_lane_id: Option<&str>,
 ) -> (Result<CompositionAudioGraph, Vec<AudioGraphIssue>>, Vec<AudioGraphIssue>) {
+    // T5.4.1a C1: the placement -> master-time boundary math is derived from
+    // the timeline's RATIONAL session fps through the shared ProjectTimebase,
+    // NOT from a float fps. The old `fps: f64` parameter existed only to
+    // feed the now-removed float drift sites (`duration_frames as f64 / fps`,
+    // `start_frame as f64 / fps * 1000`); removing it makes it impossible to
+    // reintroduce a float time source for the graph.
+    let tb = ProjectTimebase::from_session_fps(timeline.session_fps_num, timeline.session_fps_den);
     let mut issues: Vec<AudioGraphIssue> = Vec::new();
     let mut warnings: Vec<AudioGraphIssue> = Vec::new();
     let fatal = |code: &'static str, subject: &str, detail: &str, w: &mut Vec<AudioGraphIssue>| {
@@ -1267,15 +1272,31 @@ pub fn build_composition_audio_graph(
                 c.push_str("aloop=loop=-1:");
             }
             // 3) authoritative placement duration (never the file's).
+            // T5.4.1a C1: the master-seconds span is the EXACT rational value
+            // `(duration_frames * fps_den) / fps_num`, computed in integer math
+            // through the shared ProjectTimebase and shown only at the
+            // documented 4-decimal ffmpeg filter-text boundary. This is the
+            // S(end)-S(start) span with no per-frame rounded constant ever
+            // accumulated. Byte-identical to the legacy
+            // `duration_frames as f64 / fps` for every integer fps (fps_den == 1
+            // makes the rational span exact); exact where float was imprecise
+            // (fractional fps).
+            let dsec_num = i128::from(p.duration_frames) * i128::from(tb.fps_den);
+            let dsec_den = i128::from(tb.fps_num);
+            let dsec = if dsec_den == 0 { 0.0 } else { dsec_num as f64 / dsec_den as f64 };
             if p.duration_frames > 0 {
-                let dsec = p.duration_frames as f64 / fps;
                 c.push_str(&format!("atrim=end={dsec:.4},"));
             }
             // 4) master offset (single-value adelay = mono source assumption;
             //    the app's voice/original sources are 22050 Hz mono).
-            let start_sec = p.start_frame as f64 / fps;
-            if start_sec > 0.0 {
-                let ms = (start_sec * 1000.0) as u32;
+            // T5.4.1a C1: `adelay` is wall-clock MILLISECONDS — the exact value
+            // is `roundHalfUp(F * fps_den * 1000 / fps_num)` from the ABSOLUTE
+            // start frame (the one documented round-half-up policy). This
+            // replaces the old `(F / fps) * 1000.0` float-then-`as u32` cast,
+            // so a sub-frame start rounds half-up instead of truncating, and no
+            // intermediate float sample/millisecond round-trip adds error.
+            let ms = tb.frame_to_delay_ms(i128::from(p.start_frame)).unwrap_or(0);
+            if ms > 0 {
                 c.push_str(&format!("adelay={ms},"));
             }
             // 5) fades (measured from the clip start, legacy parity).
@@ -1283,7 +1304,7 @@ pub fn build_composition_audio_graph(
                 c.push_str(&format!("afade=t=in:st=0:d={:.4},", p.fade_in_sec));
             }
             if p.fade_out_sec > 0.0 && p.duration_frames > 0 {
-                let st = (p.duration_frames as f64 / fps - p.fade_out_sec).max(0.0);
+                let st = (dsec - p.fade_out_sec).max(0.0);
                 c.push_str(&format!("afade=t=out:st={st:.4}:d={:.4},", p.fade_out_sec));
             }
             // 6) placement + lane gain (dB → LINEAR; volume= is linear).
@@ -1365,14 +1386,16 @@ pub struct PreviewGraph {
 pub fn build_composition_preview_graph(
     comp: &SessionAudioComposition,
     timeline: &PipeTimeline,
-    fps: f64,
     mp: &MasteringPreset,
     file_exists: &dyn Fn(&str) -> bool,
     start_sec: f64,
     end_sec: f64,
 ) -> Result<PreviewGraph, Vec<AudioGraphIssue>> {
+    // T5.4.1a C1: mix time boundaries derive from `timeline`'s rational fps
+    // (via ProjectTimebase inside build_composition_audio_graph); the old
+    // float `fps` argument had no other job and is gone.
     let (graph_res, warnings) =
-        build_composition_audio_graph(comp, timeline, fps, file_exists, None);
+        build_composition_audio_graph(comp, timeline, file_exists, None);
     let graph = graph_res?;
     let _ = warnings; // preview: out-of-film is a render concern, not a preview one
 
@@ -1486,13 +1509,24 @@ pub fn get_pipe_timeline(
     // No crossfade cuts: the audio master follows the actual video backbone
     // (sequential concat), so placements stay in sync with the picture.
     let tl = PipeTimeline::build(&segs, fps_n, 1);
+    // T5.4.1a C2: the window startFrame is the EXACT Project-frame boundary —
+    // the rational window start (master seconds) mapped through the shared
+    // ProjectTimebase with the single round-half-up policy, all in integer
+    // math. This replaces the old `w.start.to_f64() * fps_n as f64` f64 drift
+    // point. Byte-identical for integer fps; exact where float would round a
+    // half-frame boundary. (A fractional session fps, when present, is
+    // handled by the same exact path — no f64 conversion ever happens.)
+    let tb = ProjectTimebase::from_session_fps(tl.session_fps_num, tl.session_fps_den);
     let windows: Vec<serde_json::Value> = tl
         .windows()
         .iter()
         .map(|w| {
+            let start_frame = tb
+                .frame_from_seconds_rational(w.start.num, w.start.den)
+                .unwrap_or(0) as u32;
             serde_json::json!({
                 "pipeId": w.pipe_id,
-                "startFrame": (w.start.to_f64() * fps_n as f64).round() as u32,
+                "startFrame": start_frame,
                 "lenFrames": w.effective_frames,
                 "startSec": w.start.to_f64(),
                 "lenSec": w.end.sub(w.start).to_f64(),
@@ -1530,7 +1564,7 @@ pub async fn compose_final_cut(
     // released before ffmpeg). The composer's fps (default 24 on legacy blobs)
     // drives every frame↔second conversion below — hardcoding 24 here is the
     // "lane placements drift on a 30fps project" bug the owner flagged.
-    let (session_name, media_root, composer_fps, composer_fps_u32) = {
+    let (session_name, media_root, composer_fps, fps_num, fps_den) = {
         let db = &state.db.lock().await;
         let composer = db
             .get_composer(&input.session_id)
@@ -1540,7 +1574,13 @@ pub async fn compose_final_cut(
             .await
             .filter(|r| !r.trim().is_empty());
         let f = composer.fps.max(1);
-        (composer.name, root, f as f64, f)
+        // T5.4.1a §3: the CANONICAL exact project fps. A stored rational pair
+        // (e.g. 30000/1001) wins; a legacy session without it reads as
+        // `fps/1`. This pair is the authority for the CUT timeline (below),
+        // while the legacy integer `composer_fps` (f64) still drives the
+        // pre-T5.2 `tracks[]` legacy loop for byte-compatibility.
+        let (num, den) = composer.effective_fps_pair();
+        (composer.name, root, f as f64, num, den)
     };
     let session_root = match media_root {
         Some(r) => Path::new(&r).join(&session_name),
@@ -1606,8 +1646,10 @@ pub async fn compose_final_cut(
         let timeline = if cut_ranges.is_empty() {
             None
         } else {
-            let segs = segments_from_ranges(&cut_ranges, composer_fps_u32, 1);
-            Some(PipeTimeline::build(&segs, composer_fps_u32, 1))
+            // T5.4.1a §3: build the canonical timeline at the session's exact
+            // rational fps (`fps_num / fps_den`, legacy = `fps/1`), not a float.
+            let segs = segments_from_ranges(&cut_ranges, fps_num, fps_den);
+            Some(PipeTimeline::build(&segs, fps_num, fps_den))
         };
         let pipe_wins: Vec<(String, f64, f64)> = timeline
             .as_ref()
@@ -1714,7 +1756,6 @@ pub async fn compose_final_cut(
                     let (graph, warnings) = build_composition_audio_graph(
                         c,
                         tl,
-                        composer_fps,
                         &|p: &str| std::path::Path::new(p).exists(),
                         stem_lane,
                     );
@@ -2867,7 +2908,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, warnings) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
+        let (graph, warnings) = build_composition_audio_graph(&comp, &tl, &always_exists, None);
         let g = graph.unwrap();
         // start=24 dur=24 → end=48 = film end, so no out-of-film warning.
         assert!(warnings.is_empty());
@@ -2891,7 +2932,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, &always_exists, None);
         let g = graph.unwrap();
         // aloop before the duration atrim (T0.3 truncation rule).
         let part = g.parts.iter().find(|p| p.contains("aloop")).unwrap();
@@ -2910,7 +2951,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, &always_exists, None);
         let g = graph.unwrap();
         // Two placement labels + one amix part + the lane label.
         assert_eq!(g.labels.len(), 1);
@@ -2930,7 +2971,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, &always_exists, None);
         let errs = graph.unwrap_err();
         assert!(errs.iter().any(|e| e.code == "AUDIO_LANE_MISSING"));
         assert!(errs.iter().all(|e| e.fatal));
@@ -2949,7 +2990,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, &always_exists, None);
         let errs = graph.unwrap_err();
         assert!(errs.iter().any(|e| e.code == "AUDIO_PLACEMENT_INVALID_RANGE"));
     }
@@ -2965,7 +3006,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, warnings) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
+        let (graph, warnings) = build_composition_audio_graph(&comp, &tl, &always_exists, None);
         assert!(graph.is_ok(), "out-of-film is a warning, not a fatal error");
         assert!(warnings.iter().any(|w| w.code == "AUDIO_PLACEMENT_OUTSIDE_FILM"));
         assert!(warnings.iter().all(|w| !w.fatal));
@@ -2984,7 +3025,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, &always_exists, None);
         let errs = graph.unwrap_err();
         assert!(errs.iter().any(|e| e.code == "AUDIO_SOURCE_MISSING"));
     }
@@ -3000,7 +3041,7 @@ mod tests {
             }],
             24, 1,
         );
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, &always_exists, None);
         let g = graph.unwrap();
         // The lane is still present (its label is in the bus input list) but
         // multiplied to digital silence (−96 dB → linear 0.0050).
@@ -3056,7 +3097,7 @@ mod tests {
         let comp = comp_with(vec![pl("p1", 0, 24, false, -6.0)]);
         let mp = MasteringPreset::sensible();
         let pg = build_composition_preview_graph(
-            &comp, &tl, 24.0, &mp, &always_exists, 0.5, 1.5,
+            &comp, &tl, &mp, &always_exists, 0.5, 1.5,
         )
         .unwrap();
         // Structurally valid through the same gate compose uses.
@@ -3099,7 +3140,7 @@ mod tests {
             ],
             original_audio: OriginalAudioSettings::default(),
         };
-        let g = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, None).0.unwrap();
+        let g = build_composition_audio_graph(&comp, &tl, &always_exists, None).0.unwrap();
         let mut parts = g.parts.clone();
         let mix_in = g.labels.concat();
         parts.push(format!("{mix_in}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[mix]", g.labels.len()));
@@ -3151,7 +3192,7 @@ mod tests {
             AudioPlacement { id: "pm".into(), source_id: "s1".into(), lane_id: "ln0".into(), start_frame: 0, duration_frames: 48, loop_: false, enabled: true, ..Default::default() },
             AudioPlacement { id: "pv".into(), source_id: "s1".into(), lane_id: "ln1".into(), start_frame: 24, duration_frames: 24, loop_: false, enabled: true, ..Default::default() },
         ]);
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, Some("ln1"));
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, &always_exists, Some("ln1"));
         let g = graph.unwrap();
         // The stem WAS emitted: a normalized mono [stemout] label exists and
         // the flag reflects it.
@@ -3190,7 +3231,7 @@ mod tests {
         // (a) A stem lane id that does not exist: the builder silently keeps
         // every lane in the bus and reports has_stem=false, so the caller
         // never maps a [stemout] that does not exist (ffmpeg would fail).
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &always_exists, Some("nope"));
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, &always_exists, Some("nope"));
         let g = graph.unwrap();
         assert!(!g.has_stem);
         assert!(g.parts.iter().all(|p| !p.contains("[stemout]")));
@@ -3200,7 +3241,7 @@ mod tests {
             AudioPlacement { id: "pm".into(), source_id: "s1".into(), lane_id: "ln0".into(), start_frame: 0, duration_frames: 48, loop_: false, enabled: true, ..Default::default() },
         ]);
         comp2.lanes.iter_mut().find(|l| l.id == "ln1").unwrap().enabled = false;
-        let (graph2, _) = build_composition_audio_graph(&comp2, &tl, 24.0, &always_exists, Some("ln1"));
+        let (graph2, _) = build_composition_audio_graph(&comp2, &tl, &always_exists, Some("ln1"));
         let g2 = graph2.unwrap();
         assert!(!g2.has_stem, "a disabled stem lane must not emit [stemout]");
         assert!(g2.parts.iter().all(|p| !p.contains("[stemout]")));
@@ -3292,7 +3333,7 @@ mod tests {
             ],
             original_audio: OriginalAudioSettings { enabled: false, gain_db: 0.0 },
         };
-        let (graph, _) = build_composition_audio_graph(&comp, &tl, 24.0, &|p| Path::new(p).exists(), None);
+        let (graph, _) = build_composition_audio_graph(&comp, &tl, &|p| Path::new(p).exists(), None);
         let g = graph.unwrap();
         // Bus (no mastering stages: anull keeps the mix deterministic).
         let mut parts = g.parts;
@@ -3347,5 +3388,211 @@ mod tests {
         assert!(a1k.iter().any(|&o| near(o, 0)), "beep A must land at master sample 0, onsets: {a1k:?}");
         assert!(a1k.iter().any(|&o| near(o, 44100)), "shifted beep A must land at sample 44100 (frame 24), onsets: {a1k:?}");
         assert!(b2k.iter().any(|&o| near(o, 44100)), "beep B must land at sample 44100, onsets: {b2k:?}");
+    }
+
+    // ── T5.4.1a C1/C2 production lock tests ─────────────────────────────
+    // These assert the PRODUCTION paths (the graph builder + get_pipe_timeline)
+    // use the ProjectTimebase — not just that the cube's helpers are tested.
+
+    fn window_24(segs_frames: u64) -> PipeTimeline {
+        PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(),
+                source_in: 0,
+                source_out: segs_frames,
+                head_trim: 0,
+                tail_trim: 0,
+                fps_num: 24,
+                fps_den: 1,
+            }],
+            24,
+            1,
+        )
+    }
+
+    /// C1 lock #1: identical frame boundaries give identical master-time
+    /// boundaries regardless of the build path. The graph's adelay/atrim are
+    /// derived from the same frame values through the shared timebase, so a
+    /// placement at frame 24/24 (1 s) ALWAYS emits adelay=1000 and a 1 s
+    /// duration — no matter how the graph is constructed.
+    #[test]
+    fn c1_same_frames_give_same_time_boundaries() {
+        let tl = window_24(48);
+        let comp = comp_with(vec![pl("p1", 24, 24, false, 0.0)]);
+        let g = build_composition_audio_graph(&comp, &tl, &always_exists, None).0.unwrap();
+        // adelay: frame 24 @24 = 1.0 s = 1000 ms (roundHalfUp, exact).
+        assert!(g.parts.iter().any(|p| p.contains("adelay=1000")));
+        // duration: frame span 24 @24 = 1.0 s → `atrim=end=1.0000`.
+        assert!(g.parts.iter().any(|p| p.contains("atrim=end=1.0000,")));
+    }
+
+    /// C1 lock #2: the duration is the EXACT frame span `frames * fps_den /
+    /// fps_num` (== S(end)-S(start) at the bus rate, which cancels the rate),
+    /// never a rounded single-frame constant accumulated. 200 frames @24 =
+    /// 8.3333 s (4-decimal display boundary).
+    #[test]
+    fn c1_duration_is_the_absolute_frame_span() {
+        let tl = window_24(400);
+        let comp = comp_with(vec![pl("p1", 0, 200, false, 0.0)]);
+        let g = build_composition_audio_graph(&comp, &tl, &always_exists, None).0.unwrap();
+        // 200 * 1 / 24 = 8.333333... → 8.3333 at the 4-decimal boundary.
+        assert!(
+            g.parts.iter().any(|p| p.contains("atrim=end=8.3333,")),
+            "200 frames @24 must render as the exact 8.3333 s span"
+        );
+    }
+
+    /// C1 lock #3: fractional fps (29.97 = 30000/1001) places through the
+    /// exact rational timebase — no float, no 1 fps drift. A 300-frame span
+    /// @29.97 = 300*1001/30000 s = 10.01 s exactly.
+    #[test]
+    fn c1_fractional_fps_placement_is_exact() {
+        // A fractional-fps session timeline (29.97) and a placement whose
+        // 300-frame span is exactly 10.01 s.
+        let tl = PipeTimeline::build(
+            &[PipeSegment {
+                pipe_id: "p1".into(),
+                source_in: 0,
+                source_out: 30000,
+                head_trim: 0,
+                tail_trim: 0,
+                fps_num: 30000,
+                fps_den: 1001,
+            }],
+            30000,
+            1001,
+        );
+        let comp = comp_with(vec![pl("p1", 0, 300, false, 0.0)]);
+        let g = build_composition_audio_graph(&comp, &tl, &always_exists, None).0.unwrap();
+        // 300 * 1001 / 30000 = 300300/30000 = 10.01 s → `atrim=end=10.0100`.
+        assert!(
+            g.parts.iter().any(|p| p.contains("atrim=end=10.0100,")),
+            "300 frames @29.97 must be exactly 10.01 s (10.0100 at 4 decimals)"
+        );
+        // frame 0 → adelay 0 → the placement at the origin emits NO adelay.
+        let part = g.parts.iter().find(|p| p.contains("[p0:0]")).unwrap();
+        assert!(!part.contains("adelay="), "a frame-0 placement emits no adelay: {part}");
+    }
+
+    /// C1 lock #4: adjacent + overlapping placements resolve independently.
+    /// Two back-to-back 24-frame placements (0-24, 24-48) each keep their
+    /// own absolute boundary: the second's adelay is the ABSOLUTE frame 24
+    /// (1000 ms), not an accumulation from the first — and a third that
+    /// overlaps both still maps from its own absolute start.
+    #[test]
+    fn c1_adjacent_and_overlapping_placements_are_independent() {
+        let tl = window_24(48);
+        let mut comp = comp_with(vec![pl("a", 0, 24, false, 0.0), pl("b", 24, 24, false, 0.0)]);
+        // Overlapping placement starting at frame 12 on the same lane.
+        comp.placements.push(pl("c", 12, 24, false, 0.0));
+        let g = build_composition_audio_graph(&comp, &tl, &always_exists, None).0.unwrap();
+        // b @frame24 → 1000 ms; c @frame12 → 500 ms. Independent absolutes.
+        let has_adelay = |ms: &str| g.parts.iter().any(|p| p.contains(&format!("adelay={ms}")));
+        assert!(has_adelay("1000"), "placement b @frame24 = 1000 ms");
+        assert!(has_adelay("500"), "overlapping placement c @frame12 = 500 ms");
+        // a @frame0 → no adelay term.
+        let a = g.parts.iter().find(|p| p.contains("[p0:0]")).unwrap();
+        assert!(!a.contains("adelay="), "frame-0 placement must not delay: {a}");
+    }
+
+    /// C1 lock #5: the adelay has NO extra error from a milliseconds
+    /// round-trip. A sub-frame start (frame 1 @24 = 41.667 ms) rounds
+    /// HALF-UP to 42 ms via the cube — the legacy `(1/24)*1000.0 as u32`
+    /// truncation gave 41. This is the exact, documented difference.
+    #[test]
+    fn c1_subframe_delay_rounds_half_up_not_truncates() {
+        let tl = window_24(48);
+        let comp = comp_with(vec![pl("p1", 1, 24, false, 0.0)]);
+        let g = build_composition_audio_graph(&comp, &tl, &always_exists, None).0.unwrap();
+        assert!(
+            g.parts.iter().any(|p| p.contains("adelay=42")),
+            "frame 1 @24 = 41.667 ms → round-half-up = 42 (not the legacy truncate 41)"
+        );
+    }
+
+    /// C2 lock #1: an exact rational window start maps to its Project frame
+    /// WITHOUT ever touching f64. A 10-s window start on a 24 fps grid is
+    /// frame 240 (from the exact `Rational{10,1}`, not `10.0_f64 * 24`).
+    #[test]
+    fn c2_exact_rational_window_maps_to_frame() {
+        // 10 s of 24 fps = 240 frames; a second pipe starting right after.
+        let tl = PipeTimeline::build(
+            &[
+                PipeSegment {
+                    pipe_id: "p1".into(),
+                    source_in: 0,
+                    source_out: 240,
+                    head_trim: 0,
+                    tail_trim: 0,
+                    fps_num: 24,
+                    fps_den: 1,
+                },
+                PipeSegment {
+                    pipe_id: "p2".into(),
+                    source_in: 0,
+                    source_out: 240,
+                    head_trim: 0,
+                    tail_trim: 0,
+                    fps_num: 24,
+                    fps_den: 1,
+                },
+            ],
+            24,
+            1,
+        );
+        // `get_pipe_timeline`'s exact path (the same cube call the command now
+        // uses) must give p2 startFrame = 240, p1 = 0.
+        let tb = crate::project_timebase::ProjectTimebase::from_session_fps(
+            tl.session_fps_num,
+            tl.session_fps_den,
+        );
+        let ws = tl.windows();
+        let f1 = tb.frame_from_seconds_rational(ws[0].start.num, ws[0].start.den).unwrap();
+        let f2 = tb.frame_from_seconds_rational(ws[1].start.num, ws[1].start.den).unwrap();
+        assert_eq!(f1, 0, "first window starts at frame 0");
+        assert_eq!(f2, 240, "a 10 s 24fps window start = frame 240 (exact, no f64)");
+    }
+
+    /// C2 lock #2: a half-frame boundary rounds HALF-UP (the documented
+    /// policy), and a fractional-fps window stays rational. A 0.5-frame
+    /// offset @24 (window start 0.5/24 s) → roundHalfUp(0.5) = 1 frame.
+    #[test]
+    fn c2_half_frame_rounds_half_up_and_fractional_stays_rational() {
+        let tb = crate::project_timebase::ProjectTimebase::fps24();
+        // 0.5 frame = 1/48 s @24 fps → roundHalfUp((1/48) * 24) = roundHalfUp(0.5) = 1.
+        assert_eq!(
+            tb.frame_from_seconds_rational(1, 48).unwrap(),
+            1,
+            "half a frame rounds half-up"
+        );
+        // Fractional: 1 s on a 29.97 (30000/1001) grid = roundHalfUp(30000/1001) = 30.
+        let tb29 = crate::project_timebase::ProjectTimebase::fps29_97();
+        assert_eq!(
+            tb29.frame_from_seconds_rational(1, 1).unwrap(),
+            30,
+            "1 s @29.97 = 30 project frames (exact rational, no float)"
+        );
+    }
+
+    /// §3 lock: rational fps persistence — a legacy composer (no pair) reads
+    /// as `fps/1`; a stored pair wins; the round-trip is additive.
+    #[test]
+    fn fps_persistence_legacy_fallback_and_rational_roundtrip() {
+        use crate::models::ComposerConfig;
+        // Legacy blob: fps=30, no pair → `fps/1` = (30, 1).
+        let legacy = ComposerConfig::new("s1", "legacy");
+        let mut legacy = legacy;
+        legacy.fps = 30;
+        assert_eq!(legacy.effective_fps_pair(), (30, 1), "legacy reads as fps/1");
+        // A fractional session: pair (30000, 1001) wins over the integer fps.
+        let mut frac = ComposerConfig::new("s2", "frac");
+        frac.fps = 30; // legacy integer kept for compat
+        frac.fps_num = Some(30000);
+        frac.fps_den = Some(1001);
+        assert_eq!(
+            frac.effective_fps_pair(),
+            (30000, 1001),
+            "the stored rational pair is the authority"
+        );
     }
 }

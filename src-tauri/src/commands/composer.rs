@@ -29,6 +29,15 @@ pub struct SaveInput {
     pub video_ratio: Option<String>,
     #[serde(default, alias = "totalGeneratedFrames")]
     pub total_generated_frames: Option<u32>,
+    /// T5.4.1a §3: the optional CANONICAL exact project fps as a rational
+    /// `fps_num / fps_den` pair (e.g. 30000/1001 = 29.97). Absent on legacy
+    /// saves (the integer `fps` above stays the fallback). Only one of the two
+    /// may be set when the other is absent; both are carried when the owner
+    /// chooses a fractional project rate.
+    #[serde(default, alias = "fpsNum")]
+    pub fps_num: Option<u32>,
+    #[serde(default, alias = "fpsDen")]
+    pub fps_den: Option<u32>,
 }
 
 fn default_fps() -> u32 {
@@ -190,6 +199,12 @@ pub async fn get_composer(
         "name": composer.name,
         "pipes": pipes,
         "fps": composer.fps,
+        // T5.4.1a §3: the canonical rational project fps (the CUT time-math
+        // authority when present; `fps/1` when absent). Exposed so the
+        // frontend session store can round-trip the exact value and drive the
+        // ProjectTimebase instead of the legacy integer `fps`.
+        "fpsNum": composer.fps_num,
+        "fpsDen": composer.fps_den,
         "resolution": composer.resolution,
         "orientation": composer.orientation,
         "cropMode": composer.crop_mode,
@@ -248,6 +263,11 @@ pub async fn save_composer(input: SaveInput, state: State<'_, AppState>) -> Resu
         custom_height: input.custom_height.or_else(|| existing.as_ref().and_then(|e| e.custom_height)),
         video_ratio: input.video_ratio.or_else(|| existing.as_ref().and_then(|e| e.video_ratio.clone())),
         total_generated_frames: input.total_generated_frames.unwrap_or(0),
+        // T5.4.1a §3: the canonical rational fps pair. Additive + preserve:
+        // an absent pair keeps the existing blob's pair (never wiped by a
+        // legacy save that doesn't carry the new keys); a present pair wins.
+        fps_num: input.fps_num.or_else(|| existing.as_ref().and_then(|e| e.fps_num)),
+        fps_den: input.fps_den.or_else(|| existing.as_ref().and_then(|e| e.fps_den)),
         // Preserve the session-level composed artifact so a pipe re-save
         // (which the frontend's saveSession triggers on any composer change)
         // never wipes the session-video path.

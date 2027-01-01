@@ -75,6 +75,63 @@ impl ProjectTimebase {
         (frame * i128::from(self.fps_den), i128::from(self.fps_num))
     }
 
+    /// Build a timebase from an already-resolved session rational fps
+    /// `(num, den)` — the infallible constructor for the production paths
+    /// (`PipeTimeline` / the composer resolver), which always supply a usable
+    /// pair. `den == 0` is normalized to 1 (the same convention the exact
+    /// math uses). This does NOT re-validate: a zero `num` degenerates the
+    /// transforms to the silent (0-sample) result already guarded in
+    /// `frame_to_output_samples`, never a panic. (Contrast `new`, which
+    /// rejects the pair; the timeline path has already resolved `num >= 1`.)
+    pub fn from_session_fps(num: u32, den: u32) -> Self {
+        Self {
+            fps_num: u64::from(num),
+            fps_den: if den == 0 { 1 } else { u64::from(den) },
+        }
+    }
+
+    /// Exact Project Frame → audio DELAY in whole milliseconds (the `adelay`
+    /// unit ffmpeg supports), via the ONE round-half-up policy:
+    /// `roundHalfUp(F * fps_den * 1000 / fps_num)`. Derived straight from the
+    /// absolute frame — no intermediate sample value and no float, so a delay
+    /// gains no extra error from a milliseconds round-trip (§C1 lock #4).
+    pub fn frame_to_delay_ms(&self, frame: i128) -> Result<i128, TimebaseError> {
+        if frame < 0 {
+            return Err(TimebaseError::NegativeFrame);
+        }
+        let numerator = frame
+            .checked_mul(i128::from(self.fps_den))
+            .and_then(|a| a.checked_mul(1000))
+            .ok_or(TimebaseError::Overflow)?;
+        let denominator = i128::from(self.fps_num);
+        if denominator == 0 {
+            return Ok(0);
+        }
+        Ok(round_half_up_div(numerator, denominator))
+    }
+
+    /// Exact rational SECONDS `num/den` (den > 0) → whole Project Frame, the
+    /// inverse of [`Self::frame_to_seconds_rational`], via the ONE
+    /// round-half-up policy: `roundHalfUp(num * fps_num / (den * fps_den))`.
+    /// This is the C2 conversion — a Pipe window's rational start in seconds
+    /// mapped to a Project frame WITHOUT ever touching f64 (the old
+    /// `w.start.to_f64() * fps as f64` drift point).
+    pub fn frame_from_seconds_rational(&self, num: i128, den: i128) -> Result<i128, TimebaseError> {
+        if den <= 0 {
+            return Err(TimebaseError::InvertedRange);
+        }
+        let n = num
+            .checked_mul(i128::from(self.fps_num))
+            .ok_or(TimebaseError::Overflow)?;
+        let d = den
+            .checked_mul(i128::from(self.fps_den))
+            .ok_or(TimebaseError::Overflow)?;
+        if num < 0 {
+            return Err(TimebaseError::NegativeFrame);
+        }
+        Ok(round_half_up_div(n, d))
+    }
+
     /// Exact Project Frame → output-sample position at a rational output rate
     /// `out_rate_num / out_rate_den` (`rate_den == 0` is read as `1`, matching
     /// the existing `master_time_to_audio_samples`). `S(F) =
@@ -426,5 +483,81 @@ mod tests {
             assert_eq!(d, expected, "[0,F) duration == S(F)");
             assert_eq!(e, expected);
         }
+    }
+
+    // ── T5.4.1a C1: exact adelay milliseconds (no float, no extra rounding) ─
+    #[test]
+    fn frame_to_delay_ms_is_exact_and_no_float() {
+        // 24 fps: frame 24 = 1.0 s -> exactly 1000 ms (the compose lock vector
+        // `adelay=1000` for start_frame=24). An integral delay needs no
+        // rounding at all.
+        let tb = ProjectTimebase::fps24();
+        assert_eq!(tb.frame_to_delay_ms(24).unwrap(), 1000);
+        // frame 12 = 0.5 s -> 500 ms (the `adelay=500` lock vector).
+        assert_eq!(tb.frame_to_delay_ms(12).unwrap(), 500);
+        // frame 0 -> 0 ms (and callers skip the adelay term when it is 0).
+        assert_eq!(tb.frame_to_delay_ms(0).unwrap(), 0);
+        // A SUB-frame start rounds HALF-UP, not truncating like the old
+        // `(start_sec * 1000.0) as u32` float path: frame 1 @24 = 41.67 ms
+        // -> 42, whereas the legacy float truncate gave 41.
+        assert_eq!(tb.frame_to_delay_ms(1).unwrap(), 42);
+        // Fractional NTSC fps stays rational: frame 1001 @29.97 (30000/1001)
+        // = 33.4 s -> exactly 33400 ms (roundHalfUp(1001*1001*1000/30000)).
+        let tb29 = ProjectTimebase::fps29_97();
+        assert_eq!(tb29.frame_to_delay_ms(1001).unwrap(), 33400);
+        // Negative frames are rejected, never a wrapped delay.
+        assert_eq!(tb.frame_to_delay_ms(-1), Err(TimebaseError::NegativeFrame));
+    }
+
+    // ── T5.4.1a: the production resolver (PipeTimeline / composer -> timebase) ─
+    #[test]
+    fn from_session_fps_is_the_infallible_production_path() {
+        // Integer fps (den 1) and the fractional NTSC bases resolve to the
+        // same objects the const constructors give, so the graph and the
+        // timeline share ONE timebase with no float in between.
+        assert_eq!(ProjectTimebase::from_session_fps(24, 1), ProjectTimebase::fps24());
+        assert_eq!(ProjectTimebase::from_session_fps(30000, 1001), ProjectTimebase::fps29_97());
+        assert_eq!(ProjectTimebase::from_session_fps(24000, 1001), ProjectTimebase::fps23_976());
+        // A zero denominator is normalized to 1 (the PipeTimeline convention)
+        // rather than panicking.
+        assert_eq!(ProjectTimebase::from_session_fps(24, 0), ProjectTimebase::fps24());
+        // And the transforms agree with the validating constructor for a
+        // well-formed pair (no semantic fork between the two entry points).
+        let a = ProjectTimebase::from_session_fps(30, 1);
+        let b = ProjectTimebase::fps30();
+        assert_eq!(a.frame_to_output_samples(30, 44100, 1).unwrap(), b.frame_to_output_samples(30, 44100, 1).unwrap());
+        assert_eq!(a.frame_to_delay_ms(15).unwrap(), b.frame_to_delay_ms(15).unwrap());
+    }
+
+    // ── T5.4.1a C2: rational seconds → Project frame, no f64 ────────────
+    #[test]
+    fn frame_from_seconds_rational_is_exact_and_no_float() {
+        let tb = ProjectTimebase::fps24();
+        // A Pipe window starting at exactly 8.0 s (8/1) on a 24 fps grid is
+        // frame 192, independent of any float. This is the `get_pipe_timeline`
+        // C2 conversion: the old `w.start.to_f64() * fps_n as f64` path.
+        assert_eq!(tb.frame_from_seconds_rational(8, 1).unwrap(), 192);
+        // 0 s -> frame 0.
+        assert_eq!(tb.frame_from_seconds_rational(0, 1).unwrap(), 0);
+        // A non-terminating rational: 1/24 s on a 24 fps grid is exactly 1 frame
+        // (1*24 / (24*1) = 1). No float involved.
+        assert_eq!(tb.frame_from_seconds_rational(1, 24).unwrap(), 1);
+        // Half-frame boundary rounds HALF-UP: 1/48 s @24 = 0.5 frame -> 1.
+        assert_eq!(tb.frame_from_seconds_rational(1, 48).unwrap(), 1);
+        // Fractional fps (29.97 = 30000/1001): 1 s of wall time is
+        // roundHalfUp(1 * 30000 / (1 * 1001)) = roundHalfUp(29.970...) = 30 frames.
+        let tb29 = ProjectTimebase::fps29_97();
+        assert_eq!(tb29.frame_from_seconds_rational(1, 1).unwrap(), 30);
+        // Round-trip stability at a fractional fps: frame 300 forward-maps to
+        // T(300) = 300*1001/30000 = 300300/30000 s; mapping that back gives
+        // roundHalfUp(300300*30000 / (30000*1001)) = 300300/1001 = exactly 300,
+        // so a whole frame is a fixed point of forward∘backward.
+        let sec_num: i128 = 300 * 1001; // T(300) numerator (seconds * 30000)
+        let sec_den: i128 = 30000; // T(300) denominator
+        assert_eq!(tb29.frame_from_seconds_rational(sec_num, sec_den).unwrap(), 300, "forward-then-backward is a fixed point for a whole frame");
+        // A non-positive denominator is rejected (never a silent divide-by-zero).
+        assert_eq!(tb.frame_from_seconds_rational(1, 0), Err(TimebaseError::InvertedRange));
+        // A negative seconds value is rejected (frames are non-negative).
+        assert_eq!(tb.frame_from_seconds_rational(-1, 1), Err(TimebaseError::NegativeFrame));
     }
 }
