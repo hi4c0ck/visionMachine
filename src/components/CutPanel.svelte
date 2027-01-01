@@ -2,8 +2,25 @@
 	// Cut page (final-presets R7 rev2): interactable compose list over the
 	// existing compose engine. Ranges/transitions/gains/tracks are local
 	// editor state; rendering/persistence lands with the audio rework (C6).
-	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, SessionFinalCut, CompositionPreset, VoiceDraft } from '$types';
+	import type { PipeRow, SessionData, FinalCutTrack, FinalCutTransition, SessionFinalCut, CompositionPreset, VoiceDraft, SessionAudioComposition, AudioGraphIssue } from '$types';
 import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, transOf as transOfModel, nextRange, nextTrans, spansOf, nextSpans, nextSrcEdge, trackDuration, fmtTime, type WaveRec, buildPipeTimeline } from '$lib/cutStore';
+	// T5.2: the composition data-model cube. `composition` is the single source
+	// of truth for the Cut's audio; `tracks` is a READ-ONLY projection of it
+	// (compositionToTracks) the existing CutSound row template renders. Every
+	// edit the template makes is mapped back through applyTrackEdit / the
+	// composition ops, so `tracks[]` is never written to the sidecar.
+	import {
+		emptyComposition,
+		addTrackLane,
+		applyTrackEdit,
+		hardDeleteLane,
+		upsertSource,
+		compositionToTracks,
+		migrateLegacyToComposition,
+		importTrack,
+		laneSource,
+		type CompPipe,
+	} from '$lib/cutComposition';
 	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { invoke } from '@tauri-apps/api/core';
 	import { toMediaUrl } from '$lib/mediaUrl';
@@ -54,8 +71,29 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	let origGain = $state(0);
 	// Whether to include the original pipe audio in the final mix.
 	let includeOrigAudio = $state(true);
-	// Only the ADDED source-range sound lanes; the original lane is origGain.
-	let tracks = $state<FinalCutTrack[]>([]);
+	// T5.2: the AUDIO COMPOSITION is the single source of truth (contract §1).
+	// `tracks` below is a derived, READ-ONLY projection of it (the legacy row
+	// shape CutSound renders); every edit is translated back through
+	// applyTrackEdit / the composition ops, so `tracks[]` is NEVER written to
+	// the sidecar. A legacy sidecar (no v1 composition) is lifted on load via
+	// migrateLegacyToComposition.
+	let composition = $state<SessionAudioComposition>(emptyComposition());
+	// The editor-facing pipe view (CompPipe) + a fresh composition ctx for the
+	// cube ops (spans resolve onto these canonical windows).
+	const compPipes = $derived<CompPipe[]>(
+		rows.map((r) => ({ id: r.pipe.id, lengthFrames: r.pipe.lengthFrames, fps })),
+	);
+	function compCtx(): {
+		pipes: CompPipe[];
+		ranges: import('$lib/cutComposition').CompRanges;
+		fps: number;
+		totalFrames: number;
+	} {
+		return { pipes: compPipes, ranges, fps, totalFrames: totalFramesUse };
+	}
+	// The read-only legacy row view CutSound renders, re-derived from the
+	// composition (one row per enabled lane that has ≥1 placement).
+	const tracks = $derived(compositionToTracks(composition, compPipes, ranges, fps));
 	// Real decoded amplitude envelopes (S2f), keyed by track id. Transient
 	// derived data, NOT persisted on the sidecar — the waveform is re-derived
 	// from the (persisted) assetPath on load, so a restart just re-decodes.
@@ -171,26 +209,11 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	);
 
 	function addTrack() {
-		const n = tracks.length + 1;
-		tracks = [
-			...tracks,
-			{
-				id: `trk-${Date.now()}-${n}`,
-				source: 'added',
-				label: `Track ${n}`,
-				assetPath: '',
-				srcInSec: 0,
-				srcOutSec: 0, // 0 = whole file (refined on import in S2d/S2f)
-				placeAtFrame: 0,
-				placeLenFrames: totalFramesUse,
-				loop: true,
-				fadeInSec: 1,
-				fadeOutSec: 1,
-				gainDb: -12,
-				span: 'whole',
-				spans: ['whole'],
-			},
-		];
+		// T5.2: create a source + lane + default placement through the composition
+		// cube (the legacy "add a track row" action, now model-driven).
+		const n = composition.lanes.length + 1;
+		const r = addTrackLane(composition, { label: `Track ${n}`, fps, totalFrames: totalFramesUse });
+		composition = r.comp;
 		commit();
 	}
 
@@ -200,7 +223,10 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	// The voice lane the modal is editing IN PLACE (null = add-a-new-lane mode).
 	// Set by the ✎ button on a voice row in the sound section; the modal
 	// pre-fills from it and every action patches that same lane (no dupes).
-	let voiceEditTrack = $state<FinalCutTrack | null>(null);
+	// T5.2: the voice lane the modal edits IN PLACE is identified by LANE id
+	// (the composition's lane). The CutVoice modal speaks the legacy track
+	// shape, so its `editTrack` prop is projected on demand from that lane.
+	let voiceEditLaneId = $state<string | null>(null);
 	// NEW-LANE draft (mode + text + profile + tuning), persisted IN THE SESSION
 	// SLICE (final_cut_json, via commit()) so the typed TTS text and the active
 	// tab survive not just a modal close but an app restart. Kept in memory for
@@ -210,39 +236,47 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	//    save, RVC convert) now lives in CutVoice (slice C3); the parent keeps the
 	//    tracks array + commit and receives finished tracks back through the props.
 	function addVoiceTrack(track: FinalCutTrack) {
-		tracks = [...tracks, track];
+		// T5.2: import the voice lane through the composition cube (a fresh
+		// lane + source + placements resolved from the track's spans).
+		const r = importTrack(composition, track, compCtx());
+		composition = r.comp;
 		commit();
-		// A recorded lane gets its live waveform now (exact old recToggle behavior);
-		// the TTS lane keeps the old flat-curve behavior — no new invoke for it.
-		if (track.voice?.mode === 'recorded') decodePeaks(track.id, track.assetPath ?? '');
+		if (track.voice?.mode === 'recorded') {
+			// Decode the freshly recorded waveform under the new lane row.
+			decodePeaks(r.laneId, track.assetPath ?? '');
+		}
 	}
 	// EDIT mode: patch the EXISTING voice lane (regenerated TTS / re-recorded /
 	// RVC-repointed asset) — the lane id is preserved, so no duplicate row and
 	// no lost placement/spans. decodePeaks refreshes the waveform from the
 	// new asset so the owner sees the edited clip, not the old one.
 	function editVoiceTrack(id: string, patch: Partial<FinalCutTrack>) {
-		const next = tracks.map((t) => (t.id === id ? { ...t, ...patch } : t));
-		if (!next.some((t) => t.id === id)) return;
-		tracks = next;
+		// T5.2: patch the existing voice lane through the composition cube.
+		// The lane id is preserved (no duplicate row, no lost placements).
+		composition = applyTrackEdit(composition, id, patch, compCtx());
 		commit();
-		const done = tracks.find((t) => t.id === id);
-		if (done?.assetPath && done.assetPath !== (patch.assetPath ?? done.assetPath)) {
-			void decodePeaks(id, done.assetPath);
+		if (patch.assetPath) {
+			// Refresh the waveform from the new asset so the owner sees the
+			// edited clip, not the old one.
+			void decodePeaks(id, patch.assetPath);
 		}
 	}
 	function reparentVoiceTrack(id: string, assetPath: string) {
 		// This callback is ONLY the RVC-convert route (CutVoice calls it from
-		// convertVoice, never a plain re-point), so mark the lane's label with a
-		// "· RVC" marker: the CutSound row badge (/RVC/i) lights up from it, and
-		// the owner can see from the list which lane was actually reshaped.
-		const t = tracks.find((x) => x.id === id);
-		const base = (t?.label ?? '').replace(/ · RVC$/g, '');
-		patchTrack(id, { assetPath, label: base ? base + ' · RVC' : 'RVC' });
+		// convertVoice, never a plain re-point): re-point the lane's source at
+		// the converted wav and mark the label with a "· RVC" marker (the
+		// CutSound row badge lights up from it, so the owner sees which lane
+		// was actually reshaped).
+		const row = tracks.find((x) => x.id === id);
+		const base = (row?.label ?? '').replace(/ · RVC$/g, '');
+		composition = applyTrackEdit(composition, id, { assetPath, label: base ? `${base} · RVC` : 'RVC' }, compCtx());
+		commit();
 		void decodePeaks(id, assetPath);
 	}
 
 	function removeTrack(id: string) {
-		tracks = tracks.filter((t) => t.id !== id);
+		// T5.2: hard-delete the lane + its placements through the cube.
+		composition = hardDeleteLane(composition, id);
 		delete importErr[id];
 		commit();
 	}
@@ -251,7 +285,9 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	// happened" — now every failure has a visible, actionable reason.
 	let importErr = $state<Record<string, string>>({});
 	function patchTrack(id: string, patch: Partial<FinalCutTrack>) {
-		tracks = tracks.map((t) => (t.id === id ? { ...t, ...patch } : t));
+		// T5.2: the legacy patch surface → composition ops (applyTrackEdit
+		// routes each field onto the right layer: source / lane / placement).
+		composition = applyTrackEdit(composition, id, patch, compCtx());
 		commit();
 	}
 	// Bound a source in/out edit to the file's decoded duration and keep in <
@@ -324,7 +360,14 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	// effects). Shared by commit() (persist) and "Compose final" (send to the
 	// backend cut-graph).
 	function buildCut(): SessionFinalCut {
-		const sidecar = buildCutModel({ rows, ranges, transitions, origGain, includeOrigAudio, tracks, rangeOf, transOf });
+		// T5.2: emit the v1 composition document as the audio source of truth.
+		// `buildCut` writes `audioComposition` and OMITS `tracks[]` (contract §1).
+		// Legacy `tracks` is no longer passed: the composition carries it all.
+		const sidecar = buildCutModel({
+			rows, ranges, transitions, origGain, includeOrigAudio,
+			composition,
+			rangeOf, transOf,
+		});
 		// The uncommitted voice draft rides along so it persists with the
 		// session slice (survives an app restart, not just a modal close).
 		return { ...sidecar, voiceDraft: voiceDraft ? { ...voiceDraft } : null };
@@ -354,7 +397,9 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		if (id !== session?.id) return;
 		ranges = {};
 		transitions = {};
-		tracks = [];
+		// Reset the composition to the honest empty seed; the v1 document (or a
+		// legacy migration of it) is applied below once the ranges are in.
+		composition = emptyComposition();
 		origGain = 0;
 		includeOrigAudio = fc?.includeOriginalAudio ?? true;
 		// A session switch (or an app restart) loads THIS session's own draft —
@@ -364,11 +409,22 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 			for (const r of fc.ranges ?? []) ranges[r.pipeId] = { in: r.in, out: r.out };
 			for (const t of fc.transitions ?? []) transitions[t.pipeId] = t;
 			origGain = fc.originalGainDb ?? 0;
-			for (const t of fc.tracks ?? []) if (t.source === 'added' || t.source === 'voice') tracks.push({ ...t });
-			// Re-derive the real waveforms for any persisted tracks that carry an
+			// T5.2: load the composition. A v1 document is used as-is; a legacy
+			// sidecar (tracks[], no audioComposition) is migrated onto the
+			// timeline NOW so the editor opens on the new model (P5 mirror).
+			if (fc.audioComposition && fc.audioComposition.version >= 1) {
+				composition = fc.audioComposition;
+			} else {
+				composition = migrateLegacyToComposition(fc, compPipes, ranges, fps);
+			}
+			// Re-derive the real waveforms for any lane whose source carries an
 			// assetPath (the envelope itself is transient — never persisted).
-			for (const t of fc.tracks ?? []) {
-				if ((t.source === 'added' || t.source === 'voice') && t.assetPath) decodePeaks(t.id, t.assetPath);
+			for (const lane of composition.lanes) {
+				const pls = composition.placements.filter((p) => p.laneId === lane.id);
+				const srcId = pls[0]?.sourceId;
+				if (!srcId) continue;
+				const src = composition.sources.find((s) => s.id === srcId);
+				if (src?.assetPath) decodePeaks(lane.id, src.assetPath);
 			}
 		}
 	}
@@ -461,8 +517,8 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 				if (t) toggleSpan(t, val);
 			}}
 			onSetSrcEdge={setSrcEdge}
-			onOpenVoice={() => { voiceEditTrack = null; voiceModalOpen = true; }}
-			onEditVoice={(t) => { voiceEditTrack = t; voiceModalOpen = true; }} />
+			onOpenVoice={() => { voiceEditLaneId = null; voiceModalOpen = true; }}
+			onEditVoice={(t) => { voiceEditLaneId = t.id; voiceModalOpen = true; }} />
 
 
 		<!-- Voice lane modal: 4-step "enter / record / listen / tune" -->
@@ -471,7 +527,7 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 				open={voiceModalOpen}
 				onOpenChange={(o) => {
 					voiceModalOpen = o;
-					if (!o) voiceEditTrack = null;
+					if (!o) voiceEditLaneId = null;
 				}}
 				totalFrames={totalFramesUse}
 				onAddTrack={(t) => {
@@ -484,11 +540,11 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 					if (t.voice?.mode === 'text') { voiceDraft = null; commit(); }
 				}}
 				onRepointTrack={reparentVoiceTrack}
-				editTrack={voiceEditTrack}
+				editTrack={voiceEditLaneId ? (tracks.find((t) => t.id === voiceEditLaneId) ?? null) : null}
 				onEditTrack={editVoiceTrack}
-				draft={voiceEditTrack ? null : voiceDraft}
+				draft={voiceEditLaneId ? null : voiceDraft}
 				onDraft={(d) => {
-					if (voiceEditTrack) return;
+					if (voiceEditLaneId) return;
 					voiceDraft = d;
 					// Persist into the session slice (debounced one DB write)
 					// so the draft survives an app restart, not just a close.

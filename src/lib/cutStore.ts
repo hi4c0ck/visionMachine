@@ -15,6 +15,7 @@ import type {
 	FinalCutRange,
 	FinalCutTransition,
 	FinalCutTrack,
+	SessionAudioComposition,
 	SessionFinalCut,
 	CompositionPreset,
 	PipeRow,
@@ -177,6 +178,12 @@ export const CROSSFADE_F = 12;
  * and mastering knobs come straight through. This is the single source the
  * "Compose final" button and the debounced `save_final_cut` both send, so a
  * byte-stable test here is the whole decompose guardrail.
+ *
+ * T5.2: when a v1 `composition` document is supplied, it is emitted as the
+ * `audioComposition` sub-document and `tracks` is OMITTED — the contract §1
+ * rule (the UI works with the composition directly; `tracks[]` is never a
+ * parallel system). Omitting composition keeps the pre-T5.2 byte shape for
+ * legacy call sites (the P5 backend migrates those on the render path).
  */
 export function buildCut(input: {
 	rows: readonly CutRow[];
@@ -184,7 +191,8 @@ export function buildCut(input: {
 	transitions: Readonly<Record<string, FinalCutTransition>>;
 	origGain: number;
 	includeOrigAudio: boolean;
-	tracks: readonly FinalCutTrack[];
+	tracks?: readonly FinalCutTrack[];
+	composition?: SessionAudioComposition | null;
 	rangeOf: (pipe: PipeRow) => { in: number; out: number };
 	transOf: (id: string) => FinalCutTransition;
 }): SessionFinalCut {
@@ -195,13 +203,21 @@ export function buildCut(input: {
 	const transArr: FinalCutTransition[] = input.rows
 		.slice(0, Math.max(0, input.rows.length - 1))
 		.map((r) => input.transOf(r.pipe.id));
-	return {
+	const side: SessionFinalCut = {
 		ranges: rangesArr,
 		transitions: transArr,
 		originalGainDb: input.origGain,
 		includeOriginalAudio: input.includeOrigAudio,
-		tracks: input.tracks.map((t) => ({ ...t })),
 	};
+	if (input.composition && input.composition.version >= 1) {
+		// v1 composition: emit the document; the legacy tracks[] field is
+		// deliberately absent (never a parallel system).
+		side.audioComposition = input.composition;
+	} else if (input.tracks) {
+		// Pre-T5.2 caller (or a legacy session mid-migration): emit tracks[].
+		side.tracks = input.tracks.map((t) => ({ ...t }));
+	}
+	return side;
 }
 
 /** The production-default mastering preset (target −14 LUFS, bus comp +

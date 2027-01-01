@@ -687,6 +687,20 @@ export interface SessionAudioComposition {
   originalAudio: OriginalAudioSettings;
 }
 
+/** The structured pre-render validation issue (spec §7; mirrors the Rust
+ *  `AudioGraphIssue`). `fatal = true` blocks the compose; warnings are
+ *  reported but the render proceeds (the placement is kept). Returned by
+ *  `validate_final_cut_audio`; empty = renderable. */
+export interface AudioGraphIssue {
+  /** One of AUDIO_SOURCE_MISSING / AUDIO_SOURCE_UNREADABLE /
+   *  AUDIO_PLACEMENT_INVALID_RANGE / AUDIO_PLACEMENT_INVALID_DURATION /
+   *  AUDIO_LANE_MISSING / AUDIO_PLACEMENT_OUTSIDE_FILM / AUDIO_UNSUPPORTED_FORMAT. */
+  code: string;
+  fatal: boolean;
+  subject: string;
+  detail: string;
+}
+
 /** Verify + archive outcome of a "Compose final" run. After the master is
  *  reassembled it becomes the session main and all prior session-video
  *  artifacts are drawn back into `<session>/archive/` so the preview flow stays
