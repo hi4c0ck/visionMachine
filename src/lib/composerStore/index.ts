@@ -659,6 +659,37 @@ class ComposerStoreImpl implements ComposerStore {
   async updateFPS(sessionId: string, fps: number): Promise<ServiceResult> {
     const session = this.resolveSession(sessionId);
     session.fps = fps;
+    // T5.4.1a.1: setting the legacy integer fps also re-syncs the CUT
+    // timebase pair so the two never diverge: an integer fps means the
+    // timebase is exactly `fps/1` (a fractional pair is only ever set
+    // through `updateFpsRational`, which is the sole authority for 29.97/
+    // 23.976). This keeps `fps` a derived/compatible view, not a second
+    // independent source of truth.
+    session.fpsNum = fps;
+    session.fpsDen = 1;
+    this.notifyUpdate(sessionId);
+    return { errors: [] };
+  }
+
+  /** T5.4.1a.1: set the CANONICAL rational CUT timebase for a session.
+   *  This is the only path that writes a fractional pair (29.97 =
+   *  30000/1001, 23.976 = 24000/1001). `fpsDen` of 0/absent means `/1`. The
+   *  legacy integer `fps` is derived back as `num / den` (a fractional pair
+   *  keeps its floor for the engine, which still only understands whole fps);
+   *  it is never the authority for the Cut time math. */
+  async updateFpsRational(sessionId: string, fpsNum: number, fpsDen: number): Promise<ServiceResult> {
+    if (!Number.isInteger(fpsNum) || fpsNum <= 0) {
+      return { errors: ['Invalid fpsNum'] };
+    }
+    const den = fpsDen === 0 || fpsDen === undefined ? 1 : fpsDen;
+    if (!Number.isInteger(den) || den <= 0) {
+      return { errors: ['Invalid fpsDen'] };
+    }
+    const session = this.resolveSession(sessionId);
+    session.fpsNum = fpsNum;
+    session.fpsDen = den;
+    // Derived legacy integer for the engine (floor of the exact rate).
+    session.fps = Math.floor(fpsNum / den);
     this.notifyUpdate(sessionId);
     return { errors: [] };
   }
@@ -894,6 +925,13 @@ class ComposerStoreImpl implements ComposerStore {
             lastGeneration: pipe.lastGeneration ?? null,
           })),
           fps: session.fps,
+          // T5.4.1a.1: round-trip the canonical rational CUT timebase pair.
+          // Absent (legacy session) → the backend preserves whatever the
+          // stored row already had (additive, never a destructive rewrite);
+          // present → the pair is written. The BE `SaveInput` fields are
+          // optional, so omitting both keeps legacy rows byte-stable.
+          fpsNum: session.fpsNum,
+          fpsDen: session.fpsDen,
           resolution: session.resolution,
           orientation: session.orientation,
           cropMode: session.cropMode ?? 'center',
@@ -988,6 +1026,7 @@ export const attachGeneratedImage = composerStore.attachGeneratedImage.bind(comp
 export const queueRefRegen = composerStore.queueRefRegen.bind(composerStore);
 export const clearRefRegen = composerStore.clearRefRegen.bind(composerStore);
 export const updateFPS = composerStore.updateFPS.bind(composerStore);
+export const updateFpsRational = composerStore.updateFpsRational.bind(composerStore);
 export const updateResolution = composerStore.updateResolution.bind(composerStore);
 export const updateOrientation = composerStore.updateOrientation.bind(composerStore);
 export const updateCropMode = composerStore.updateCropMode.bind(composerStore);

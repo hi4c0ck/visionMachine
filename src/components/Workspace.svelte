@@ -42,7 +42,7 @@ import { recoverVideoDownloads } from '$lib/videoDownloadRecovery';
 	import { setDashExtra } from '$lib/dashStore';
 	import { migratePipe, attachLastGeneration, markRefStatus, attachGeneratedImage } from '$lib/composerStore';
 	import { createPanelLayout } from '$lib/workspace/panelLayout.svelte';
-	import { hydrateSessions, setOnUpdate, loadSession, saveSession, sessions, composerStore, undo, redo, canUndo, canRedo, updateFPS, updateResolution, updateOrientation, updateCropMode, updateVideoRatio, setMediaMode, takeMediaModeCoercions, setPipeCropOverride } from '$lib/composerStore';
+	import { hydrateSessions, setOnUpdate, loadSession, saveSession, sessions, composerStore, undo, redo, canUndo, canRedo, updateFPS, updateFpsRational, updateResolution, updateOrientation, updateCropMode, updateVideoRatio, setMediaMode, takeMediaModeCoercions, setPipeCropOverride } from '$lib/composerStore';
 		import { getSettings, loadSettings, setOnSettingsChange, unregisterSettingsChange, knownResolution, knownOrientation, logGeneration, getGenerationLog, getPreset, getModel, resolveSpecs, pipePrechecks, getProfileId, getProviderStatus, isSettingsLoading } from '$lib/settings';
 		import { generationFailureMessage, stageErrorLines, plainFailureFor, buildDiagnosticsBundle } from '$lib/generationErrors';
 	import { computeSessionVideoLayout, localFrameForPipe as localFrameForPipeLib, pipeStartForPipe as pipeStartForPipeLib } from '$lib/sessionVideoLayout';
@@ -4035,6 +4035,14 @@ let closeFlushUnlisten: (() => void) | undefined;
 		updateFPS(selectedSession.id, fps);
 	}
 
+	// T5.4.1a.1: the CANONICAL CUT timebase (an exact rational pair, the
+	// 29.97 / 23.976 options). The store setter is the sole authority for a
+	// fractional rate and derives the legacy integer `fps` back (floor).
+	function handleFpsRationalChange(num: number, den: number) {
+		if (!selectedSession) return;
+		updateFpsRational(selectedSession.id, num, den);
+	}
+
 	function handleResolutionChange(res: string) {
 		if (!selectedSession) return;
 		updateResolution(selectedSession.id, res);
@@ -4452,6 +4460,7 @@ let closeFlushUnlisten: (() => void) | undefined;
 					pipes={selectedSession.pipes}
 					onConfirm={confirmSessionGenerate}
 					onFpsChange={handleFpsChange}
+					onFpsRationalChange={handleFpsRationalChange}
 					onResolutionChange={handleResolutionChange}
 					onOrientationChange={handleOrientationChange}
 					/>

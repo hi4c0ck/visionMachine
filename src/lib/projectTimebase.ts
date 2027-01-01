@@ -56,6 +56,55 @@ export const FPS29_97: ProjectTimebase = { fpsNum: 30000, fpsDen: 1001 };
 /** NTSC 23.976 = 24000/1001. */
 export const FPS23_976: ProjectTimebase = { fpsNum: 24000, fpsDen: 1001 };
 
+/** A session's fps as read off the wire: the legacy integer `fps` plus the
+ *  optional canonical rational pair (`fpsNum`/`fpsDen`). The pair, when
+ *  present and valid, is the authority; otherwise the integer `fps` is the
+ *  `fps/1` fallback. This mirrors the backend `ComposerConfig` resolver. */
+export interface SessionFps {
+	sessionFps: number;
+	sessionFpsNum?: number;
+	sessionFpsDen?: number;
+}
+
+/**
+ * Resolve the canonical project timebase for a session (the FE mirror of the
+ * backend `ComposerConfig::effective_fps_pair` + the T5.3 `ProjectTimebase`
+ * contract). Rules:
+ *
+ *   - a PRESENT valid pair (integer, num > 0, den > 0) wins — the CUT time
+ *     authority (29.97 = 30000/1001, 23.976 = 24000/1001, or an integer
+ *     `n/1`).
+ *   - an ABSENT pair falls back to `sessionFps / 1` (the legacy integer).
+ *   - a PRESENT-but-INVALID pair is a HARD error (never a silent arbitrary
+ *     rate) — a corrupt pair must not masquerade as a working fps.
+ *
+ * `sessionFps` is clamped to `>= 1` exactly like the store's validator, so a
+ * 0/NaN legacy value degrades to the 24/1 default rather than a degenerate
+ * timebase. Returns the strict cube type (validates the result too).
+ */
+export function sessionTimebase(input: SessionFps): ProjectTimebase {
+	const legacyNum = Math.max(1, Math.floor(Number.isFinite(input.sessionFps) ? input.sessionFps : 24));
+	const { sessionFpsNum: num, sessionFpsDen: den } = input;
+	const hasPair = num !== undefined || den !== undefined;
+	if (!hasPair) {
+		// Legacy: `fps / 1`.
+		return newTimebase(legacyNum, 1);
+	}
+	// A present pair must be a fully well-formed rational; partial/invalid
+	// pairs are data corruption, not a fallback case.
+	if (
+		typeof num !== 'number' ||
+		typeof den !== 'number' ||
+		!Number.isInteger(num) ||
+		!Number.isInteger(den) ||
+		num <= 0 ||
+		den <= 0
+	) {
+		throw new TimebaseError('invalidFps', `invalid rational fps pair (${num}/${den}) — a corrupt pair is not a valid fallback`);
+	}
+	return newTimebase(num, den);
+}
+
 /** A half-open `[startFrame, endFrame)` Project placement range. */
 export interface FrameRange {
 	startFrame: number;

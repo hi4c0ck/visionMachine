@@ -77,6 +77,10 @@ const APP_CONSTANTS = {
     sessionPipes: 'Pipes',
     sessionModels: 'Models',
     sessionRunStats: 'Run stats',
+    // T5.4.1a.1: the CUT timebase (the exact rational editing fps), shown
+    // separately from the whole-number run-scoped generation `fps`.
+    sessionCutTimebase: 'Cut timebase',
+    sessionCutTimebaseHint: 'Exact editing rate (the timeline coordinate)',
     sessionRunOptions: 'Run options',
     sessionReady: 'Ready',
     sessionGenerating: 'Starting…',
@@ -274,6 +278,19 @@ const APP_CONSTANTS = {
   ],
   
   fpsPresets: [18, 24, 30, 48, 60],
+
+  // T5.4.1a.1: the CUT timebase options as EXACT rationals (the editing
+  // coordinate), distinct from the whole-number `fpsPresets` engine rates.
+  // The fractional NTSC rates are stored as 30000/1001 (29.97) and
+  // 24000/1001 (23.976), never the float 29.97 / 23.976. The label is the
+  // display value (a number, like fpsPresets — not localized copy).
+  fpsRationals: [
+    { label: '24', num: 24, den: 1 },
+    { label: '25', num: 25, den: 1 },
+    { label: '30', num: 30, den: 1 },
+    { label: '29.97', num: 30000, den: 1001 },
+    { label: '23.976', num: 24000, den: 1001 },
+  ],
   
   resolutions: ['480p', '720p', '1080p'],
   

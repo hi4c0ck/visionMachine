@@ -32,6 +32,7 @@
 		/** Store-level setters used ONLY when "apply to session" is ticked —
 		 *  the canonical persistence path (updateFPS / updateResolution / …). */
 		onFpsChange,
+		onFpsRationalChange,
 		onResolutionChange,
 		onOrientationChange,
 	} = $props<{
@@ -50,6 +51,10 @@
 			trimBoundary: Record<string, boolean> | null,
 		) => Promise<void> | void;
 		onFpsChange?: (fps: number) => void;
+		/** T5.4.1a.1: persist the CANONICAL Cut timebase as an exact rational
+		 *  pair (num, den). The fractional options (29.97 / 23.976) live in
+		 *  THIS setter, separate from the whole-number run-scoped `fps`. */
+		onFpsRationalChange?: (num: number, den: number) => void;
 		onResolutionChange?: (res: string) => void;
 		onOrientationChange?: (o: string) => void;
 	}>();
@@ -78,14 +83,42 @@
 	let resolution = $state<ResolutionPreset>(session.resolution);
 	// svelte-ignore state_referenced_locally — intentional: seed from session, sync via effect
 	let orientation = $state<Orientation>(session.orientation);
+	// T5.4.1a.1: the CUT timebase, seeded as an EXACT rational pair from the
+	// session's canonical `fpsNum/fpsDen` (legacy sessions → `fps/1`). This is
+	// the timeline coordinate; it never flows into the whole-number engine
+	// `fps` above. Seeded run-local, persisted only on Confirm + apply-to-
+	// session through the dedicated `onFpsRationalChange` setter.
+	// svelte-ignore state_referenced_locally — intentional: seed from session, re-sync via the $effect below
+	let timebase = $state({
+		num: session.fpsNum ?? session.fps,
+		den: session.fpsDen ?? 1,
+	});
+	// Which preset option (by its label) the current pair maps to; 'custom'
+	// when the session carries a pair that no preset exactly matches.
+	const timebaseSel = $derived(
+		(() => {
+			const hit = APP_CONSTANTS.fpsRationals.find(
+				(o) => o.num === timebase.num && o.den === timebase.den,
+			);
+			return hit ? hit.label : 'custom';
+		})(),
+	);
 	$effect(() => {
 		if (!open) return;
 		fps = session.fps;
 		resolution = session.resolution;
 		orientation = session.orientation;
+		timebase = { num: session.fpsNum ?? session.fps, den: session.fpsDen ?? 1 };
 		applyToSession = false;
 	});
 	const stats: SessionGenerateStats = $derived({ fps, resolution, orientation });
+
+	function handleTimebase(e: Event) {
+		const label = (e.target as HTMLSelectElement).value;
+		if (label === 'custom') return; // a custom pair is only ever set programmatically
+		const opt = APP_CONSTANTS.fpsRationals.find((o) => o.label === label);
+		if (opt) timebase = { num: opt.num, den: opt.den };
+	}
 
 	// The run-scoped diff: only fields that actually differ from the session
 	// value ride the wire (the backend builds the EngineInput from the
@@ -344,6 +377,15 @@
 				if (runStats.fps !== undefined) onFpsChange?.(fps);
 				if (runStats.resolution !== undefined) onResolutionChange?.(resolution);
 				if (runStats.orientation !== undefined) onOrientationChange?.(orientation);
+				// T5.4.1a.1: persist the exact CUT timebase pair only when it
+				// actually differs from the session's stored pair, so a legacy
+				// session that was never given a fractional rate is not rewritten
+				// with a redundant `fps/1` pair (keep legacy rows byte-stable).
+				const sessionNum = session.fpsNum ?? session.fps;
+				const sessionDen = session.fpsDen ?? 1;
+				if (timebase.num !== sessionNum || timebase.den !== sessionDen) {
+					onFpsRationalChange?.(timebase.num, timebase.den);
+				}
 			}
 			await onConfirm({ imageModel, videoModel }, seed, policy, autoCompose, stats,
 				Object.keys(runStats).length > 0 ? runStats : null,
@@ -495,6 +537,25 @@
 									{#each APP_CONSTANTS.orientations as o (o)}
 										<option value={o}>{o}</option>
 									{/each}
+								</select>
+							</div>
+							<!-- T5.4.1a.1: the CUT timebase as an EXACT rational rate —
+								 the timeline coordinate. Kept apart from the whole-number
+								 engine `fps` above. Fractional options carry exact num/den. -->
+							<div class="gen-fieldrow">
+								<label for="sg-timebase" title={APP_CONSTANTS.strings.sessionCutTimebaseHint}>
+									{APP_CONSTANTS.strings.sessionCutTimebase}
+								</label>
+								<select id="sg-timebase" value={timebaseSel} onchange={handleTimebase}
+									class:changed={timebaseSel !== 'custom' &&
+										(timebase.num !== (session.fpsNum ?? session.fps) ||
+										timebase.den !== (session.fpsDen ?? 1))}>
+									{#each APP_CONSTANTS.fpsRationals as o (o.label)}
+										<option value={o.label}>{o.label}</option>
+									{/each}
+									{#if timebaseSel === 'custom'}
+										<option value="custom">{timebase.num}/{timebase.den}</option>
+									{/if}
 								</select>
 							</div>
 						</div>

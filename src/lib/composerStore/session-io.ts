@@ -39,6 +39,13 @@ export class SessionServiceImpl implements SessionService {
         name: backendData.name || 'Session',
         pipes,
         fps: backendData.fps || 24,
+        // T5.4.1a.1: the canonical rational CUT timebase pair. The backend
+        // omits both keys on legacy rows (absent → the session reads as
+        // `fps/1` through the cube's `sessionTimebase`); a fractional project
+        // carries them round-tripped here. Additive — no legacy field is
+        // dropped or defaulted into a pair.
+        fpsNum: typeof backendData.fpsNum === 'number' ? backendData.fpsNum : undefined,
+        fpsDen: typeof backendData.fpsDen === 'number' ? backendData.fpsDen : undefined,
         resolution: (backendData.resolution || '720p') as ResolutionPreset,
         orientation: (backendData.orientation || 'horizontal') as Orientation,
         // 0012: session target-size / crop normalization. Absent on legacy

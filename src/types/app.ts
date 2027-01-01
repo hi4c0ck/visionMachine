@@ -830,6 +830,15 @@ export interface SessionData {
   directoryPath: string;
   pipes: PipeRow[];
   fps: number;
+  /** T5.4.1a.1: the CANONICAL exact project fps for the CUT time math as a
+   *  rational `fpsNum / fpsDen` pair (e.g. 30000/1001 = 29.97). Additive:
+   *  absent on legacy sessions → read as `fps/1` (the `fps` above stays the
+   *  legacy integer engine value; the pair is only the ProjectTimebase
+   *  authority for Cut frame↔time). A present pair is trusted as-is; it must
+   *  be well-formed (num > 0, den > 0, both integer) or the resolver errors —
+   *  it is never silently coerced to an arbitrary rate. */
+  fpsNum?: number;
+  fpsDen?: number;
   resolution: ResolutionPreset;
   orientation: Orientation;
   /** 0012: video-normalization crop mode. Absent/legacy -> "center". */
