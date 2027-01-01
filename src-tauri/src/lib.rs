@@ -17,6 +17,25 @@ pub mod generation;
 /// for the mastering layer that ffmpeg cannot do. See `dsp.rs` docs.
 pub mod dsp;
 
+/// T5.3: the canonical Project timebase (the exact rational fps + the
+/// Project-Frame → seconds / output-sample transforms with one documented
+/// round-half-up policy). A pure cube: no app-layer imports (arch_gate-clean),
+/// so the frontend and backend share ONE coordinate contract.
+pub mod project_timebase;
+
+/// T5.3.0c: the Capture Clock Contract — the data types + proven invariants for
+/// a synchronous A/V capture (no recorder; today only an async mic voice-over
+/// exists). Reuses the project_timebase math; arch_gate-clean (same layer).
+pub mod capture_clock;
+
+/// T5.3.0d: the continuous audio-output SPIKE — a bounded device-agnostic PCM
+/// ring, a no-allocation audio-callback body, the (generation, sequence)
+/// cancellation protocol for seek/stop/composition-swap, and an `AudioSink`
+/// trait seam the concrete output device fills in the next phase. Pure cube:
+/// no app-layer imports (arch_gate-clean), no new IPC, no second playback
+/// mechanism (today's `media://` HTML5 path stays untouched).
+pub mod playback_engine;
+
 /// Modular voice stand (R7 voice): discovers + registers the EXTERNAL voice
 /// engine sidecar (Piper/RVC runtime lives outside the app binary). Pure cube
 /// with its own tests + the sidecar I/O contract. See `voice_stand.rs` docs.
