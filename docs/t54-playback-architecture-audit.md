@@ -169,16 +169,34 @@ enabling `mmdeviceapi`/`audiopolicy` would itself be a dependency change,
 and the task forbids new dependencies in the audit (implementation may add
 the chosen backend, but the *choice* is what this audit justifies).
 
-**[RECOMMENDATION, gated by §10.1]** On facts, **`cpal` is the natural
-choice**: (a) the T5.3 spike was written against its exact callback +
-slot-memory pattern, so `AudioSink` → `cpal` stream is a drop-in bridge with
-zero spike redesign; (b) one API covers the two real targets (Win+Linux)
-and leaves macOS open; (c) it exposes device enumeration, stream lifecycle
-and sample-rate/channel negotiation that the task requires the audit to
-surface; (d) the project already anticipates it by name. **This is a
-recommendation, not a lock** — the owner decides §10.1. If the owner prefers
-no new crate, the fallback is raw WASAPI (Win) + ALSA (Linux), which is
-strictly more work and drops the single-API cross-platform property.
+**[DECIDED, T5.4.1b.0 closed 2027-01-02]** On facts, **`cpal`** is the
+backend. Owner confirmed on the measured footprint below. Fallback remains
+raw WASAPI (Win) + ALSA (Linux) if the owner reverses the decision.
+
+**Measured footprint (scratch A/B, `x86_64-pc-windows-msvc`, cpal 0.18.2,
+this host):**
+- Binary: empty release binary 112.5 KB → 139.5 KB with cpal force-linked
+  = **+27 KB**; WASAPI import-table entries (`ole32`) verified present,
+  i.e. the audio code is genuinely linked, not dead-stripped.
+- Dependency graph delta for the Windows target: exactly **3 crates are new
+  to this repo** — `cpal`, `dasp_sample`, `num-derive`. `num-traits` and
+  the whole `windows 0.62` / `windows-core` FFI family are **already in
+  `src-tauri/Cargo.lock`** (via Tauri/wry), so they add zero weight.
+  The Linux-only leaves (`alsa`, `alsa-sys`, `coreaudio-rs`, `mach2`,
+  `objc2-*`) never compile on a Windows build (target-gated).
+- No bundled codec: cpal is a thin I/O binding; decoding stays on the
+  project's existing external-ffmpeg workers (unlike `rodio`, which would
+  pull Symphonia + five format decoders). No runtime memory/CPU footprint
+  beyond the project's own `PcmRing` + device scratch buffer.
+- CI consequence (documented by cpal, not yet applied): the Linux
+  **release-installer** job must install `libasound2-dev` (ALSA headers).
+  The PR Rust gate is Windows-only (`build.yml` `runs-on:
+  windows-latest`), so PRs are unaffected. macOS (aspirational, disabled
+  in CI) would pull the CoreAudio/objc2 leaves.
+- MSRV: cpal 0.18.x needs Rust ≥ 1.85; the toolchain here is 1.97.1 —
+  no toolchain change.
+- These measurements were taken in a scratch project under `.agnes-tmp/
+  cpal-footprint` (untracked); nothing in the repo changed for the audit.
 
 ---
 ## 4. Decoder worker contract
@@ -438,12 +456,13 @@ so the owner's §10 gates are hit *before* the irreversible work.
   fake sink (the spike's `SilentSink`) advances position correctly and
   rejects stale chunks (extend `seek_cancels_stale_chunks` to a live
   worker).
-- **b.3 — Backend choice (owner §10.1) + one `AudioSink` impl.**
-  Implement `AudioSink` over the chosen backend (recommendation: `cpal`).
-  Add the thin f32-mono → device-format bridge (channel-dup + sample
-  format) as a separate, tested unit. *Gate:* a real device plays a tone
-  through the pipeline; device-loss/recovery exercised per §7. **First
-  step that needs the owner's §10.1 decision.**
+- **b.3 — Backend: `cpal` (DECIDED, §10.1 closed) + one `AudioSink`
+  impl.** Implement `AudioSink` over `cpal` (add `cpal = "0.18"` to
+  `Cargo.toml`; expect `cpal` + `dasp_sample` + `num-derive` as the only
+  new Windows-graph crates). Add the thin f32-mono → device-format bridge
+  (channel-dup + sample format) as a separate, tested unit. *Gate:* a real
+  device plays a tone through the pipeline; device-loss/recovery exercised
+  per §7. Linux-installer CI gains `libasound2-dev`.
 - **b.4 — Playback transport IPC + state machine (7 commands + 3 events).**
   §6 surface + `State` controller + `Starting/Seeking/Error` states. FE
   store bridges `playback_position` → `CutTimelineViewport.onPlayback
@@ -467,30 +486,31 @@ have no owner dependency and can start immediately.
 
 ## 10. Open owner decisions (gates for T5.4.1b)
 
-Flagged so the owner's live-check of T5.4.2 runs in parallel without
-blocking b.1/b.2:
+**T5.4.1b.0 CLOSED (2027-01-02).** The owner decided §10.1/§10.2/§10.4/
+§10.5 during the live-check window; §10.3/§10.6/§10.7 are deferred to the
+b-series with the default noted. Decisions:
 
-1. **§10.1 Output backend.** Confirm `cpal` (recommended on the §3 facts)
-   vs raw WASAPI/ALSA (Win+Linux, no crate) vs another. *Drives b.3.*
-2. **§10.2 Output sample rate + channel layout.** Fix the playback rate
-   (44.1 kHz vs 48 kHz — the preview graph hardcodes 44100 stereo, L1049)
-   and whether playback matches it exactly or allows device-native with a
-   resampler. Must stay consistent with `ProjectTimebase::from_session_
-   fps` so no float-seconds reintroduces. *Drives b.2/b.3.*
-3. **§10.3 Stale-source tolerance.** Auto-recover a failed source after N
-   seconds / retries vs keep it silent until re-import. *Drives b.5.*
-4. **§10.4 Seek style.** Fast input seek (`-ss` before `-i`, keyframe
-   approximate) vs exact output seek (decode-and-discard). Likely fast-for-
-   interactive + exact-for-render; confirm the split. *Needs the E4/E5
-   experiment; drives b.2.*
-5. **§10.5 Sidechain stem + mastering preset in interactive playback.**
-   Full `MasteringPreset` + sidechain control (final-render DSP) vs a
-   lighted variant (gain-only). *Drives b.6 parity.*
-6. **§10.6 Device-loss recovery.** Auto re-probe after N seconds vs manual
-   `reset_device` only. *Drives b.3/b.5.*
-7. **§10.7 No temp-WAV growth.** Confirm the continuous playback path must
-   not reuse or grow the `preview_composition_audio` temp-WAV surface
-   (the contract already says so; re-confirming so b.4 stays clean of it).
+| Gate | Decision | Rationale / consequence |
+|---|---|---|
+| §10.1 output backend | **`cpal`** | Measured footprint (§3): binary +27 KB, 3 new crates, no codecs |
+| §10.2 rate / channels | **48 kHz stereo** | Production standard; consistent with `ProjectTimebase::from_session_fps` (no float seconds) |
+| §10.4 seek style | **Fast input seek for playback, exact for render/preview** | Fast = `-ss` before `-i` (keyframe-approximate) for latency; exact = decode-and-discard for the final render. E4/E5 validate the fast-seek error. |
+| §10.5 sidechain + mastering | **Full `MasteringPreset` + sidechain DSP (full parity with final render)** | b.6 parity test asserts preview ≈ final, not an approximation. |
+| §10.3 source recovery | Deferred → b.5; default silent-until-reimport | Owner may flip to auto-retry in b.5. |
+| §10.6 device-loss recovery | Deferred → b.3/b.5; default manual `reset_device` | Auto re-probe is a b-series tuning decision. |
+| §10.7 no temp-WAV growth | Default accepted: playback does **not** reuse or grow the `preview_composition_audio` temp-WAV surface | b.4 stays clean of it; the preview path (T4.1) is untouched. |
+
+After this gate, b.1 (mixer + parity) and b.2 (decoder workers) are
+owner-ready; b.3 (cpal + `AudioSink` impl) is unblocked by §10.1.
+
+---
+1. **§10.1 Output backend.** CLOSED: **`cpal`** (recommended, confirmed on §3 measured footprint). *Drives b.3.*
+2. **§10.2 Output sample rate + channel layout.** CLOSED: **48 kHz stereo**; consistent with `ProjectTimebase::from_session_fps` (no float seconds). The preview graph's current 44100 stereo (L1049) is a render-path detail; the playback output rate is 48 kHz per the decision. *Drives b.2/b.3.*
+3. **§10.3 Stale-source tolerance.** Deferred → b.5; default silent-until-reimport.
+4. **§10.4 Seek style.** CLOSED: **fast input seek for playback (`-ss` before `-i`, keyframe-approximate), exact decode-and-discard for render/preview.** E4/E5 to validate. *Drives b.2.*
+5. **§10.5 Sidechain stem + mastering preset in interactive playback.** CLOSED: **full `MasteringPreset` + sidechain control (full parity with final render)**. *Drives b.6.*
+6. **§10.6 Device-loss recovery.** Deferred → b.3/b.5; default manual `reset_device`.
+7. **§10.7 No temp-WAV growth.** Default accepted: playback does **not** reuse or grow the `preview_composition_audio` temp-WAV surface (contract already says so; b.4 stays clean).
 
 ---
 
