@@ -60,6 +60,23 @@ pub mod composition_mixer;
 /// imports downward only). No new dependency, no IPC.
 pub mod decoder_worker;
 
+/// T5.4.1b.3 (core): the device-FREE output-format bridge. Pure + reference-
+/// vector-tested with no audio device (the two pinned mismatch questions:
+/// mono→N up-mix, f32→device-format conversion, stateful linear resample
+/// for a rate mismatch). This is the testable heart of b.3; `audio_output`
+/// is the thin `cpal` glue on top. arch_gate-clean (crate-root).
+pub mod audio_bridge;
+
+/// T5.4.1b.3 (device glue): the `cpal` output backend behind the T5.3 spike.
+/// Opens the default output device, negotiates a format (delegated to
+/// `audio_bridge::pick_output_config`), and builds a no-alloc / no-lock /
+/// no-IO / no-log real-time callback that drains the shared bounded
+/// `PcmRing` through the bridge. Device errors are DATA (`OutputError` / the
+/// lost flag), never a hang. The device-free callback core
+/// (`drain_and_bridge`) + the whole bridge are locked by tests that need no
+/// device; the real-device path is an availability-gated smoke only.
+pub mod audio_output;
+
 /// Modular voice stand (R7 voice): discovers + registers the EXTERNAL voice
 /// engine sidecar (Piper/RVC runtime lives outside the app binary). Pure cube
 /// with its own tests + the sidecar I/O contract. See `voice_stand.rs` docs.

@@ -33,6 +33,7 @@ sysinfo = "0.40"
 tauri-plugin-dialog = "2.7.2"
 tauri-plugin-log = "2"
 zip = "2"
+cpal = "0.18"
 
 [features]
 default = []

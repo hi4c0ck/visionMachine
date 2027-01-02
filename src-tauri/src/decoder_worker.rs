@@ -294,7 +294,7 @@ impl DecoderWorker {
     /// of samples ACCEPTED into the controller (rejected work exits the
     /// loop immediately — a stale chunk never advances the clock).
     pub fn run(
-        mut self,
+        self,
         controller: &Arc<Mutex<PlaybackController>>,
         mut source: Box<dyn PcmSource>,
     ) -> i64 {

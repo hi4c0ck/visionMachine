@@ -189,7 +189,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libayatana-appindicator3-dev librsvg2-dev
+          # libasound2-dev: ALSA headers the cpal audio-output backend links
+          # against (the b.3 playback output; cpal's Linux path is ALSA).
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev
 
       - name: Install dependencies
         run: npm ci

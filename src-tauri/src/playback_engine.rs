@@ -109,6 +109,16 @@ impl PcmRing {
     }
 }
 
+// Shared across threads via `Arc` (the producer thread `push`es, the cpal
+// audio thread `drain_into`s). Soundness: the only non-atomic field is
+// `slots: UnsafeCell<Vec<f32>>`, and it is touched ONLY through the
+// single-writer (tail) / single-reader (head) protocol already enforced by
+// the `AtomicUsize` head/tail + release/acquire fences documented on the
+// struct. No field is ever written by two threads at once, so `Sync` holds.
+// (`Send` is automatic: every field is `Send`.)
+#[allow(unsafe_code)]
+unsafe impl Sync for PcmRing {}
+
 // ── Mixer (device-agnostic; runs on the writer side, NOT in the callback) ──
 
 /// Per-lane mixer settings (the §9 mute/gain surface, minimal form).
