@@ -48,6 +48,18 @@ pub mod playback_engine;
 /// only).
 pub mod composition_mixer;
 
+/// T5.4.1b.2: the decoder worker — the tagged-chunk producer that feeds the
+/// T5.3.0d playback spike. One blocking (spawn_blocking) worker per active
+/// source; chunks are tagged (composition_revision, transport_epoch, source
+/// id, offset) and consumed ONLY by `PlaybackController::submit_chunk`, so a
+/// seek/stop/swap rejects the stale worker and no old tail is mixed in late.
+/// Backpressure is the bounded `PcmRing` (never an unbounded worker queue); a
+/// missing/degraded source degrades to silence, never a hang. The
+/// external-ffmpeg pipe source reuses the repo's only decode path (the
+/// `read_audio_peaks` recipe, continuous). arch_gate-clean (crate-root,
+/// imports downward only). No new dependency, no IPC.
+pub mod decoder_worker;
+
 /// Modular voice stand (R7 voice): discovers + registers the EXTERNAL voice
 /// engine sidecar (Piper/RVC runtime lives outside the app binary). Pure cube
 /// with its own tests + the sidecar I/O contract. See `voice_stand.rs` docs.

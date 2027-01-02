@@ -359,6 +359,15 @@ impl PlaybackController {
     pub fn position(&self) -> i64 {
         self.pos
     }
+    /// The transport tags a decoder chunk must carry (T5.4.1b.2): the spike's
+    /// `(gen, seq)` by the T5.4.0 §2 contract names — `composition_revision`
+    /// (bump on a composition swap; stale forever) and `transport_epoch`
+    /// (bump on every transport step; stale from that point on). A worker
+    /// reads these ONCE at spawn and tags every chunk with them; the
+    /// controller's `submit_chunk` is the single consumer of those tags.
+    pub fn transport_tag(&self) -> (u64, u64) {
+        (self.gen, self.seq)
+    }
 }
 
 #[cfg(test)]
