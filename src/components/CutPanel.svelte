@@ -19,6 +19,7 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		migrateLegacyToComposition,
 		importTrack,
 		laneSource,
+		patchPlacement,
 		partitionIssues,
 		issueLine,
 		hasBlockingIssue,
@@ -33,6 +34,7 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 	import CutMastering from './CutMastering.svelte';
 	import CutSound from './CutSound.svelte';
 	import CutSpine from './CutSpine.svelte';
+	import CutTimelineViewport from './CutTimelineViewport.svelte';
 	import CutVoice from './CutVoice.svelte';
 
 	let {
@@ -283,6 +285,17 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 		// T5.2: hard-delete the lane + its placements through the cube.
 		composition = hardDeleteLane(composition, id);
 		delete importErr[id];
+		commit();
+	}
+
+	// ── T5.4.2: the shared Cut Timeline viewport ──────────────────────────
+	// The detail pxPerFrame zoom is CutPanel state; the viewport derives BOTH
+	// its scales from it through the cube's one frameToPx (owner invariant 3).
+	let timelinePpx = $state(8); // the detail px/frame (the composer grid step)
+	// A viewport placement edit routes through the composition cube (no model
+	// copy in the component) and persists through the single commit() path.
+	function patchCutPlacement(placementId: string, patch: { startFrame?: number; durationFrames?: number }) {
+		composition = patchPlacement(composition, placementId, patch);
 		commit();
 	}
 	// Concrete import failures, surfaced inline on the track row. The previous
@@ -614,6 +627,20 @@ import { buildCut as buildCutModel, defaultPreset, rangeOf as rangeOfModel, tran
 			onSelect={(i) => (selectedIdx = i)}
 			onSetRange={setRange}
 			onSetTrans={setTrans} />
+
+		<!-- T5.4.2: the shared Cut Timeline — the video backbone and the audio
+			 composition on ONE Project-Frame scale. Placements are INDEPENDENT of
+			 the Pipe boundaries; the overview + detail are two scales of one
+			 frameToPx; edits route back through the composition cube (patchCut
+			 Placement → patchPlacement + commit), the component owns no model. -->
+		<CutTimelineViewport
+			windows={timeline.windows}
+			composition={composition}
+			fps={fps}
+			wave={wave}
+			pixelsPerFrame={timelinePpx}
+			onZoom={(lvl) => (timelinePpx = lvl)}
+			onPatchPlacement={patchCutPlacement} />
 
 		<CutSound
 			rows={rows}

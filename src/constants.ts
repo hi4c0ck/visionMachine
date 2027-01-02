@@ -269,6 +269,26 @@ const APP_CONSTANTS = {
     cutValidateWarnings: 'Audio composition has warnings',
     cutValidateClean: 'Audio composition is renderable',
     cutComposeBlocked: 'Compose blocked by the audio-composition validation gate',
+
+    // ── T5.4.2: the shared Cut Timeline viewport (CutTimelineViewport) ─────
+    // The viewport's own copy. Dynamic values (frame numbers, pipe names,
+    // lane names) stay rendered inline — only the STATIC phrases localize.
+    ctvAll: 'All',
+    ctvVideo: 'Video',
+    ctvNoLanes: 'No audio lanes yet — add one below to place sound on the timeline.',
+    ctvTailPrefix: 'Audio runs',
+    ctvTailMid: 'frames past the video (kept visible + playable)',
+    ctvAudioTail: 'audio tail +',
+    ctvPanTimeline: 'Pan the timeline to this frame',
+    ctvSetPlayhead: 'Set the playhead frame',
+    ctvSelectPlacement: 'Select this audio placement',
+    ctvGripMove: 'Move the placement start',
+    ctvGripResize: 'Resize the placement',
+    ctvGripDragMove: 'Drag to move the start',
+    ctvGripDragResize: 'Drag to resize',
+    ctvZoomIn: 'Zoom in',
+    ctvZoomOut: 'Zoom out',
+    ctvReadoutTitle: 'Project frame / timecode',
   },
   
   themes: [

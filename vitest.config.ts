@@ -45,6 +45,7 @@ const DOM_TEST_FILES = [
   'confirmDeleteModal.test.ts',
   'flashToast.test.ts',
   'projectsPanelTrash.test.ts',
+  'cutTimelineViewport.dom.test.ts',
 ];
 
 function sharedProjectConfig() {
