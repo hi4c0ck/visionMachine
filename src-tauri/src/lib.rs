@@ -36,6 +36,18 @@ pub mod capture_clock;
 /// mechanism (today's `media://` HTML5 path stays untouched).
 pub mod playback_engine;
 
+/// T5.4.1b.1: the production composition MIXER — the sample-rate projection
+/// of the final-render audio graph. A pure crate-root cube that precomputes
+/// per-placement addressing (S/W start/end in output samples via the shared
+/// ProjectTimebase, no per-frame accumulation), gain/mute/solo resolution,
+/// fades and loop-fill, and mixes them into an output buffer. It is the
+/// numeric counterpart to `build_composition_audio_graph` (which builds the
+/// ffmpeg filtergraph string): b.6 locks the two to parity. No device, no
+/// new dependency, no IPC — the decoder worker (b.2) feeds it PCM through
+/// the `source_pcm` seam. arch_gate-clean (crate-root, imports downward
+/// only).
+pub mod composition_mixer;
+
 /// Modular voice stand (R7 voice): discovers + registers the EXTERNAL voice
 /// engine sidecar (Piper/RVC runtime lives outside the app binary). Pure cube
 /// with its own tests + the sidecar I/O contract. See `voice_stand.rs` docs.
